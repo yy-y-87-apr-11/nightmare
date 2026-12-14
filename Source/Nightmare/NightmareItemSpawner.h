@@ -28,6 +28,20 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Spawn")
 	int32 SpawnRolledPickups(int32 Count);
 
+	/** Spawn the configured opening pickups once per session (no-op if any are already alive). */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Spawn")
+	int32 SpawnInitialPickups();
+
+	/** Freeze/unfreeze already-spawned pickups (used while the fail popup is modal). */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Spawn")
+	void SetAlivePickupsFrozen(bool bFrozen);
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Spawn")
+	int32 GetAlivePickupCount() const;
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Spawn")
+	int32 GetInitialSpawnCount() const { return InitialSpawnCount; }
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Spawn")
 	ANightmarePickupActor* SpawnOnePickupAt(const FVector& WorldLocation, const FNightmareItemDef& Def);
 
@@ -61,6 +75,10 @@ protected:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Spawn")
 	int32 MaxAlivePickups;
+
+	/** Opening pickups so HUD pickup/use checks do not wait on the spawn scheduler. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Spawn", meta = (ClampMin = "0"))
+	int32 InitialSpawnCount;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Spawn")
 	bool bSpawningEnabled;

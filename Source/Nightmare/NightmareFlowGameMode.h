@@ -42,6 +42,9 @@ public:
 protected:
 	void SetSpawnersActive(bool bActive);
 	void ResetSpawnerSessions();
+	void SpawnInitialSessionActors();
+	void SetWorldActorsFrozen(bool bFrozen);
+	void DestroyLiveProjectiles();
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Flow")
 	ENightmareFlowPhase FlowPhase;

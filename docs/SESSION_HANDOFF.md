@@ -31,6 +31,13 @@
 
 權威地面 `GS_LotPad`；`STATION_Z=100`；勿對齊 Landscape Z。
 
+## PIE 前修正（fork 分支 `fix/pie-contract-alignment`，待本機編譯／Spec／PIE）
+
+- 開局初始生成：敵人 2、物品 3（Start／Restart 皆然），不再等排程才有敵人／物品。
+- 敵人 toast 與頭上 HP debug 字改由 `bTestModeHud` 控制（U9.8）。
+- 失敗 popup 期間凍結場上敵人／物品／子彈；繼續／回選單時清除子彈並重置 session。
+- 新增 Spec `Nightmare.PieContract` 覆蓋上述契約；本機先跑 `Scripts/build_and_test.ps1` 再 PIE。
+
 ## 請你（下一 Session）
 
 1. **PIE 勾 U9**（`EDITOR_DEV_SETUP` 步驟 11／`GAMEPLAY_SLICE` §7.3.1）

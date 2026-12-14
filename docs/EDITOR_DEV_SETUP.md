@@ -121,14 +121,14 @@ MCP 可協助步驟 3–7 的「點 Editor」；**不能取代** Spec／雙閘�
 
 | 檢查 | 預期 |
 |------|------|
-| HUD `Enemies: alive=N` | **測試模式才有字**。預設看左上**敵人色塊**：有活敵時變亮。勾 `bTestModeHud` 後可見 `alive=N`；開局約 **2**（`InitialSpawnCount`）；之後每 3–5s 可能再刷 |
+| HUD `Enemies: alive=N` | **測試模式才有字**。預設看左上**敵人色塊**：有活敵時變亮。勾 `bTestModeHud` 後可見 `alive=N`；開局約 **2**（`InitialSpawnCount`）；之後每 12–20s 可能再刷（上限 4 隻）；開局另有 3 個物品 |
 | 視野 | 站區邊緣有**高瘦灰立方**敵人；會 Chase／Wander |
 | 操作提示 | 預設無底列字；測試模式才有 `Touch enemy=hit` |
 
 ### 碰觸預期（P6／P7）
 
 1. 走近邊緣敵人（或等它追上來）  
-2. **碰到** → 體力色塊亮格減少；角色**後跳**（同 P3 knockback）。測試模式才有紅字 toast `Enemy hit! stamina -X`  
+2. **碰到** → 體力減少（色塊每格約 100，單次 5–20 可能不少格，以測試模式數字為準）；角色**後跳**（同 P3 knockback）。測試模式才有紅字 toast `Enemy hit! stamina -X`
 3. 該敵人消失；測試模式 `alive` 減 1；預設僅敵人色塊可能變暗（若場上已無活敵）  
 
 ### 勾選
