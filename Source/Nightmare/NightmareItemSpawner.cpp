@@ -12,6 +12,7 @@ ANightmareItemSpawner::ANightmareItemSpawner()
 	SpawnRadius = 1200.0f;
 	HoverHeight = 120.0f;
 	MaxAlivePickups = 12;
+	InitialSpawnCount = 3;
 	bSpawningEnabled = true;
 }
 
@@ -35,6 +36,7 @@ void ANightmareItemSpawner::BeginPlay()
 {
 	Super::BeginPlay();
 	EnsureHelpers();
+	SpawnInitialPickups();
 }
 
 void ANightmareItemSpawner::SetSpawningEnabled(bool bEnabled)
@@ -127,6 +129,40 @@ int32 ANightmareItemSpawner::SpawnRolledPickups(int32 Count)
 		}
 	}
 	return Spawned;
+}
+
+int32 ANightmareItemSpawner::GetAlivePickupCount() const
+{
+	int32 Count = 0;
+	for (const TObjectPtr<ANightmarePickupActor>& Pickup : AlivePickups)
+	{
+		if (Pickup && !Pickup->IsCollected() && IsValid(Pickup))
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
+int32 ANightmareItemSpawner::SpawnInitialPickups()
+{
+	if (!bSpawningEnabled || InitialSpawnCount <= 0 || GetAlivePickupCount() > 0)
+	{
+		return 0;
+	}
+	return SpawnRolledPickups(InitialSpawnCount);
+}
+
+void ANightmareItemSpawner::SetAlivePickupsFrozen(bool bFrozen)
+{
+	PruneAliveList();
+	for (const TObjectPtr<ANightmarePickupActor>& Pickup : AlivePickups)
+	{
+		if (Pickup && IsValid(Pickup))
+		{
+			Pickup->SetGameplayFrozen(bFrozen);
+		}
+	}
 }
 
 void ANightmareItemSpawner::Tick(float DeltaSeconds)

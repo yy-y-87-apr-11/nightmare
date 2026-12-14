@@ -11,6 +11,7 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
+#include "NightmareDevCharacter.h"
 #include "NightmareEnemyHealthComponent.h"
 #include "NightmareEnemyRoller.h"
 #include "NightmareItemEffectApply.h"
@@ -21,6 +22,7 @@ ANightmareEnemyActor::ANightmareEnemyActor()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	bDespawned = false;
+	bGameplayFrozen = false;
 	MoveMode = ENightmareEnemyMoveMode::Chase;
 	LocomotionType = ENightmareEnemyLocomotionType::Hover;
 	ChaseTargetLocation = FVector::ZeroVector;
@@ -244,9 +246,31 @@ void ANightmareEnemyActor::ApplyLocomotionHeight()
 	}
 }
 
+void ANightmareEnemyActor::SetGameplayFrozen(bool bFrozen)
+{
+	bGameplayFrozen = bFrozen;
+	SetActorTickEnabled(!bFrozen);
+	if (TouchSphere && !bDespawned)
+	{
+		TouchSphere->SetCollisionEnabled(bFrozen ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryOnly);
+	}
+}
+
+bool ANightmareEnemyActor::IsDebugTextEnabled() const
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+	const ANightmareDevCharacter* Player = Cast<ANightmareDevCharacter>(
+		UGameplayStatics::GetPlayerPawn(const_cast<UWorld*>(World), 0));
+	return Player && Player->IsTestModeHud();
+}
+
 bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, ACharacter* KnockbackCharacter)
 {
-	if (bDespawned || !Stamina)
+	if (bDespawned || bGameplayFrozen || !Stamina)
 	{
 		return false;
 	}
@@ -262,7 +286,7 @@ bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, 
 			KnockbackUpSpeed);
 	}
 
-	if (GEngine)
+	if (GEngine && IsDebugTextEnabled())
 	{
 		GEngine->AddOnScreenDebugMessage(
 			210,
@@ -277,14 +301,14 @@ bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, 
 
 bool ANightmareEnemyActor::TryTakeProjectileHit(float DamageAmount)
 {
-	if (bDespawned || !EnemyHealth || DamageAmount <= 0.0f)
+	if (bDespawned || bGameplayFrozen || !EnemyHealth || DamageAmount <= 0.0f)
 	{
 		return false;
 	}
 
 	EnemyHealth->ApplyDamage(DamageAmount);
 
-	if (GEngine)
+	if (GEngine && IsDebugTextEnabled())
 	{
 		GEngine->AddOnScreenDebugMessage(
 			211,
@@ -445,7 +469,7 @@ void ANightmareEnemyActor::Tick(float DeltaSeconds)
 
 	TickMovement(DeltaSeconds);
 
-	if (GetWorld() && EnemyHealth)
+	if (GetWorld() && EnemyHealth && IsDebugTextEnabled())
 	{
 		const TCHAR* LocoLabel = (LocomotionType == ENightmareEnemyLocomotionType::Hover)
 			? TEXT("HOVER")

@@ -135,6 +135,10 @@ void ANightmareDevCharacter::ResetForNewRound()
 	}
 	SelectedInventorySlot = 0;
 	ClampSelectedInventorySlot();
+	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	{
+		Movement->StopMovementImmediately();
+	}
 }
 
 void ANightmareDevCharacter::ApplyCameraView()
