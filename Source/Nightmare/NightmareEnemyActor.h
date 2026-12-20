@@ -10,6 +10,7 @@
 class USceneComponent;
 class UCapsuleComponent;
 class UStaticMeshComponent;
+class USkeletalMeshComponent;
 class USphereComponent;
 class UNightmareEnemyRoller;
 class UNightmareEnemyHealthComponent;
@@ -135,6 +136,9 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<UStaticMeshComponent> GrayboxMesh;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	TObjectPtr<USkeletalMeshComponent> CharacterMesh;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<USphereComponent> TouchSphere;

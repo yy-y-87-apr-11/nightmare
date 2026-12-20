@@ -6,6 +6,9 @@
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Animation/AnimSequence.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/Engine.h"
@@ -91,6 +94,20 @@ ANightmareDevCharacter::ANightmareDevCharacter()
 	if (CubeMesh.Succeeded())
 	{
 		GrayboxHead->SetStaticMesh(CubeMesh.Object);
+	}
+
+	if (USkeletalMesh* SK = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/Art/Characters/Characters_Lis/Characters_Lis/SkeletalMeshes/Lis.Lis")))
+	{
+		GetMesh()->SetSkeletalMesh(SK);
+		GetMesh()->SetRelativeLocation(FVector(0, 0, -88));
+		GetMesh()->SetRelativeRotation(FRotator(0, -90, 0));
+		GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		GrayboxBody->SetVisibility(false);
+		GrayboxHead->SetVisibility(false);
+		if (UAnimSequence* Anim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Art/Characters/Characters_Lis/Characters_Lis/SkeletalMeshes/Characters_LisIdle.Characters_LisIdle")))
+		{
+			GetMesh()->PlayAnimation(Anim, true);
+		}
 	}
 
 	Stamina = CreateDefaultSubobject<UNightmareStaminaComponent>(TEXT("NightmareStamina"));

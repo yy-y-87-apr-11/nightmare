@@ -5,6 +5,9 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Animation/AnimSequence.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
@@ -57,6 +60,12 @@ ANightmareEnemyActor::ANightmareEnemyActor()
 	{
 		GrayboxMesh->SetStaticMesh(CubeMesh.Object);
 	}
+
+	CharacterMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("CharacterMesh"));
+	CharacterMesh->SetupAttachment(BodyCollision);
+	CharacterMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	CharacterMesh->SetRelativeLocation(FVector(0, 0, -72));
+	CharacterMesh->SetRelativeRotation(FRotator(0, -90, 0));
 
 	TouchSphere = CreateDefaultSubobject<USphereComponent>(TEXT("TouchSphere"));
 	TouchSphere->SetupAttachment(BodyCollision);
@@ -138,6 +147,22 @@ void ANightmareEnemyActor::RefreshVisualFromLocomotion()
 	if (!GrayboxMesh || !GetWorld())
 	{
 		return;
+	}
+	if (CharacterMesh)
+	{
+		if (USkeletalMesh* SK = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/Art/Characters/Zombie_Basic/Zombie_Basic/SkeletalMeshes/Zombie.Zombie")))
+		{
+			CharacterMesh->SetSkeletalMesh(SK);
+			GrayboxMesh->SetVisibility(false);
+			const TCHAR* AnimPath = (LocomotionType == ENightmareEnemyLocomotionType::Hover)
+				? TEXT("/Game/Art/Characters/Zombie_Basic/Zombie_Basic/SkeletalMeshes/Zombie_BasicCrawl.Zombie_BasicCrawl")
+				: TEXT("/Game/Art/Characters/Zombie_Basic/Zombie_Basic/SkeletalMeshes/Zombie_BasicWalk.Zombie_BasicWalk");
+			if (UAnimSequence* Anim = LoadObject<UAnimSequence>(nullptr, AnimPath))
+			{
+				CharacterMesh->PlayAnimation(Anim, true);
+			}
+			return;
+		}
 	}
 	const TCHAR* Path = (LocomotionType == ENightmareEnemyLocomotionType::Hover)
 		? TEXT("/Engine/BasicShapes/Sphere.Sphere")
