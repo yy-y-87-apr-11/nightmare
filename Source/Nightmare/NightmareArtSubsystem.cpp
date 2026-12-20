@@ -237,7 +237,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	{
 		if (USkyLightComponent* SkyComp = Sky->GetLightComponent())
 		{
-			SkyComp->SetIntensity(1.4f);
+			SkyComp->SetIntensity(2.2f);
 			SkyComp->SetLightColor(FLinearColor(0.55f, 0.62f, 0.8f));
 			SkyComp->RecaptureSky();
 		}
@@ -325,7 +325,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	{
 		if (UExponentialHeightFogComponent* Fog = It->GetComponent())
 		{
-			Fog->SetFogDensity(0.012f);
+			Fog->SetFogDensity(0.02f);
 			Fog->SetFogInscatteringColor(FLinearColor(0.32f, 0.36f, 0.30f));
 			Fog->SetFogHeightFalloff(0.08f);
 		}
@@ -334,14 +334,14 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	{
 		PP->bUnbound = true;
 		FPostProcessSettings& S = PP->Settings;
-		S.bOverride_ColorSaturation = true; S.ColorSaturation = FVector4(0.55f, 0.58f, 0.52f, 1.0f);
-		S.bOverride_ColorContrast = true; S.ColorContrast = FVector4(1.12f, 1.10f, 1.08f, 1.0f);
+		S.bOverride_ColorSaturation = true; S.ColorSaturation = FVector4(0.38f, 0.42f, 0.34f, 1.0f);
+		S.bOverride_ColorContrast = true; S.ColorContrast = FVector4(1.25f, 1.22f, 1.18f, 1.0f);
 		S.bOverride_ColorGain = true; S.ColorGain = FVector4(0.92f, 1.0f, 0.88f, 1.0f);
 		S.bOverride_ColorGamma = true; S.ColorGamma = FVector4(0.98f, 1.0f, 0.95f, 1.0f);
-		S.bOverride_VignetteIntensity = true; S.VignetteIntensity = 0.55f;
-		S.bOverride_FilmGrainIntensity = true; S.FilmGrainIntensity = 0.35f;
+		S.bOverride_VignetteIntensity = true; S.VignetteIntensity = 0.75f;
+		S.bOverride_FilmGrainIntensity = true; S.FilmGrainIntensity = 0.5f;
 		S.bOverride_SceneFringeIntensity = true; S.SceneFringeIntensity = 0.6f;
-		S.bOverride_AutoExposureBias = true; S.AutoExposureBias = -1.6f;
+		S.bOverride_AutoExposureBias = true; S.AutoExposureBias = -0.6f;
 	}
 
 	// Hide graybox visuals, spawn replacement station meshes
@@ -372,8 +372,8 @@ void UNightmareArtSubsystem::ApplyArtPass()
 			if (UPointLightComponent* Light = Cast<UPointLightComponent>(CanopyLight->GetLightComponent()))
 			{
 				Light->SetLightColor(FLinearColor(1.0f, 0.85f, 0.62f));
-				Light->SetIntensity(9000.0f);
-				Light->SetAttenuationRadius(1300.0f);
+				Light->SetIntensity(25000.0f);
+				Light->SetAttenuationRadius(2000.0f);
 			}
 		}
 	}

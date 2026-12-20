@@ -8,6 +8,8 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Animation/AnimSequence.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
@@ -65,7 +67,8 @@ ANightmareEnemyActor::ANightmareEnemyActor()
 	CharacterMesh->SetupAttachment(BodyCollision);
 	CharacterMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	CharacterMesh->SetRelativeLocation(FVector(0, 0, -72));
-	CharacterMesh->SetRelativeRotation(FRotator(0, -90, 0));
+	CharacterMesh->SetRelativeRotation(FRotator(12, -90, 4));
+	CharacterMesh->SetRelativeScale3D(FVector(0.9f, 0.9f, 1.05f));
 
 	TouchSphere = CreateDefaultSubobject<USphereComponent>(TEXT("TouchSphere"));
 	TouchSphere->SetupAttachment(BodyCollision);
@@ -148,21 +151,15 @@ void ANightmareEnemyActor::RefreshVisualFromLocomotion()
 	{
 		return;
 	}
-	if (CharacterMesh)
+	if (UStaticMesh* RM = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Art/Characters/realistic_zombie_man/realistic-zombie-man/StaticMeshes/realistic-zombie-man.realistic-zombie-man")))
 	{
-		if (USkeletalMesh* SK = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/Art/Characters/Zombie_Basic/Zombie_Basic/SkeletalMeshes/Zombie.Zombie")))
-		{
-			CharacterMesh->SetSkeletalMesh(SK);
-			GrayboxMesh->SetVisibility(false);
-			const TCHAR* AnimPath = (LocomotionType == ENightmareEnemyLocomotionType::Hover)
-				? TEXT("/Game/Art/Characters/Zombie_Basic/Zombie_Basic/SkeletalMeshes/Zombie_BasicCrawl.Zombie_BasicCrawl")
-				: TEXT("/Game/Art/Characters/Zombie_Basic/Zombie_Basic/SkeletalMeshes/Zombie_BasicWalk.Zombie_BasicWalk");
-			if (UAnimSequence* Anim = LoadObject<UAnimSequence>(nullptr, AnimPath))
-			{
-				CharacterMesh->PlayAnimation(Anim, true);
-			}
-			return;
-		}
+		GrayboxMesh->SetStaticMesh(RM);
+		GrayboxMesh->SetVisibility(true);
+		GrayboxMesh->SetRelativeLocation(FVector(0, 0, 18));
+		GrayboxMesh->SetRelativeRotation(FRotator(8, 90, 3));
+		GrayboxMesh->SetRelativeScale3D(FVector(0.95f));
+		if (CharacterMesh) CharacterMesh->SetVisibility(false);
+		return;
 	}
 	const TCHAR* Path = (LocomotionType == ENightmareEnemyLocomotionType::Hover)
 		? TEXT("/Engine/BasicShapes/Sphere.Sphere")
@@ -496,6 +493,13 @@ void ANightmareEnemyActor::Tick(float DeltaSeconds)
 		return;
 	}
 
+	if (GrayboxMesh && !bGameplayFrozen)
+	{
+		const float T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+		const float Phase = T * 7.0f + GetActorLocation().X * 0.01f;
+		GrayboxMesh->SetRelativeLocation(FVector(0, 0, 18 + FMath::Sin(Phase) * 5.0f));
+		GrayboxMesh->SetRelativeRotation(FRotator(8 + FMath::Sin(Phase * 0.5f) * 4.0f, 90, 3 + FMath::Sin(Phase * 0.5f) * 5.0f));
+	}
 	TimeUntilRetarget -= DeltaSeconds;
 	if (TimeUntilRetarget <= 0.0f)
 	{

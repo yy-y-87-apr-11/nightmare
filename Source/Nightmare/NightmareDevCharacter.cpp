@@ -9,6 +9,8 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Animation/AnimSequence.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/Engine.h"
@@ -96,18 +98,15 @@ ANightmareDevCharacter::ANightmareDevCharacter()
 		GrayboxHead->SetStaticMesh(CubeMesh.Object);
 	}
 
-	if (USkeletalMesh* SK = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/Art/Characters/Characters_Lis/Characters_Lis/SkeletalMeshes/Lis.Lis")))
+	if (UStaticMesh* RM = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Art/Characters/post_apocalyptic_survivor/post-apocalyptic-survivor/StaticMeshes/post-apocalyptic-survivor.post-apocalyptic-survivor")))
 	{
-		GetMesh()->SetSkeletalMesh(SK);
-		GetMesh()->SetRelativeLocation(FVector(0, 0, -88));
-		GetMesh()->SetRelativeRotation(FRotator(0, -90, 0));
-		GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		GrayboxBody->SetVisibility(false);
+		GrayboxBody->SetStaticMesh(RM);
+		GrayboxBody->SetVisibility(true);
+		GrayboxBody->SetRelativeLocation(FVector(0, 0, 2));
+		GrayboxBody->SetRelativeRotation(FRotator(0, -90, 0));
+		GrayboxBody->SetRelativeScale3D(FVector(0.95f));
 		GrayboxHead->SetVisibility(false);
-		if (UAnimSequence* Anim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Art/Characters/Characters_Lis/Characters_Lis/SkeletalMeshes/Characters_LisIdle.Characters_LisIdle")))
-		{
-			GetMesh()->PlayAnimation(Anim, true);
-		}
+		GetMesh()->SetVisibility(false);
 	}
 
 	Stamina = CreateDefaultSubobject<UNightmareStaminaComponent>(TEXT("NightmareStamina"));
@@ -371,6 +370,7 @@ void ANightmareDevCharacter::Tick(float DeltaSeconds)
 
 	ClampSelectedInventorySlot();
 
+	
 	if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(GetController()))
 	{
 		FlowPC->TryDetectMatchFailed();
