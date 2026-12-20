@@ -97,15 +97,12 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 	}
 
 	// Art captures need readable light regardless of the level's night setup.
-	if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(
-		ADirectionalLight::StaticClass(), FVector::ZeroVector, FRotator(-50.0f, 35.0f, 0.0f)))
-	{
-		Sun->GetLightComponent()->SetIntensity(3.0f);
-	}
 
 	USceneCaptureComponent2D* CaptureComp = CaptureActor->GetCaptureComponent2D();
 	CaptureComp->TextureTarget = RenderTarget;
 	CaptureComp->CaptureSource = SCS_FinalColorLDR;
+	CaptureComp->ShowFlags.SetFog(true);
+	CaptureComp->ShowFlags.SetAtmosphere(true);
 	CaptureComp->bCaptureEveryFrame = false;
 	CaptureComp->bCaptureOnMovement = false;
 	// The level is night-lit; manual exposure keeps art captures readable.

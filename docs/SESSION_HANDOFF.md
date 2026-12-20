@@ -51,3 +51,13 @@
 2. 飛行（Hover）敵人上不了二樓（高度跟隨地面，未追玩家樓層）。
 
 修法：觸碰加 Z 距離 gate（中心差 >180 不算命中）；Hover 追擊時 desired Z 取 max(地面+160, 玩家 Z+70)，可升到二樓。Walk 爬樓梯/找路未做，之後再決定。
+
+## Milestone：濃霧月光靜態場景+寫實角色（2026-12-20，分支 `art/static-scene`）
+
+- 濃霧月光：修改現有 ExponentialHeightFog（勿生成第二個，會衝突），density 0.50、start 0、height falloff 0.001、冷灰 inscattering、FogCutoffDistance 0、volumetric extinction 4.0；方向光改月光 1.2 冷藍。能見度約半個建物，使用者 PIE 確認「非常好」。
+- 碰撞：灰模隱藏但保留碰撞，只關破窗入口（GS_StoreWall_S_R、GS_StoreWindow*）；南牆右段無碰撞為取捨。
+- 店內：中空內部、玻璃牆、破窗入口、店門貼框向內打開、貨架 CC0 材質；圍籬移店後。
+- 角色：Mint CC0 寫實倖存者/感染者靜態模型，程序式浮動搖晃；無骨骼動畫為已知限制。
+- 驗證：build 成功、Automation Tests 106 全過、headless acceptance 13/13。
+- 下一 part：可互動撿取物品物件/材質（L4D2 寫實風）+ 角色動畫。
+- 注意：snapshot 只推文字檔，CC0 二進位與 Content/Art uasset 未進 GitHub，靠 build/import 腳本重生。

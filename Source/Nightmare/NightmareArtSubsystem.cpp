@@ -13,6 +13,7 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "EngineUtils.h"
+#include "HAL/IConsoleManager.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Modules/ModuleManager.h"
@@ -164,6 +165,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 
 	int32 Painted = 0;
 	TSet<AActor*> PaintedActors;
+	TMap<AActor*, FString> PaintedLabels;
 	for (TActorIterator<AActor> It(World); It; ++It)
 	{
 		AActor* Actor = *It;
@@ -205,7 +207,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 				Mesh->SetMaterial(0, Mid);
 			}
 			++Painted;
-			PaintedActors.Add(Actor);
+			PaintedActors.Add(Actor); PaintedLabels.Add(Actor, Label);
 		}
 	}
 
@@ -214,8 +216,8 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	{
 		if (ULightComponent* Light = It->GetLightComponent())
 		{
-			Light->SetLightColor(FLinearColor(1.0f, 0.72f, 0.52f));
-			Light->SetIntensity(5.5f);
+			Light->SetLightColor(FLinearColor(0.62f, 0.72f, 0.95f));
+			Light->SetIntensity(1.2f);
 		}
 		It->SetActorRotation(FRotator(-32.0f, 45.0f, 0.0f));
 	}
@@ -237,7 +239,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	{
 		if (USkyLightComponent* SkyComp = Sky->GetLightComponent())
 		{
-			SkyComp->SetIntensity(2.2f);
+			SkyComp->SetIntensity(0.5f);
 			SkyComp->SetLightColor(FLinearColor(0.55f, 0.62f, 0.8f));
 			SkyComp->RecaptureSky();
 		}
@@ -316,18 +318,32 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	SpawnModel(TEXT("/Game/Art/Props/covered_car/covered_car_1k/StaticMeshes/covered_car.covered_car"), FVector(-950, -950, 100), 1.0f, 35.0f);
 	SpawnModel(TEXT("/Game/Art/Props/street_lamp_01/street_lamp_01_1k/StaticMeshes/street_lamp_01_1k.street_lamp_01_1k"), FVector(-1050, -450, 100));
 	SpawnModel(TEXT("/Game/Art/Props/street_lamp_01/street_lamp_01_1k/StaticMeshes/street_lamp_01_1k.street_lamp_01_1k"), FVector(1050, -450, 100), 1.0f, 180.0f);
-	SpawnModel(TEXT("/Game/Art/Props/modular_chainlink_fence/modular_chainlink_fence_1k/StaticMeshes/modular_chainlink_fence.modular_chainlink_fence"), FVector(0, 650, 100));
+	SpawnModel(TEXT("/Game/Art/Props/modular_chainlink_fence/modular_chainlink_fence_1k/StaticMeshes/modular_chainlink_fence.modular_chainlink_fence"), FVector(0, 1150, 100));
 	SpawnModel(TEXT("/Game/Art/Props/rollershutter_door/rollershutter_door_1k/StaticMeshes/rollershutter_door_graffiti.rollershutter_door_graffiti"), FVector(620, 120, 100), 1.0f, 180.0f);
 
 
 	// L4D2 grade: desaturated green-brown dusk, fog, vignette, grain.
-	for (TActorIterator<AExponentialHeightFog> It(World); It; ++It)
+	AExponentialHeightFog* FogActor = nullptr;
+	for (TActorIterator<AExponentialHeightFog> It(World); It; ++It) { FogActor = *It; break; }
+	if (!FogActor) { FogActor = World->SpawnActor<AExponentialHeightFog>(AExponentialHeightFog::StaticClass(), FVector(0, 0, 100), FRotator::ZeroRotator); }
+	if (FogActor)
 	{
-		if (UExponentialHeightFogComponent* Fog = It->GetComponent())
+		if (UExponentialHeightFogComponent* Fog = FogActor->GetComponent())
 		{
-			Fog->SetFogDensity(0.02f);
-			Fog->SetFogInscatteringColor(FLinearColor(0.32f, 0.36f, 0.30f));
-			Fog->SetFogHeightFalloff(0.08f);
+			FogActor->SetActorLocation(FVector(0,0,100)); Fog->SetFogDensity(0.50f);
+			Fog->SetStartDistance(0.0f);
+			Fog->SetFogInscatteringColor(FLinearColor(0.45f, 0.52f, 0.58f));
+			Fog->SetFogHeightFalloff(0.001f);
+			Fog->SetFogMaxOpacity(1.0f); Fog->FogCutoffDistance = 0.0f; Fog->bEnableVolumetricFog = true; Fog->VolumetricFogExtinctionScale = 4.0f;
+			Fog->SetVisibility(true);
+			Fog->RegisterComponent();
+			Fog->MarkRenderStateDirty();
+			Fog->bEnableVolumetricFog = true;
+			if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Fog")))
+			{
+				CVar->Set(1, ECVF_SetByCode);
+			}
+			UE_LOG(LogTemp, Warning, TEXT("ART FOG spawned density=%f"), Fog->FogDensity);
 		}
 	}
 	if (APostProcessVolume* PP = World->SpawnActor<APostProcessVolume>(APostProcessVolume::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator))
@@ -346,7 +362,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 
 	// Hide graybox visuals, spawn replacement station meshes
 	for (TActorIterator<AActor> It(World); It; ++It) { if (It->GetActorLabel().StartsWith(TEXT("BP_GrayCube"))) { PaintedActors.Add(*It); } }
-	for (AActor* A : PaintedActors) { A->SetActorHiddenInGame(true); TArray<UPrimitiveComponent*> Prims; A->GetComponents<UPrimitiveComponent>(Prims); for (UPrimitiveComponent* Prim : Prims) { Prim->SetVisibility(false, true); Prim->SetHiddenInGame(true, true); } }
+	for (AActor* A : PaintedActors) { A->SetActorHiddenInGame(true); const FString* L = PaintedLabels.Find(A); const bool bEntrance = L && (L->Contains(TEXT("StoreWall_S_R")) || L->Contains(TEXT("StoreWindow"))); TArray<UPrimitiveComponent*> Prims; A->GetComponents<UPrimitiveComponent>(Prims); for (UPrimitiveComponent* Prim : Prims) { Prim->SetVisibility(false, true); Prim->SetHiddenInGame(true, true); if (bEntrance || !L) { Prim->SetCollisionEnabled(ECollisionEnabled::NoCollision); } } }
 	{
 		IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
 		TArray<FAssetData> Assets;

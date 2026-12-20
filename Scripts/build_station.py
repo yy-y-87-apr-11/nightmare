@@ -13,10 +13,14 @@ mats={
  'red':PBRMaterial(name='red',baseColorFactor=[0.55,0.08,0.05,1],roughnessFactor=.55,metallicFactor=.25),
  'cream':PBRMaterial(name='cream',baseColorFactor=[0.82,0.76,0.62,1],roughnessFactor=.7),
  'teal':PBRMaterial(name='teal',baseColorFactor=[0.03,0.32,0.30,1],roughnessFactor=.6,metallicFactor=.2),
- 'glass':PBRMaterial(name='glass',baseColorFactor=[0.05,0.12,0.16,0.92],roughnessFactor=.15,metallicFactor=.4),
+ 'glass':PBRMaterial(name='glass',alphaMode='BLEND',baseColorFactor=[0.35,0.5,0.55,0.35],roughnessFactor=.15,metallicFactor=.4),
  'dark':PBRMaterial(name='dark',baseColorFactor=[0.08,0.07,0.06,1],roughnessFactor=.85),
  'rust':PBRMaterial(name='rust',baseColorFactor=[0.42,0.20,0.10,1],roughnessFactor=.9,metallicFactor=.3),
  'white':PBRMaterial(name='white',baseColorFactor=[0.9,0.88,0.8,1],roughnessFactor=.65),
+ 'shelfpaint':PBRMaterial(name='shelfpaint',baseColorFactor=[0.75,0.72,0.65,1],baseColorTexture=tex('PaintedMetal004/PaintedMetal004_1K-JPG_Color.jpg')),
+ 'goodsred':PBRMaterial(name='goodsred',baseColorFactor=[1.4,0.35,0.25,1],baseColorTexture=tex('PaintedMetal004/PaintedMetal004_1K-JPG_Color.jpg')),
+ 'goodsteal':PBRMaterial(name='goodsteal',baseColorFactor=[0.25,1.1,1.0,1],baseColorTexture=tex('PaintedMetal004/PaintedMetal004_1K-JPG_Color.jpg')),
+ 'goodscream':PBRMaterial(name='goodscream',baseColorFactor=[1.5,1.35,1.0,1],baseColorTexture=tex('PaintedMetal004/PaintedMetal004_1K-JPG_Color.jpg')),
 }
 scene=trimesh.Scene(); n=[0]
 def box(name,ext,loc,mat,uv=1.0,rot=None):
@@ -30,14 +34,31 @@ def cyl(name,r,h,loc,mat,sections=24):
     v=np.asarray(m.vertices); m.visual=TextureVisuals(uv=np.stack([v[:,0],v[:,2]],axis=1),material=mats[mat])
     m.apply_translation(loc); scene.add_geometry(m,node_name=f"{name}_{n[0]}"); n[0]+=1
 # store: x width 16, y depth 7 at y=4, h4
-box('store',[12,10,3],[0,4,1.5],'brick',3)
+# hollow store: back/side walls, glass front, broken east window, open door
+box('backlow',[12,.3,1.1],[0,8.85,.55],'brick',3); box('backglass',[12,.08,1.2],[0,8.85,1.7],'glass'); box('backtop',[12,.3,.7],[0,8.85,2.65],'brick',3)
+box('westlow',[.3,10,1.1],[-5.85,4,.55],'brick',3); box('westglass',[.08,10,1.2],[-5.85,4,1.7],'glass'); box('westtop',[.3,10,.7],[-5.85,4,2.65],'brick',3)
+box('eastlow',[.3,10,1.1],[5.85,4,.55],'brick',3); box('eastglass',[.08,10,1.2],[5.85,4,1.7],'glass'); box('easttop',[.3,10,.7],[5.85,4,2.65],'brick',3)
+box('fronttop',[12,.3,.7],[0,-.85,2.65],'brick',3)
+box('frontpillar',[.4,.3,2.3],[-5.8,-.85,1.15],'brick'); box('frontpillar',[.4,.3,2.3],[5.8,-.85,1.15],'brick')
+box('frontpillar',[.3,.3,2.3],[-1.1,-.85,1.15],'teal'); box('frontpillar',[.3,.3,2.3],[1.1,-.85,1.15],'teal')
+box('glasswest',[4.4,.08,2.3],[-3.45,-.85,1.15],'glass')
+box('glasseasttop',[4.4,.08,.8],[3.45,-.85,1.9],'glass')
+for sx,sz in [(1.6,1.2),(3.2,.9),(4.8,1.35)]:
+    box('shard',[.7,.06,.5],[sx,-.85,sz],'glass',rot=(25,[0,0,1]))
+box('dooropen',[.08,1.4,2.3],[-1.02,-.15,1.15],'teal'); box('doorwin',[.1,.9,1.0],[-1.02,-.15,1.6],'glass'); box('doorhandle',[.16,.08,.08],[-1.02,.42,1.05],'metal')
+box('floor',[11.7,9.7,.1],[0,4,.05],'conc',4)
+box('ceiling',[11.7,9.7,.1],[0,4,2.95],'white')
+for x in [-3.5,0,3.5]:
+    box('shelfunit',[2.6,.15,1.8],[x,5.85,.9],'shelfpaint',2)
+    for zz in [.5,1.0,1.5]: box('goods',[2.4,.5,.35],[x,5.45,zz],['goodsred','goodsteal','goodscream'][int(zz*2)%3]); box('shelfboard',[2.6,.7,.06],[x,5.5,zz-.2],'metal')
+box('counter',[3.2,1,1.05],[3.8,1.2,.52],'teal'); box('countertop',[3.4,1.15,.08],[3.8,1.2,1.08],'white')
+box('fridge',[4.5,.8,2.1],[-3.2,8.2,1.05],'white'); box('fridgeglass',[4.2,.06,1.7],[-3.2,7.78,1.05],'glass')
+box('cooler',[1.6,.8,1.9],[5,8.2,.95],'red')
+for x in [-3,0,3]: box('ceillight',[1.8,.5,.06],[x,4,2.88],'white')
 box('parapet',[12.6,10.6,.4],[0,4,3.2],'conc',4)
 box('roof',[12.5,10.5,.15],[0,4,3.05],'metal',4)
 box('stripe',[12.1,.15,.6],[0,-1.05,2.6],'red')
-for x in [-4.2,-2.5,2.5,4.2]:
-    box('window',[1.6,.12,1.8],[x,-1.05,1.6],'glass')
-    box('winframe',[1.8,.08,.15],[x,-1.08,2.55],'teal'); box('winframe',[1.8,.08,.15],[x,-1.08,.65],'teal')
-box('door',[1.6,.14,2.8],[0,-1.05,1.4],'teal'); box('doorwin',[1.1,.16,1.2],[0,-1.08,1.9],'glass')
+
 box('awning',[10,1.4,.15],[0,-1.7,2.85],'red',rot=(-12,[1,0,0]))
 # canopy y=-4
 box('canopy',[20,16,.2],[0,-2,4.5],'white',3)
