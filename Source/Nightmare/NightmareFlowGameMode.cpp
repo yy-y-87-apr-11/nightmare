@@ -142,9 +142,26 @@ void ANightmareFlowGameMode::EnterFailedPopupPhase(APlayerController* PlayerCont
 	}
 }
 
+void ANightmareFlowGameMode::EnterWonPopupPhase(APlayerController* PlayerController)
+{
+	if (!PlayerController || FlowPhase != ENightmareFlowPhase::Playing)
+	{
+		return;
+	}
+
+	FlowPhase = ENightmareFlowPhase::WonPopup;
+	SetSpawnersActive(false);
+	SetWorldActorsFrozen(true);
+
+	if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(PlayerController))
+	{
+		FlowPC->ShowWonPopup();
+	}
+}
+
 void ANightmareFlowGameMode::RestartRound(APlayerController* PlayerController)
 {
-	if (!PlayerController || FlowPhase != ENightmareFlowPhase::FailedPopup)
+	if (!PlayerController || (FlowPhase != ENightmareFlowPhase::FailedPopup && FlowPhase != ENightmareFlowPhase::WonPopup))
 	{
 		return;
 	}

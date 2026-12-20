@@ -1,0 +1,71 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "NightmareAcceptanceSubsystem.generated.h"
+
+class ANightmareFlowGameMode;
+class ANightmareFlowPlayerController;
+
+/**
+ * Headless acceptance harness (route 1): drives the U1-U8 flow without a
+ * human at the keyboard so the remote agent node can verify it over SSH.
+ * Inert unless launched with -NightmareAcceptance on the command line.
+ * Logs "ACCEPTANCE PASS/FAIL: <step>" lines and quits when done.
+ */
+UCLASS()
+class NIGHTMARE_API UNightmareAcceptanceSubsystem : public UGameInstanceSubsystem, public FTickableGameObject
+{
+	GENERATED_BODY()
+
+public:
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Tick(float DeltaTime) override;
+	virtual TStatId GetStatId() const override;
+	virtual bool IsTickable() const override { return bActive; }
+
+private:
+	enum class EStep : uint8
+	{
+		WaitMainMenu,
+		StartGame,
+		WaitPlaying,
+		DrainToFail1,
+		WaitPopup1,
+		CheckFrozen,
+		ContinueRound,
+		WaitPlaying2,
+		DrainToFail2,
+		WaitPopup2,
+		ReturnToMenu,
+		WaitMainMenu2,
+		StartGame2,
+		WaitPlaying3,
+		DrainToFail3,
+		WaitPopup3,
+		WaitCountdownExpiry,
+		StartGame3,
+		WaitPlaying4,
+		WaitWonPopup,
+		Done
+	};
+
+	void Report(bool bPass, const FString& Step);
+	void Advance(EStep Next);
+	void Finish();
+	ANightmareFlowGameMode* GetFlowGM() const;
+	ANightmareFlowPlayerController* GetFlowPC() const;
+	void SetPawnDrain(float DrainPerSecond);
+	int32 CountActorsOfClass(UClass* Class) const;
+	void TakeShot(const FString& Name);
+
+	bool bActive = false;
+	EStep Step = EStep::WaitMainMenu;
+	float StepTime = 0.0f;
+	int32 PassCount = 0;
+	int32 FailCount = 0;
+	FVector FrozenEnemyLocation = FVector::ZeroVector;
+	bool bHasFrozenEnemy = false;
+};

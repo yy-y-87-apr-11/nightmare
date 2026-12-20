@@ -28,6 +28,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
 	void RefreshCountdown(int32 DisplaySeconds);
 
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
+	void SetTitleText(const FText& InTitle);
+
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 
@@ -38,7 +41,12 @@ protected:
 	void HandleReturnToMenuClicked();
 
 	UPROPERTY()
+	TObjectPtr<UTextBlock> TitleTextBlock;
+
+	UPROPERTY()
 	TObjectPtr<UTextBlock> CountdownText;
+
+	FText PendingTitle;
 
 	UPROPERTY()
 	TObjectPtr<UButton> ContinueButton;

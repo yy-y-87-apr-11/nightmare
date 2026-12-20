@@ -34,6 +34,9 @@ public:
 	void ShowFailPopup();
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
+	void ShowWonPopup();
+
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
 	void HideFailPopup();
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
@@ -45,6 +48,9 @@ public:
 	/** True when flow is Playing and match has already gone Failed. */
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow")
 	static bool ShouldEnterFailPopup(ENightmareFlowPhase Phase, ENightmareMatchState MatchState);
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow")
+	static bool ShouldEnterWonPopup(ENightmareFlowPhase Phase, ENightmareMatchState MatchState);
 
 	/** Shows the U5 popup if match is Failed while Playing. Safe to call from Character Tick. */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")

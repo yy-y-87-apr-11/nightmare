@@ -11,4 +11,5 @@ enum class ENightmareFlowPhase : uint8
 	MainMenu UMETA(DisplayName = "Main Menu"),
 	Playing UMETA(DisplayName = "Playing"),
 	FailedPopup UMETA(DisplayName = "Failed Popup"),
+	WonPopup UMETA(DisplayName = "Won Popup"),
 };

@@ -48,7 +48,8 @@ TSharedRef<SWidget> UNightmareFailPopupWidget::RebuildWidget()
 	}
 
 	UTextBlock* TitleText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("TitleText"));
-	TitleText->SetText(FText::FromString(TEXT("體力歸零")));
+	TitleTextBlock = TitleText;
+	TitleText->SetText(PendingTitle.IsEmpty() ? FText::FromString(TEXT("體力歸零")) : PendingTitle);
 	TitleText->SetColorAndOpacity(FSlateColor(FLinearColor::White));
 	FSlateFontInfo TitleFont = TitleText->GetFont();
 	TitleFont.Size = 36;
@@ -109,6 +110,15 @@ TSharedRef<SWidget> UNightmareFailPopupWidget::RebuildWidget()
 	}
 
 	return Super::RebuildWidget();
+}
+
+void UNightmareFailPopupWidget::SetTitleText(const FText& InTitle)
+{
+	PendingTitle = InTitle;
+	if (TitleTextBlock)
+	{
+		TitleTextBlock->SetText(InTitle);
+	}
 }
 
 void UNightmareFailPopupWidget::RefreshCountdown(int32 DisplaySeconds)

@@ -33,6 +33,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
 	void EnterFailedPopupPhase(APlayerController* PlayerController);
 
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
+	void EnterWonPopupPhase(APlayerController* PlayerController);
+
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow")
 	ENightmareFlowPhase GetFlowPhase() const { return FlowPhase; }
 

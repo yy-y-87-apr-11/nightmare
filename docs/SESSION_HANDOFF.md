@@ -1,10 +1,10 @@
-# Nightmare — 新 Session 精簡交接（2026-09-10）
+# Nightmare — 新 Session 精簡交接（2026-12-20）
 
 > 開新 chat 時把本檔貼給 Agent，或說「依 docs/SESSION_HANDOFF.md 繼續」。
 
 ## 現況（一句）
 
-**U9 功能列** Spec 已綠；**U5 失敗 popup** 已修（UE 5.8 PlayerController 預設不 Tick）。PIE：血條歸零應出「體力歸零」＋10 秒倒數。
+**第一版可玩成果（2026-12-20）**：UE 5.8 編譯成功、104 Spec 全過、無頭驗收 13/13、使用者 PIE 完整 round 確認生存勝利。主選單→開局生成→失敗/勝利 popup（凍結＋10 秒倒數＋繼續/回選單）全流程可跑。
 
 ## U9 驗證（Spec 已過；PIE 待勾）
 
@@ -31,7 +31,7 @@
 
 權威地面 `GS_LotPad`；`STATION_Z=100`；勿對齊 Landscape Z。
 
-## PIE 前修正（fork 分支 `fix/pie-contract-alignment`，待本機編譯／Spec／PIE）
+## PIE 前修正（fork 分支 `fix/pie-contract-alignment`，2026-12-20 已編譯／Spec／PIE／無頭驗收）
 
 - 開局初始生成：敵人 2、物品 3（Start／Restart 皆然），不再等排程才有敵人／物品。
 - 敵人 toast 與頭上 HP debug 字改由 `bTestModeHud` 控制（U9.8）。
@@ -44,3 +44,10 @@
 2. **PIE 驗 §7.3 流程**（若尚未）：主選單 → 開始遊戲 → 體力歸零 popup／倒數／繼續／回選單
 3. **PIE 敵人步驟 10**（若尚未）
 4. 美術換皮（U9 預留格可換成正式圖示）
+
+## 待調整（2026-12-20 使用者 PIE 回報，先記著，round 可跑完再調整）
+
+1. 玩家在二樓、敵人在一樓，敵人仍可撞到玩家（觸碰判定未分樓層）。
+2. 飛行（Hover）敵人上不了二樓（高度跟隨地面，未追玩家樓層）。
+
+根因方向（未驗證）：敵人移動為 XY 平移＋地面 trace 定 Z（`ApplyLocomotionHeight`，trace 自身 Z+500 向下），Hover 高度固定為地面+160；觸碰為 TouchSphere overlap。調整時需決定：Hover 是否追玩家 Z、Walk 是否能爬樓梯/找路、觸碰是否加 Z 距離 gate。

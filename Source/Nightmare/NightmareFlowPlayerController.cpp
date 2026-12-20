@@ -29,6 +29,11 @@ bool ANightmareFlowPlayerController::ShouldEnterFailPopup(ENightmareFlowPhase Ph
 	return Phase == ENightmareFlowPhase::Playing && MatchState == ENightmareMatchState::Failed;
 }
 
+bool ANightmareFlowPlayerController::ShouldEnterWonPopup(ENightmareFlowPhase Phase, ENightmareMatchState MatchState)
+{
+	return Phase == ENightmareFlowPhase::Playing && MatchState == ENightmareMatchState::Won;
+}
+
 void ANightmareFlowPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
@@ -169,6 +174,11 @@ void ANightmareFlowPlayerController::ShowFailPopup()
 		return;
 	}
 
+	if (const ANightmareFlowGameMode* FlowGM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
+	{
+		FailPopupWidget->SetTitleText(FText::FromString(
+			FlowGM->GetFlowPhase() == ENightmareFlowPhase::WonPopup ? TEXT("生存成功") : TEXT("體力歸零")));
+	}
 	FailPopupState->Open();
 	FailPopupWidget->RefreshCountdown(FailPopupState->GetDisplayCountdownSeconds());
 
@@ -184,6 +194,16 @@ void ANightmareFlowPlayerController::ShowFailPopup()
 	{
 		ControlledPawn->DisableInput(this);
 	}
+}
+
+void ANightmareFlowPlayerController::ShowWonPopup()
+{
+	EnsureFailPopupWidget();
+	if (FailPopupWidget)
+	{
+		FailPopupWidget->SetTitleText(FText::FromString(TEXT("生存成功")));
+	}
+	ShowFailPopup();
 }
 
 void ANightmareFlowPlayerController::HideFailPopup()
@@ -222,14 +242,21 @@ void ANightmareFlowPlayerController::TryDetectMatchFailed()
 	const ANightmareFlowGameMode* FlowGM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr;
 	const ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(GetPawn());
 	const UNightmareMatchComponent* Match = DevChar ? DevChar->GetNightmareMatch() : nullptr;
-	if (!FlowGM || !Match || !ShouldEnterFailPopup(FlowGM->GetFlowPhase(), Match->GetMatchState()))
+	if (!FlowGM || !Match)
 	{
 		return;
 	}
 
 	if (ANightmareFlowGameMode* MutableGM = GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>())
 	{
-		MutableGM->EnterFailedPopupPhase(this);
+		if (ShouldEnterFailPopup(FlowGM->GetFlowPhase(), Match->GetMatchState()))
+		{
+			MutableGM->EnterFailedPopupPhase(this);
+		}
+		else if (ShouldEnterWonPopup(FlowGM->GetFlowPhase(), Match->GetMatchState()))
+		{
+			MutableGM->EnterWonPopupPhase(this);
+		}
 	}
 }
 
