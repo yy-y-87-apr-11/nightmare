@@ -2,11 +2,13 @@
 
 #include "NightmareFlowGameMode.h"
 
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "NightmareDevCharacter.h"
 #include "NightmareEnemySpawner.h"
 #include "NightmareFlowPlayerController.h"
 #include "NightmareItemSpawner.h"
+#include "NightmareProjectileActor.h"
 
 ANightmareFlowGameMode::ANightmareFlowGameMode()
 {
@@ -62,6 +64,48 @@ void ANightmareFlowGameMode::ResetSpawnerSessions()
 	}
 }
 
+void ANightmareFlowGameMode::SpawnInitialSessionActors()
+{
+	if (ItemSpawner)
+	{
+		ItemSpawner->SpawnInitialPickups();
+	}
+	if (EnemySpawner)
+	{
+		EnemySpawner->SpawnInitialEnemies();
+	}
+}
+
+void ANightmareFlowGameMode::SetWorldActorsFrozen(bool bFrozen)
+{
+	if (ItemSpawner)
+	{
+		ItemSpawner->SetAlivePickupsFrozen(bFrozen);
+	}
+	if (EnemySpawner)
+	{
+		EnemySpawner->SetAliveEnemiesFrozen(bFrozen);
+	}
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<ANightmareProjectileActor> It(World); It; ++It)
+		{
+			It->SetActorTickEnabled(!bFrozen);
+		}
+	}
+}
+
+void ANightmareFlowGameMode::DestroyLiveProjectiles()
+{
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<ANightmareProjectileActor> It(World); It; ++It)
+		{
+			It->Destroy();
+		}
+	}
+}
+
 void ANightmareFlowGameMode::StartGameplay(APlayerController* PlayerController)
 {
 	if (!PlayerController || FlowPhase != ENightmareFlowPhase::MainMenu)
@@ -78,6 +122,7 @@ void ANightmareFlowGameMode::StartGameplay(APlayerController* PlayerController)
 
 	SetSpawnersActive(true);
 	RestartPlayer(PlayerController);
+	SpawnInitialSessionActors();
 }
 
 void ANightmareFlowGameMode::EnterFailedPopupPhase(APlayerController* PlayerController)
@@ -89,6 +134,7 @@ void ANightmareFlowGameMode::EnterFailedPopupPhase(APlayerController* PlayerCont
 
 	FlowPhase = ENightmareFlowPhase::FailedPopup;
 	SetSpawnersActive(false);
+	SetWorldActorsFrozen(true);
 
 	if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(PlayerController))
 	{
@@ -96,9 +142,26 @@ void ANightmareFlowGameMode::EnterFailedPopupPhase(APlayerController* PlayerCont
 	}
 }
 
+void ANightmareFlowGameMode::EnterWonPopupPhase(APlayerController* PlayerController)
+{
+	if (!PlayerController || FlowPhase != ENightmareFlowPhase::Playing)
+	{
+		return;
+	}
+
+	FlowPhase = ENightmareFlowPhase::WonPopup;
+	SetSpawnersActive(false);
+	SetWorldActorsFrozen(true);
+
+	if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(PlayerController))
+	{
+		FlowPC->ShowWonPopup();
+	}
+}
+
 void ANightmareFlowGameMode::RestartRound(APlayerController* PlayerController)
 {
-	if (!PlayerController || FlowPhase != ENightmareFlowPhase::FailedPopup)
+	if (!PlayerController || (FlowPhase != ENightmareFlowPhase::FailedPopup && FlowPhase != ENightmareFlowPhase::WonPopup))
 	{
 		return;
 	}
@@ -108,6 +171,7 @@ void ANightmareFlowGameMode::RestartRound(APlayerController* PlayerController)
 		FlowPC->ExitFailPopupState();
 	}
 
+	DestroyLiveProjectiles();
 	ResetSpawnerSessions();
 	SetSpawnersActive(true);
 
@@ -116,6 +180,8 @@ void ANightmareFlowGameMode::RestartRound(APlayerController* PlayerController)
 		DevChar->ResetForNewRound();
 		EnsurePawnSafeSpawn(DevChar);
 	}
+
+	SpawnInitialSessionActors();
 
 	FlowPhase = ENightmareFlowPhase::Playing;
 }
@@ -133,6 +199,7 @@ void ANightmareFlowGameMode::ReturnToMainMenu(APlayerController* PlayerControlle
 	}
 
 	SetSpawnersActive(false);
+	DestroyLiveProjectiles();
 	ResetSpawnerSessions();
 
 	if (APawn* Pawn = PlayerController->GetPawn())

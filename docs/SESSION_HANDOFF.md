@@ -1,10 +1,10 @@
-# Nightmare — 新 Session 精簡交接（2026-09-10）
+# Nightmare — 新 Session 精簡交接（2026-12-20）
 
 > 開新 chat 時把本檔貼給 Agent，或說「依 docs/SESSION_HANDOFF.md 繼續」。
 
 ## 現況（一句）
 
-**U9 功能列** Spec 已綠；**U5 失敗 popup** 已修（UE 5.8 PlayerController 預設不 Tick）。PIE：血條歸零應出「體力歸零」＋10 秒倒數。
+**第一版可玩成果（2026-12-20）**：UE 5.8 編譯成功、104 Spec 全過、無頭驗收 13/13、使用者 PIE 完整 round 確認生存勝利。主選單→開局生成→失敗/勝利 popup（凍結＋10 秒倒數＋繼續/回選單）全流程可跑。
 
 ## U9 驗證（Spec 已過；PIE 待勾）
 
@@ -31,9 +31,23 @@
 
 權威地面 `GS_LotPad`；`STATION_Z=100`；勿對齊 Landscape Z。
 
+## PIE 前修正（fork 分支 `fix/pie-contract-alignment`，2026-12-20 已編譯／Spec／PIE／無頭驗收）
+
+- 開局初始生成：敵人 2、物品 3（Start／Restart 皆然），不再等排程才有敵人／物品。
+- 敵人 toast 與頭上 HP debug 字改由 `bTestModeHud` 控制（U9.8）。
+- 失敗 popup 期間凍結場上敵人／物品／子彈；繼續／回選單時清除子彈並重置 session。
+- 新增 Spec `Nightmare.PieContract` 覆蓋上述契約；本機先跑 `Scripts/build_and_test.ps1` 再 PIE。
+
 ## 請你（下一 Session）
 
 1. **PIE 勾 U9**（`EDITOR_DEV_SETUP` 步驟 11／`GAMEPLAY_SLICE` §7.3.1）
 2. **PIE 驗 §7.3 流程**（若尚未）：主選單 → 開始遊戲 → 體力歸零 popup／倒數／繼續／回選單
 3. **PIE 敵人步驟 10**（若尚未）
 4. 美術換皮（U9 預留格可換成正式圖示）
+
+## 樓層問題（2026-12-20 使用者 PIE 回報；round 跑完後已修，待 PIE 複驗）
+
+1. 玩家在二樓、敵人在一樓，敵人仍可撞到玩家（觸碰判定未分樓層）。
+2. 飛行（Hover）敵人上不了二樓（高度跟隨地面，未追玩家樓層）。
+
+修法：觸碰加 Z 距離 gate（中心差 >180 不算命中）；Hover 追擊時 desired Z 取 max(地面+160, 玩家 Z+70)，可升到二樓。Walk 爬樓梯/找路未做，之後再決定。

@@ -42,6 +42,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Pickup")
 	bool IsCollected() const { return bCollected; }
 
+	/** Modal freeze (fail popup): stops rotation and touch overlap until unfrozen. */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Pickup")
+	void SetGameplayFrozen(bool bFrozen);
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Pickup")
+	bool IsGameplayFrozen() const { return bGameplayFrozen; }
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Pickup")
 	void SetItemDef(const FNightmareItemDef& InDef);
 
@@ -65,6 +72,9 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Pickup")
 	bool bCollected;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Pickup")
+	bool bGameplayFrozen;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Graybox", meta = (ClampMin = "0.0"))
 	float YawRotateSpeedDegrees;

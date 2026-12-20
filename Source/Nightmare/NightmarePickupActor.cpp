@@ -40,6 +40,7 @@ ANightmarePickupActor::ANightmarePickupActor()
 	}
 
 	bCollected = false;
+	bGameplayFrozen = false;
 	YawRotateSpeedDegrees = 45.0f;
 	KnockbackHorizontalSpeed = 600.0f;
 	KnockbackUpSpeed = 400.0f;
@@ -70,6 +71,16 @@ void ANightmarePickupActor::Tick(float DeltaSeconds)
 	}
 }
 
+void ANightmarePickupActor::SetGameplayFrozen(bool bFrozen)
+{
+	bGameplayFrozen = bFrozen;
+	SetActorTickEnabled(!bFrozen);
+	if (TouchSphere && !bCollected)
+	{
+		TouchSphere->SetCollisionEnabled(bFrozen ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryOnly);
+	}
+}
+
 void ANightmarePickupActor::SetItemDef(const FNightmareItemDef& InDef)
 {
 	ItemDef = InDef;
@@ -91,7 +102,7 @@ void ANightmarePickupActor::MarkCollectedAndHide()
 
 bool ANightmarePickupActor::TryCollectInto(UNightmareInventoryComponent* Inventory)
 {
-	if (bCollected || !Inventory)
+	if (bCollected || bGameplayFrozen || !Inventory)
 	{
 		return false;
 	}
@@ -117,7 +128,7 @@ bool ANightmarePickupActor::TryTouchApply(
 	UNightmarePlayerEffectComponent* Effects,
 	ACharacter* KnockbackCharacter)
 {
-	if (bCollected)
+	if (bCollected || bGameplayFrozen)
 	{
 		return false;
 	}

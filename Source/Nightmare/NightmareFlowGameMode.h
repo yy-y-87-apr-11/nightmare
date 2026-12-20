@@ -33,6 +33,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
 	void EnterFailedPopupPhase(APlayerController* PlayerController);
 
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
+	void EnterWonPopupPhase(APlayerController* PlayerController);
+
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow")
 	ENightmareFlowPhase GetFlowPhase() const { return FlowPhase; }
 
@@ -42,6 +45,9 @@ public:
 protected:
 	void SetSpawnersActive(bool bActive);
 	void ResetSpawnerSessions();
+	void SpawnInitialSessionActors();
+	void SetWorldActorsFrozen(bool bFrozen);
+	void DestroyLiveProjectiles();
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Flow")
 	ENightmareFlowPhase FlowPhase;

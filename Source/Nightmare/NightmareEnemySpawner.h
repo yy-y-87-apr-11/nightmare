@@ -28,6 +28,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|EnemySpawn")
 	int32 SpawnEnemiesAtEdge(int32 Count);
 
+	/** Spawn the configured opening enemies once per session (no-op if any are already alive). */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|EnemySpawn")
+	int32 SpawnInitialEnemies();
+
+	/** Freeze/unfreeze already-spawned enemies (used while the fail popup is modal). */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|EnemySpawn")
+	void SetAliveEnemiesFrozen(bool bFrozen);
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|EnemySpawn")
 	ANightmareEnemyActor* SpawnOneEnemyAt(const FVector& WorldLocation);
 
@@ -51,6 +59,9 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|EnemySpawn")
 	int32 GetAliveEnemyCount() const;
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|EnemySpawn")
+	int32 GetInitialSpawnCount() const { return InitialSpawnCount; }
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|EnemySpawn")

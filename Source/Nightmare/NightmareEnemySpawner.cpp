@@ -17,7 +17,7 @@ ANightmareEnemySpawner::ANightmareEnemySpawner()
 	MinSpawnInterval = 12.0f;
 	MaxSpawnInterval = 20.0f;
 	MaxAliveEnemies = 4;
-	InitialSpawnCount = 1;
+	InitialSpawnCount = 2;
 	bSpawningEnabled = true;
 }
 
@@ -82,10 +82,7 @@ void ANightmareEnemySpawner::BeginPlay()
 {
 	Super::BeginPlay();
 	EnsureHelpers();
-	if (bSpawningEnabled && InitialSpawnCount > 0)
-	{
-		SpawnEnemiesAtEdge(InitialSpawnCount);
-	}
+	SpawnInitialEnemies();
 }
 
 void ANightmareEnemySpawner::PruneAliveList()
@@ -167,6 +164,27 @@ int32 ANightmareEnemySpawner::SpawnEnemiesAtEdge(int32 Count)
 		}
 	}
 	return Spawned;
+}
+
+int32 ANightmareEnemySpawner::SpawnInitialEnemies()
+{
+	if (!bSpawningEnabled || InitialSpawnCount <= 0 || GetAliveEnemyCount() > 0)
+	{
+		return 0;
+	}
+	return SpawnEnemiesAtEdge(InitialSpawnCount);
+}
+
+void ANightmareEnemySpawner::SetAliveEnemiesFrozen(bool bFrozen)
+{
+	PruneAliveList();
+	for (const TObjectPtr<ANightmareEnemyActor>& Enemy : AliveEnemies)
+	{
+		if (Enemy && IsValid(Enemy))
+		{
+			Enemy->SetGameplayFrozen(bFrozen);
+		}
+	}
 }
 
 void ANightmareEnemySpawner::Tick(float DeltaSeconds)

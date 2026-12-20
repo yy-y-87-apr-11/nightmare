@@ -34,6 +34,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
 	bool IsDespawned() const { return bDespawned; }
 
+	/** Modal freeze (fail popup): stops movement, touch attack and projectile damage. */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
+	void SetGameplayFrozen(bool bFrozen);
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
+	bool IsGameplayFrozen() const { return bGameplayFrozen; }
+
+	/** U9.8: enemy toast/debug text only while the player's Test Mode HUD is on. */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
+	bool IsDebugTextEnabled() const;
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
 	void Despawn();
 
@@ -87,6 +98,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
 	float ComputeDesiredWorldZ(float GroundZ) const;
 
+	/** Touch only counts on roughly the same floor (centers within 180cm). */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
+	static bool IsTouchHeightCompatible(float EnemyZ, float PlayerZ);
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
 	void SetInjectedGroundZ(float GroundZ);
 
@@ -129,6 +144,9 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
 	bool bDespawned;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
+	bool bGameplayFrozen;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
 	FNightmareEnemyStats Stats;
