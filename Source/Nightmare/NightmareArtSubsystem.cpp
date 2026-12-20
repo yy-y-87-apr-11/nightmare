@@ -292,7 +292,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
 		if (!Mesh) { UE_LOG(LogNightmareArt, Warning, TEXT("PROP MISSING %s"), MeshPath); return; }
 		UE_LOG(LogNightmareArt, Display, TEXT("PROP %s bounds=%s"), MeshPath, *Mesh->GetBounds().BoxExtent.ToString());
-		FVector SpawnLoc = Loc; SpawnLoc.Z += Mesh->GetBounds().BoxExtent.Z * Scale;
+		FVector SpawnLoc = Loc; SpawnLoc.Z -= (Mesh->GetBounds().Origin.Z - Mesh->GetBounds().BoxExtent.Z) * Scale;
 		AStaticMeshActor* Prop = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), SpawnLoc, FRotator(0, Yaw, 0));
 		if (!Prop) return;
 		Prop->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
@@ -310,7 +310,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	SpawnModel(TEXT("/Game/Art/Props/plastic_crate_01/plastic_crate_01_1k/StaticMeshes/plastic_crate_01_1k.plastic_crate_01_1k"), FVector(-850, -500, 100), 1.0f, 40.0f);
 	SpawnModel(TEXT("/Game/Art/Props/trashbag/trashbag_1k/StaticMeshes/trashbag_1k.trashbag_1k"), FVector(-900, -650, 100));
 	SpawnModel(TEXT("/Game/Art/Props/metal_trash_can/metal_trash_can_1k/StaticMeshes/metal_trash_can.metal_trash_can"), FVector(850, -450, 100));
-	SpawnModel(TEXT("/Game/Art/Props/Shelf_01/Shelf_01_1k/StaticMeshes/Shelf_01_1k.Shelf_01_1k"), FVector(-150, -750, -80), 1.0f, 180.0f);
+	SpawnModel(TEXT("/Game/Art/Props/Shelf_01/Shelf_01_1k/StaticMeshes/Shelf_01_1k.Shelf_01_1k"), FVector(-150, -750, 100), 1.0f, 180.0f);
 
 
 	SpawnModel(TEXT("/Game/Art/Props/covered_car/covered_car_1k/StaticMeshes/covered_car.covered_car"), FVector(-950, -950, 100), 1.0f, 35.0f);
@@ -345,6 +345,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	}
 
 	// Hide graybox visuals, spawn replacement station meshes
+	for (TActorIterator<AActor> It(World); It; ++It) { if (It->GetActorLabel().StartsWith(TEXT("BP_GrayCube"))) { PaintedActors.Add(*It); } }
 	for (AActor* A : PaintedActors) { A->SetActorHiddenInGame(true); TArray<UPrimitiveComponent*> Prims; A->GetComponents<UPrimitiveComponent>(Prims); for (UPrimitiveComponent* Prim : Prims) { Prim->SetVisibility(false, true); Prim->SetHiddenInGame(true, true); } }
 	{
 		IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
