@@ -73,6 +73,27 @@ void FNightmarePieContractSpec::Define()
 			TestEqual(TEXT("stamina after unfreeze"), Stamina->GetCurrentStamina(), 83.0f);
 		});
 
+		It("touch height gate rejects across floors, allows same floor", [this]()
+		{
+			TestTrue(TEXT("same floor"), ANightmareEnemyActor::IsTouchHeightCompatible(190.0f, 190.0f));
+			TestTrue(TEXT("hover above player"), ANightmareEnemyActor::IsTouchHeightCompatible(330.0f, 190.0f));
+			TestFalse(TEXT("enemy one floor below"), ANightmareEnemyActor::IsTouchHeightCompatible(190.0f, 590.0f));
+			TestFalse(TEXT("enemy one floor above"), ANightmareEnemyActor::IsTouchHeightCompatible(590.0f, 190.0f));
+		});
+
+		It("hover chasing second-floor target rises to that floor", [this]()
+		{
+			ANightmareEnemyActor* Enemy = NewObject<ANightmareEnemyActor>(GetTransientPackage());
+			Enemy->SetLocomotionType(ENightmareEnemyLocomotionType::Hover);
+			Enemy->SetHoverHeight(160.0f);
+			Enemy->SetMoveMode(ENightmareEnemyMoveMode::Chase);
+			Enemy->SetChaseTargetLocation(FVector(0.0f, 0.0f, 590.0f));
+			TestEqual(TEXT("desired z follows target floor"), Enemy->ComputeDesiredWorldZ(100.0f), 660.0f);
+
+			Enemy->SetChaseTargetLocation(FVector(0.0f, 0.0f, 190.0f));
+			TestEqual(TEXT("desired z keeps hover height on ground floor"), Enemy->ComputeDesiredWorldZ(100.0f), 260.0f);
+		});
+
 		It("frozen pickup cannot be collected or touch-applied", [this]()
 		{
 			UNightmareInventoryComponent* Inv = NewObject<UNightmareInventoryComponent>(GetTransientPackage());

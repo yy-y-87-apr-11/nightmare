@@ -98,6 +98,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
 	float ComputeDesiredWorldZ(float GroundZ) const;
 
+	/** Touch only counts on roughly the same floor (centers within 180cm). */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
+	static bool IsTouchHeightCompatible(float EnemyZ, float PlayerZ);
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
 	void SetInjectedGroundZ(float GroundZ);
 

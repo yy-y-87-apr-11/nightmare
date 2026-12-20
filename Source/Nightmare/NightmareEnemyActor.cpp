@@ -200,7 +200,21 @@ float ANightmareEnemyActor::GetDesiredHeightAboveGround() const
 
 float ANightmareEnemyActor::ComputeDesiredWorldZ(float GroundZ) const
 {
-	return GroundZ + GetDesiredHeightAboveGround();
+	const float GroundDesiredZ = GroundZ + GetDesiredHeightAboveGround();
+	// Hover chasing a player on another floor rises to that floor instead of
+	// staying pinned to the ground below (2026-12-20 PIE: hover could not
+	// reach the second floor).
+	if (LocomotionType == ENightmareEnemyLocomotionType::Hover
+		&& MoveMode == ENightmareEnemyMoveMode::Chase && bHasChaseTarget)
+	{
+		return FMath::Max(GroundDesiredZ, static_cast<float>(ChaseTargetLocation.Z) + 70.0f);
+	}
+	return GroundDesiredZ;
+}
+
+bool ANightmareEnemyActor::IsTouchHeightCompatible(float EnemyZ, float PlayerZ)
+{
+	return FMath::Abs(EnemyZ - PlayerZ) <= 180.0f;
 }
 
 bool ANightmareEnemyActor::TryResolveGroundZ(float& OutGroundZ) const
@@ -271,6 +285,15 @@ bool ANightmareEnemyActor::IsDebugTextEnabled() const
 bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, ACharacter* KnockbackCharacter)
 {
 	if (bDespawned || bGameplayFrozen || !Stamina)
+	{
+		return false;
+	}
+
+	// No hitting through floors: a first-floor enemy cannot touch a
+	// second-floor player (2026-12-20 PIE).
+	if (KnockbackCharacter && !IsTouchHeightCompatible(
+		static_cast<float>(GetActorLocation().Z),
+		static_cast<float>(KnockbackCharacter->GetActorLocation().Z)))
 	{
 		return false;
 	}
