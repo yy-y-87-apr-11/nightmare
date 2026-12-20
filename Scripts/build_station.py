@@ -30,45 +30,45 @@ def cyl(name,r,h,loc,mat,sections=24):
     v=np.asarray(m.vertices); m.visual=TextureVisuals(uv=np.stack([v[:,0],v[:,2]],axis=1),material=mats[mat])
     m.apply_translation(loc); scene.add_geometry(m,node_name=f"{name}_{n[0]}"); n[0]+=1
 # store: x width 16, y depth 7 at y=4, h4
-box('store',[16,7,4],[0,4,2],'brick',3)
-box('parapet',[16.6,7.6,.5],[0,4,4.25],'conc',4)
-box('roof',[16.2,7.2,.25],[0,4,4.05],'metal',4)
-box('stripe',[16.1,.15,.7],[0,.45,3.55],'red')
-for x in [-6,-3.6,3.6,6]:
-    box('window',[2,.12,2.2],[x,.42,1.7],'glass')
-    box('winframe',[2.2,.08,.15],[x,.38,2.85],'teal'); box('winframe',[2.2,.08,.15],[x,.38,.55],'teal')
-box('door',[1.6,.14,2.8],[0,.42,1.4],'teal'); box('doorwin',[1.1,.16,1.2],[0,.4,1.9],'glass')
-box('awning',[10,1.6,.15],[0,-.3,3.15],'red',rot=(-12,[1,0,0]))
+box('store',[12,10,3],[0,4,1.5],'brick',3)
+box('parapet',[12.6,10.6,.4],[0,4,3.2],'conc',4)
+box('roof',[12.5,10.5,.15],[0,4,3.05],'metal',4)
+box('stripe',[12.1,.15,.6],[0,-1.05,2.6],'red')
+for x in [-4.2,-2.5,2.5,4.2]:
+    box('window',[1.6,.12,1.8],[x,-1.05,1.6],'glass')
+    box('winframe',[1.8,.08,.15],[x,-1.08,2.55],'teal'); box('winframe',[1.8,.08,.15],[x,-1.08,.65],'teal')
+box('door',[1.6,.14,2.8],[0,-1.05,1.4],'teal'); box('doorwin',[1.1,.16,1.2],[0,-1.08,1.9],'glass')
+box('awning',[10,1.4,.15],[0,-1.7,2.85],'red',rot=(-12,[1,0,0]))
 # canopy y=-4
-box('canopy',[20,10,.45],[0,-4,5.6],'white',3)
-box('canopyband',[20.2,.25,.75],[0,-9.1,5.35],'red')
-box('canopyband',[20.2,.25,.75],[0,1.1,5.35],'red')
-box('canopyband',[.25,10.2,.75],[-10.1,-4,5.35],'red')
-box('canopyband',[.25,10.2,.75],[10.1,-4,5.35],'red')
-box('canopyunder',[19.6,9.6,.12],[0,-4,5.05],'cream')
-for x in [-8.5,8.5]:
- for y in [-7.5,-.5]:
-    cyl('column',.28,5.1,[x,y,2.55],'rust'); box('colbase',[.9,.9,.5],[x,y,.25],'conc')
-for x in [-4.5,4.5]:
-    box('island',[3.4,1.4,.25],[x,-4,.12],'conc',2)
-    for dx in [-.8,.8]:
-        box('pump',[.75,.55,1.45],[x+dx,-4,.95],'cream')
-        box('pumphead',[.8,.6,.45],[x+dx,-4,1.85],'red')
-        box('pumpscreen',[.5,.05,.45],[x+dx,-4.31,1.35],'glass')
-        cyl('hose',.05,.9,[x+dx+.45,-4,.9],'dark',12)
+box('canopy',[20,16,.2],[0,-2,4.5],'white',3)
+box('canopyband',[20.2,.35,.45],[0,-9.8,4.65],'red')
+box('canopyband',[20.2,.35,.45],[0,5.8,4.65],'red')
+box('canopyband',[.35,16.2,.45],[-10,-2,4.65],'red')
+box('canopyband',[.35,16.2,.45],[10,-2,4.65],'red')
+box('canopyunder',[19.6,15.6,.1],[0,-2,4.38],'cream')
+for x in [-9,9]:
+ for y in [-9,5]:
+    cyl('column',.22,4.5,[x,y,2.25],'rust'); box('colbase',[.8,.8,.4],[x,y,.2],'conc')
+for x in [-3,2]:
+    box('island',[3,1.5,.3],[x,-2,.15],'conc',2)
+    for dx in [0]:
+        box('pump',[.8,.6,1.8],[x+dx,-2,1.2],'cream')
+        box('pumphead',[1,.7,.35],[x+dx,-2,2.2],'red')
+        box('pumpscreen',[.5,.05,.5],[x+dx,-2.33,1.5],'glass')
+        cyl('hose',.05,.9,[x+dx+.45,-2,1],'dark',12)
 # sign
-cyl('signpole',.22,8,[-11,-4,4],'rust')
-box('sign',[4.6,.35,2.6],[-11,-4,8.2],'teal')
-box('signtrim',[4.8,.3,.25],[-11,-4,9.6],'red'); box('signtrim',[4.8,.3,.25],[-11,-4,6.8],'red')
+cyl('signpole',.22,6,[-9,-2,3],'rust')
+box('sign',[4,.3,2],[-9,-2,6.5],'teal')
+box('signtrim',[4.2,.3,.2],[-9,-2,7.55],'red'); box('signtrim',[4.2,.3,.2],[-9,-2,5.45],'red')
 # lot + road
-box('lot',[30,22,.18],[0,-1,-.09],'conc',8)
-box('road',[60,7,.1],[0,-15.5,-.05],'asphalt',16)
-for x in range(-25,26,5): box('roadline',[2.2,.18,.03],[x,-15.5,.02],'white')
+box('lot',[36,32,.5],[0,-1,-.25],'conc',8)
+box('road',[60,7,.1],[0,-20.5,-.05],'asphalt',16)
+for x in range(-25,26,5): box('roadline',[2.2,.18,.03],[x,-20.5,.02],'white')
 out=os.path.expanduser('~/workspace/projects/nightmare/ThirdParty/CC0/models/bayou_station/bayou_station.gltf')
 os.makedirs(os.path.dirname(out),exist_ok=True)
 meshes=[]
 for m in scene.dump(concatenate=False):
-    v=np.asarray(m.vertices); m.vertices=np.stack([v[:,0],v[:,2],-v[:,1]],axis=1); meshes.append(m)
+    v=np.asarray(m.vertices); m.vertices=np.stack([-v[:,0],v[:,2],v[:,1]],axis=1); meshes.append(m)
 scene=trimesh.Scene(meshes)
 scene.export(out)
 print(out, os.path.getsize(out))

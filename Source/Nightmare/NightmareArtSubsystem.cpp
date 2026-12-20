@@ -341,10 +341,11 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		S.bOverride_VignetteIntensity = true; S.VignetteIntensity = 0.55f;
 		S.bOverride_FilmGrainIntensity = true; S.FilmGrainIntensity = 0.35f;
 		S.bOverride_SceneFringeIntensity = true; S.SceneFringeIntensity = 0.6f;
+		S.bOverride_AutoExposureBias = true; S.AutoExposureBias = -1.6f;
 	}
 
 	// Hide graybox visuals, spawn replacement station meshes
-	for (TActorIterator<AActor> It(World); It; ++It) { if (PaintedActors.Contains(*It)) { (*It)->SetActorHiddenInGame(true); } }
+	for (AActor* A : PaintedActors) { A->SetActorHiddenInGame(true); TArray<UPrimitiveComponent*> Prims; A->GetComponents<UPrimitiveComponent>(Prims); for (UPrimitiveComponent* Prim : Prims) { Prim->SetVisibility(false, true); Prim->SetHiddenInGame(true, true); } }
 	{
 		IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
 		TArray<FAssetData> Assets;
@@ -356,7 +357,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 			UStaticMesh* Mesh = Cast<UStaticMesh>(AD.GetAsset());
 			if (!Mesh) { continue; }
 			FActorSpawnParameters Params; Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			AStaticMeshActor* A = World->SpawnActor<AStaticMeshActor>(FVector(0, 0, 100), FRotator(0, 180, 0), Params);
+			AStaticMeshActor* A = World->SpawnActor<AStaticMeshActor>(FVector(0, 0, 100), FRotator(0, 0, 0), Params);
 			if (A) { A->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable); A->GetStaticMeshComponent()->SetStaticMesh(Mesh); A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision); A->GetStaticMeshComponent()->SetVisibility(true); ++SpawnedStation; }
 		}
 		UE_LOG(LogTemp, Log, TEXT("ART STATION spawned=%d assets=%d"), SpawnedStation, Assets.Num());
@@ -390,9 +391,9 @@ void UNightmareArtSubsystem::ApplyArtPass()
 			Comp->SetVerticalAlignment(EVRTA_TextCenter);
 		}
 	};
-	SpawnSignText(TEXT("BAYOU GAS"), FVector(1100, -430, 960), 90.0f, FColor(240, 230, 200));
-	SpawnSignText(TEXT("EAT  •  ICE  •  BAIT"), FVector(1100, -430, 880), 42.0f, FColor(255, 170, 90));
-	SpawnSignText(TEXT("3.49"), FVector(1100, -430, 820), 64.0f, FColor(120, 255, 170));
+	SpawnSignText(TEXT("BAYOU GAS"), FVector(900, -230, 780), 90.0f, FColor(240, 230, 200));
+	SpawnSignText(TEXT("EAT  •  ICE  •  BAIT"), FVector(900, -230, 720), 42.0f, FColor(255, 170, 90));
+	SpawnSignText(TEXT("3.49"), FVector(900, -230, 670), 64.0f, FColor(120, 255, 170));
 
 	UE_LOG(LogNightmareArt, Display, TEXT("ART PASS applied painted=%d"), Painted);
 }
