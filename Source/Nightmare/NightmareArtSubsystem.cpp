@@ -1,0 +1,372 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#include "NightmareArtSubsystem.h"
+
+#include "Components/LightComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/ExponentialHeightFog.h"
+#include "Engine/PointLight.h"
+#include "Engine/SkyLight.h"
+#include "Components/SkyLightComponent.h"
+#include "EngineUtils.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "Modules/ModuleManager.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "Components/TextRenderComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/TextRenderActor.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogNightmareArt, Log, All);
+
+namespace
+{
+// Faded Southern gas-station palette: low-saturation surfaces, small
+// high-warning accents. All original colors, no brand references.
+FLinearColor PaletteForLabel(const FString& Label, bool& bOutMatched)
+{
+	bOutMatched = true;
+	if (Label == TEXT("GS_LotPad")) return FLinearColor(0.16f, 0.16f, 0.17f);          // asphalt
+	if (Label.Contains(TEXT("StoreFloor"))) return FLinearColor(0.32f, 0.30f, 0.27f);     // worn tile
+	if (Label.Contains(TEXT("StoreWall"))) return FLinearColor(0.55f, 0.52f, 0.44f);      // faded cream stucco
+	if (Label.Contains(TEXT("StoreRoof")) || Label.Contains(TEXT("StoreEave"))) return FLinearColor(0.16f, 0.15f, 0.14f);
+	if (Label.Contains(TEXT("StoreWindow"))) return FLinearColor(0.04f, 0.09f, 0.13f);    // dark glass
+	if (Label.Contains(TEXT("StoreDoor"))) return FLinearColor(0.10f, 0.28f, 0.27f);      // faded teal
+	if (Label.Contains(TEXT("CanopyEdge"))) return FLinearColor(0.55f, 0.13f, 0.07f);     // faded red band
+	if (Label.Contains(TEXT("CanopyDeck"))) return FLinearColor(0.62f, 0.60f, 0.55f);     // dirty off-white
+	if (Label.Contains(TEXT("CanopyPost"))) return FLinearColor(0.30f, 0.16f, 0.10f);     // rust
+	if (Label.Contains(TEXT("PumpIsland"))) return FLinearColor(0.38f, 0.37f, 0.35f);     // concrete
+	if (Label.Contains(TEXT("PumpBody"))) return FLinearColor(0.58f, 0.55f, 0.48f);        // pump cream
+	if (Label.Contains(TEXT("PumpHead"))) return FLinearColor(0.60f, 0.14f, 0.08f);        // pump red
+	if (Label.Contains(TEXT("SignBoard"))) return FLinearColor(0.08f, 0.32f, 0.31f);      // teal sign
+	if (Label.Contains(TEXT("PriceBoard"))) return FLinearColor(0.75f, 0.72f, 0.64f);     // price board
+	if (Label.Contains(TEXT("SignPole"))) return FLinearColor(0.22f, 0.14f, 0.10f);       // rust pole
+	if (Label.Contains(TEXT("Curb"))) return FLinearColor(0.42f, 0.41f, 0.39f);
+	if (Label.Contains(TEXT("Trash"))) return FLinearColor(0.14f, 0.20f, 0.15f);          // dumpster green
+	if (Label.Contains(TEXT("IceBox"))) return FLinearColor(0.65f, 0.70f, 0.72f);         // ice box white-blue
+	bOutMatched = false;
+	return FLinearColor::White;
+}
+} // namespace
+
+void UNightmareArtSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+}
+
+TStatId UNightmareArtSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UNightmareArtSubsystem, STATGROUP_Tickables);
+}
+
+void UNightmareArtSubsystem::Tick(float DeltaTime)
+{
+	if (bApplied)
+	{
+		return;
+	}
+	Elapsed += DeltaTime;
+	// Wait for the level actors to exist.
+	if (Elapsed < 0.5f || !GetWorld())
+	{
+		return;
+	}
+	ApplyArtPass();
+	bApplied = true;
+}
+
+
+namespace
+{
+struct FStationPart { const TCHAR* Name; FVector Location; FVector Scale; };
+// Runtime actor labels are BP_GrayCube, not GS_*; match parts by
+// location+scale from nightmare_g1_ground_station.py (Z + STATION_Z).
+const FStationPart StationParts[] = {
+		{ TEXT("GS_StoreFloor"), FVector(0.0f, 400.0f, 5.0f + 100.0f), FVector(12.0f, 10.0f, 0.1f) },
+		{ TEXT("GS_StoreWall_N"), FVector(0.0f, 900.0f, 150.0f + 100.0f), FVector(12.0f, 0.2f, 3.0f) },
+		{ TEXT("GS_StoreWall_W"), FVector(-600.0f, 400.0f, 150.0f + 100.0f), FVector(0.2f, 10.0f, 3.0f) },
+		{ TEXT("GS_StoreWall_E"), FVector(600.0f, 400.0f, 150.0f + 100.0f), FVector(0.2f, 10.0f, 3.0f) },
+		{ TEXT("GS_StoreWall_S_L"), FVector(-400.0f, -100.0f, 150.0f + 100.0f), FVector(4.0f, 0.2f, 3.0f) },
+		{ TEXT("GS_StoreWall_S_R"), FVector(400.0f, -100.0f, 150.0f + 100.0f), FVector(4.0f, 0.2f, 3.0f) },
+		{ TEXT("GS_StoreDoorLintel"), FVector(0.0f, -100.0f, 280.0f + 100.0f), FVector(2.0f, 0.25f, 0.4f) },
+		{ TEXT("GS_StoreDoorJamb_L"), FVector(-100.0f, -100.0f, 140.0f + 100.0f), FVector(0.25f, 0.25f, 2.8f) },
+		{ TEXT("GS_StoreDoorJamb_R"), FVector(100.0f, -100.0f, 140.0f + 100.0f), FVector(0.25f, 0.25f, 2.8f) },
+		{ TEXT("GS_StoreRoof"), FVector(0.0f, 400.0f, 320.0f + 100.0f), FVector(12.5f, 10.5f, 0.15f) },
+		{ TEXT("GS_StoreEave_S"), FVector(0.0f, -120.0f, 305.0f + 100.0f), FVector(12.8f, 0.4f, 0.2f) },
+		{ TEXT("GS_StoreEave_N"), FVector(0.0f, 920.0f, 305.0f + 100.0f), FVector(12.8f, 0.4f, 0.2f) },
+		{ TEXT("GS_StoreWindow_L"), FVector(-250.0f, -115.0f, 180.0f + 100.0f), FVector(1.6f, 0.08f, 1.2f) },
+		{ TEXT("GS_StoreWindow_R"), FVector(250.0f, -115.0f, 180.0f + 100.0f), FVector(1.6f, 0.08f, 1.2f) },
+		{ TEXT("GS_CanopyDeck"), FVector(0.0f, -200.0f, 450.0f + 100.0f), FVector(20.0f, 16.0f, 0.2f) },
+		{ TEXT("GS_CanopyEdge_N"), FVector(0.0f, 580.0f, 465.0f + 100.0f), FVector(20.2f, 0.35f, 0.45f) },
+		{ TEXT("GS_CanopyEdge_S"), FVector(0.0f, -980.0f, 465.0f + 100.0f), FVector(20.2f, 0.35f, 0.45f) },
+		{ TEXT("GS_CanopyEdge_E"), FVector(1000.0f, -200.0f, 465.0f + 100.0f), FVector(0.35f, 16.2f, 0.45f) },
+		{ TEXT("GS_CanopyEdge_W"), FVector(-1000.0f, -200.0f, 465.0f + 100.0f), FVector(0.35f, 16.2f, 0.45f) },
+		{ TEXT("GS_CanopyPost_FL"), FVector(-900.0f, -900.0f, 225.0f + 100.0f), FVector(0.4f, 0.4f, 4.5f) },
+		{ TEXT("GS_CanopyPost_FR"), FVector(900.0f, -900.0f, 225.0f + 100.0f), FVector(0.4f, 0.4f, 4.5f) },
+		{ TEXT("GS_CanopyPost_BL"), FVector(-900.0f, 500.0f, 225.0f + 100.0f), FVector(0.4f, 0.4f, 4.5f) },
+		{ TEXT("GS_CanopyPost_BR"), FVector(900.0f, 500.0f, 225.0f + 100.0f), FVector(0.4f, 0.4f, 4.5f) },
+		{ TEXT("GS_PumpIsland_1"), FVector(-300.0f, -200.0f, 15.0f + 100.0f), FVector(3.0f, 1.5f, 0.3f) },
+		{ TEXT("GS_PumpIsland_2"), FVector(200.0f, -200.0f, 15.0f + 100.0f), FVector(3.0f, 1.5f, 0.3f) },
+		{ TEXT("GS_PumpBody_1"), FVector(-300.0f, -200.0f, 120.0f + 100.0f), FVector(0.8f, 0.6f, 1.8f) },
+		{ TEXT("GS_PumpBody_2"), FVector(200.0f, -200.0f, 120.0f + 100.0f), FVector(0.8f, 0.6f, 1.8f) },
+		{ TEXT("GS_PumpHead_1"), FVector(-300.0f, -200.0f, 220.0f + 100.0f), FVector(1.0f, 0.7f, 0.35f) },
+		{ TEXT("GS_PumpHead_2"), FVector(200.0f, -200.0f, 220.0f + 100.0f), FVector(1.0f, 0.7f, 0.35f) },
+		{ TEXT("GS_SignPole"), FVector(-900.0f, -200.0f, 300.0f + 100.0f), FVector(0.5f, 0.5f, 6.0f) },
+		{ TEXT("GS_SignBoard"), FVector(-900.0f, -200.0f, 650.0f + 100.0f), FVector(4.0f, 0.3f, 2.0f) },
+		{ TEXT("GS_PriceBoard"), FVector(-900.0f, -200.0f, 520.0f + 100.0f), FVector(2.0f, 0.2f, 1.0f) },
+		{ TEXT("GS_Curb_A"), FVector(-400.0f, -450.0f, 8.0f + 100.0f), FVector(10.0f, 0.35f, 0.16f) },
+		{ TEXT("GS_Curb_B"), FVector(400.0f, -450.0f, 8.0f + 100.0f), FVector(10.0f, 0.35f, 0.16f) },
+		{ TEXT("GS_Trash_1"), FVector(-160.0f, -40.0f, 40.0f + 100.0f), FVector(0.5f, 0.5f, 0.8f) },
+		{ TEXT("GS_IceBox"), FVector(180.0f, -30.0f, 55.0f + 100.0f), FVector(1.2f, 0.8f, 1.1f) },
+		{ TEXT("GS_LotPad"), FVector(0.0f, -100.0f, 75.0f), FVector(36.0f, 32.0f, 0.5f) }
+};
+
+FString MatchStationPart(const AActor* Actor)
+{
+	const FVector Loc = Actor->GetActorLocation();
+	const FVector Scale = Actor->GetActorScale3D();
+	FString Best;
+	float BestScore = 1e9f;
+	for (const FStationPart& Part : StationParts)
+	{
+		const float Score = FVector::Dist(Loc, Part.Location) + 200.0f * FVector::Dist(Scale, Part.Scale);
+		if (Score < BestScore)
+		{
+			BestScore = Score;
+			Best = Part.Name;
+		}
+	}
+	return BestScore < 60.0f ? Best : FString();
+}
+} // namespace
+
+void UNightmareArtSubsystem::ApplyArtPass()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	UMaterialInterface* BaseMaterial = LoadObject<UMaterialInterface>(
+		nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	if (!BaseMaterial)
+	{
+		UE_LOG(LogNightmareArt, Warning, TEXT("ART PASS skipped: BasicShapeMaterial not found"));
+		return;
+	}
+
+	int32 Painted = 0;
+	TSet<AActor*> PaintedActors;
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		AActor* Actor = *It;
+		FString Label = Actor->GetActorLabel();
+		if (!Label.StartsWith(TEXT("GS_")))
+		{
+			Label = MatchStationPart(Actor);
+			if (Label.IsEmpty())
+			{
+				continue;
+			}
+		}
+		bool bMatched = false;
+		const FLinearColor Color = PaletteForLabel(Label, bMatched);
+		// Prefer imported CC0 PBR materials where they fit the part.
+		const TCHAR* PbrPath = nullptr;
+		if (Label == TEXT("GS_LotPad")) PbrPath = TEXT("/Game/Art/Materials/M_Asphalt025C.M_Asphalt025C");
+		else if (Label.Contains(TEXT("StoreWall"))) PbrPath = TEXT("/Game/Art/Materials/M_Bricks059.M_Bricks059");
+		else if (Label.Contains(TEXT("PumpIsland")) || Label.Contains(TEXT("Curb")) || Label.Contains(TEXT("StoreFloor"))) PbrPath = TEXT("/Game/Art/Materials/M_Concrete034.M_Concrete034");
+		else if (Label.Contains(TEXT("CanopyDeck")) || Label.Contains(TEXT("StoreRoof"))) PbrPath = TEXT("/Game/Art/Materials/M_MetalPlates013.M_MetalPlates013");
+		else if (Label.Contains(TEXT("PumpBody")) || Label.Contains(TEXT("IceBox"))) PbrPath = TEXT("/Game/Art/Materials/M_PaintedMetal004.M_PaintedMetal004");
+		UMaterialInterface* PbrMaterial = PbrPath ? LoadObject<UMaterialInterface>(nullptr, PbrPath) : nullptr;
+		if (!bMatched)
+		{
+			continue;
+		}
+		TArray<UStaticMeshComponent*> Meshes;
+		Actor->GetComponents<UStaticMeshComponent>(Meshes);
+		for (UStaticMeshComponent* Mesh : Meshes)
+		{
+			if (PbrMaterial)
+			{
+				Mesh->SetMaterial(0, PbrMaterial);
+			}
+			else
+			{
+				UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(BaseMaterial, this);
+				Mid->SetVectorParameterValue(TEXT("Color"), Color);
+				Mesh->SetMaterial(0, Mid);
+			}
+			++Painted;
+			PaintedActors.Add(Actor);
+		}
+	}
+
+	// Dusk sun: warm, low, dimmer than noon.
+	for (TActorIterator<ADirectionalLight> It(World); It; ++It)
+	{
+		if (ULightComponent* Light = It->GetLightComponent())
+		{
+			Light->SetLightColor(FLinearColor(1.0f, 0.72f, 0.52f));
+			Light->SetIntensity(9.0f);
+		}
+		It->SetActorRotation(FRotator(-32.0f, 45.0f, 0.0f));
+	}
+
+	// Store ceiling lights: warm fluorescent.
+	for (TActorIterator<APointLight> It(World); It; ++It)
+	{
+		if (It->GetActorLabel().StartsWith(TEXT("StoreCeilLight")))
+		{
+			if (ULightComponent* Light = It->GetLightComponent())
+			{
+				Light->SetLightColor(FLinearColor(1.0f, 0.88f, 0.70f));
+			}
+		}
+	}
+
+
+	if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(ASkyLight::StaticClass(), FVector(0, 0, 800), FRotator::ZeroRotator))
+	{
+		if (USkyLightComponent* SkyComp = Sky->GetLightComponent())
+		{
+			SkyComp->SetIntensity(2.6f);
+			SkyComp->SetLightColor(FLinearColor(0.55f, 0.62f, 0.8f));
+			SkyComp->RecaptureSky();
+		}
+	}
+
+	// Batch 2: canopy lights, sign text, and set dressing props.
+	// All spawned at runtime, NoCollision, original fictional signage.
+	auto SpawnProp = [&](const TCHAR* MeshPath, const FVector& Loc, const FVector& Scale,
+		const FLinearColor& Color, const FRotator& Rot = FRotator::ZeroRotator)
+	{
+		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
+		if (!Mesh)
+		{
+			return;
+		}
+		AActor* Prop = World->SpawnActor<AActor>(AActor::StaticClass(), Loc, Rot);
+		UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(Prop);
+		Comp->SetStaticMesh(Mesh);
+		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(BaseMaterial, this);
+		Mid->SetVectorParameterValue(TEXT("Color"), Color);
+		Comp->SetMaterial(0, Mid);
+		Prop->SetRootComponent(Comp);
+		Prop->AddInstanceComponent(Comp);
+		Comp->RegisterComponent();
+		Prop->SetActorScale3D(Scale);
+	};
+
+	const FLinearColor BarrelBlue(0.08f, 0.22f, 0.45f);
+	const FLinearColor BarrelRust(0.38f, 0.18f, 0.08f);
+	const FLinearColor CrateWood(0.42f, 0.30f, 0.17f);
+	const FLinearColor ConeOrange(0.85f, 0.32f, 0.05f);
+	// Barrels by the store wall and pump islands (station Z=100).
+	SpawnProp(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), FVector(-520, -60, 145), FVector(0.6f, 0.6f, 0.9f), BarrelBlue);
+	SpawnProp(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), FVector(-450, -40, 145), FVector(0.6f, 0.6f, 0.9f), BarrelRust);
+	SpawnProp(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), FVector(420, -320, 145), FVector(0.6f, 0.6f, 0.9f), BarrelRust);
+	SpawnProp(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), FVector(-620, -350, 145), FVector(0.6f, 0.6f, 0.9f), BarrelBlue);
+	// Crates near the door.
+	SpawnProp(TEXT("/Engine/BasicShapes/Cube.Cube"), FVector(320, -60, 140), FVector(0.8f, 0.8f, 0.8f), CrateWood, FRotator(0, 15, 0));
+	SpawnProp(TEXT("/Engine/BasicShapes/Cube.Cube"), FVector(320, -60, 220), FVector(0.7f, 0.7f, 0.7f), CrateWood, FRotator(0, -10, 0));
+	SpawnProp(TEXT("/Engine/BasicShapes/Cube.Cube"), FVector(-350, -500, 140), FVector(0.8f, 0.8f, 0.8f), CrateWood, FRotator(0, 30, 0));
+	// Traffic cones on the lot.
+	for (const FVector& ConeLoc : { FVector(-700, -700, 135), FVector(650, -650, 135), FVector(100, -850, 135), FVector(-150, 150, 135) })
+	{
+		SpawnProp(TEXT("/Engine/BasicShapes/Cone.Cone"), ConeLoc, FVector(0.45f, 0.45f, 0.7f), ConeOrange);
+	}
+
+
+	// CC0 prop models (Poly Haven), NoCollision set dressing.
+	auto SpawnModel = [&](const TCHAR* MeshPath, const FVector& Loc, float Scale = 1.0f, float Yaw = 0.0f)
+	{
+		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
+		if (!Mesh) { UE_LOG(LogNightmareArt, Warning, TEXT("PROP MISSING %s"), MeshPath); return; }
+		UE_LOG(LogNightmareArt, Display, TEXT("PROP %s bounds=%s"), MeshPath, *Mesh->GetBounds().BoxExtent.ToString());
+		FVector SpawnLoc = Loc; SpawnLoc.Z += Mesh->GetBounds().BoxExtent.Z * Scale;
+		AStaticMeshActor* Prop = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), SpawnLoc, FRotator(0, Yaw, 0));
+		if (!Prop) return;
+		Prop->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+		Prop->GetStaticMeshComponent()->SetStaticMesh(Mesh);
+		Prop->GetStaticMeshComponent()->SetVisibility(true);
+		Prop->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Prop->SetActorScale3D(FVector(Scale));
+	};
+	SpawnModel(TEXT("/Game/Art/Props/Barrel_01/Barrel_01_1k/StaticMeshes/Barrel_01_1k.Barrel_01_1k"), FVector(-650, -650, 100));
+	SpawnModel(TEXT("/Game/Art/Props/Barrel_01/Barrel_01_1k/StaticMeshes/Barrel_01_1k.Barrel_01_1k"), FVector(-560, -620, 100), 1.0f, 70.0f);
+	SpawnModel(TEXT("/Game/Art/Props/old_tyre/old_tyre_1k/StaticMeshes/old_tyre_1k.old_tyre_1k"), FVector(650, -650, 100), 1.0f, 30.0f);
+	SpawnModel(TEXT("/Game/Art/Props/old_tyre/old_tyre_1k/StaticMeshes/old_tyre_1k.old_tyre_1k"), FVector(740, -580, 100), 1.0f, 110.0f);
+	SpawnModel(TEXT("/Game/Art/Props/wooden_crate_01/wooden_crate_01_1k/StaticMeshes/wooden_crate_01.wooden_crate_01"), FVector(350, -700, 100), 1.0f, 15.0f);
+	SpawnModel(TEXT("/Game/Art/Props/cardboard_box_01/cardboard_box_01_1k/StaticMeshes/cardboard_box_01_1k.cardboard_box_01_1k"), FVector(450, -670, 100), 1.0f, -20.0f);
+	SpawnModel(TEXT("/Game/Art/Props/plastic_crate_01/plastic_crate_01_1k/StaticMeshes/plastic_crate_01_1k.plastic_crate_01_1k"), FVector(-850, -500, 100), 1.0f, 40.0f);
+	SpawnModel(TEXT("/Game/Art/Props/trashbag/trashbag_1k/StaticMeshes/trashbag_1k.trashbag_1k"), FVector(-900, -650, 100));
+	SpawnModel(TEXT("/Game/Art/Props/metal_trash_can/metal_trash_can_1k/StaticMeshes/metal_trash_can.metal_trash_can"), FVector(850, -450, 100));
+	SpawnModel(TEXT("/Game/Art/Props/Shelf_01/Shelf_01_1k/StaticMeshes/Shelf_01_1k.Shelf_01_1k"), FVector(-150, -750, -80), 1.0f, 180.0f);
+
+
+	SpawnModel(TEXT("/Game/Art/Props/covered_car/covered_car_1k/StaticMeshes/covered_car.covered_car"), FVector(-950, -950, 100), 1.0f, 35.0f);
+	SpawnModel(TEXT("/Game/Art/Props/street_lamp_01/street_lamp_01_1k/StaticMeshes/street_lamp_01_1k.street_lamp_01_1k"), FVector(-1050, -450, 100));
+	SpawnModel(TEXT("/Game/Art/Props/street_lamp_01/street_lamp_01_1k/StaticMeshes/street_lamp_01_1k.street_lamp_01_1k"), FVector(1050, -450, 100), 1.0f, 180.0f);
+	SpawnModel(TEXT("/Game/Art/Props/modular_chainlink_fence/modular_chainlink_fence_1k/StaticMeshes/modular_chainlink_fence.modular_chainlink_fence"), FVector(0, 650, 100));
+	SpawnModel(TEXT("/Game/Art/Props/rollershutter_door/rollershutter_door_1k/StaticMeshes/rollershutter_door_graffiti.rollershutter_door_graffiti"), FVector(620, 120, 100), 1.0f, 180.0f);
+
+	// Hide graybox visuals, spawn replacement station meshes
+	for (TActorIterator<AActor> It(World); It; ++It) { if (PaintedActors.Contains(*It)) { (*It)->SetActorHiddenInGame(true); } }
+	{
+		IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+		TArray<FAssetData> Assets;
+		AR.GetAssetsByPath(FName("/Game/Art/Props/bayou_station"), Assets, true);
+		int32 SpawnedStation = 0;
+		for (const FAssetData& AD : Assets)
+		{
+			if (AD.AssetClassPath.GetAssetName() != FName("StaticMesh")) { continue; }
+			UStaticMesh* Mesh = Cast<UStaticMesh>(AD.GetAsset());
+			if (!Mesh) { continue; }
+			FActorSpawnParameters Params; Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			AStaticMeshActor* A = World->SpawnActor<AStaticMeshActor>(FVector(0, 0, 100), FRotator(0, 180, 0), Params);
+			if (A) { A->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable); A->GetStaticMeshComponent()->SetStaticMesh(Mesh); A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision); A->GetStaticMeshComponent()->SetVisibility(true); ++SpawnedStation; }
+		}
+		UE_LOG(LogTemp, Log, TEXT("ART STATION spawned=%d assets=%d"), SpawnedStation, Assets.Num());
+	}
+
+	// Canopy underside lights so the pump area reads at dusk.
+	for (const FVector& LightLoc : { FVector(-450, -200, 520), FVector(450, -200, 520), FVector(0, -650, 520), FVector(0, 250, 520) })
+	{
+		if (APointLight* CanopyLight = World->SpawnActor<APointLight>(APointLight::StaticClass(), LightLoc, FRotator::ZeroRotator))
+		{
+			if (UPointLightComponent* Light = Cast<UPointLightComponent>(CanopyLight->GetLightComponent()))
+			{
+				Light->SetLightColor(FLinearColor(1.0f, 0.85f, 0.62f));
+				Light->SetIntensity(9000.0f);
+				Light->SetAttenuationRadius(1300.0f);
+			}
+		}
+	}
+
+	// Original fictional signage text on the tall sign board.
+	auto SpawnSignText = [&](const FString& Text, const FVector& Loc, float Size, const FColor& Color)
+	{
+		if (ATextRenderActor* Sign = World->SpawnActor<ATextRenderActor>(
+			ATextRenderActor::StaticClass(), Loc, FRotator(0.0f, -90.0f, 0.0f)))
+		{
+			UTextRenderComponent* Comp = Sign->GetTextRender();
+			Comp->SetText(FText::FromString(Text));
+			Comp->SetWorldSize(Size);
+			Comp->SetTextRenderColor(Color);
+			Comp->SetHorizontalAlignment(EHTA_Center);
+			Comp->SetVerticalAlignment(EVRTA_TextCenter);
+		}
+	};
+	SpawnSignText(TEXT("BAYOU GAS"), FVector(1100, -430, 960), 90.0f, FColor(240, 230, 200));
+	SpawnSignText(TEXT("EAT  •  ICE  •  BAIT"), FVector(1100, -430, 880), 42.0f, FColor(255, 170, 90));
+	SpawnSignText(TEXT("3.49"), FVector(1100, -430, 820), 64.0f, FColor(120, 255, 170));
+
+	UE_LOG(LogNightmareArt, Display, TEXT("ART PASS applied painted=%d"), Painted);
+}
