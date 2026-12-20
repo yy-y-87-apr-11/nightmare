@@ -9,6 +9,8 @@
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/PointLight.h"
 #include "Engine/SkyLight.h"
+#include "Engine/PostProcessVolume.h"
+#include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "EngineUtils.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -213,7 +215,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		if (ULightComponent* Light = It->GetLightComponent())
 		{
 			Light->SetLightColor(FLinearColor(1.0f, 0.72f, 0.52f));
-			Light->SetIntensity(9.0f);
+			Light->SetIntensity(5.5f);
 		}
 		It->SetActorRotation(FRotator(-32.0f, 45.0f, 0.0f));
 	}
@@ -235,7 +237,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	{
 		if (USkyLightComponent* SkyComp = Sky->GetLightComponent())
 		{
-			SkyComp->SetIntensity(2.6f);
+			SkyComp->SetIntensity(1.4f);
 			SkyComp->SetLightColor(FLinearColor(0.55f, 0.62f, 0.8f));
 			SkyComp->RecaptureSky();
 		}
@@ -316,6 +318,30 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	SpawnModel(TEXT("/Game/Art/Props/street_lamp_01/street_lamp_01_1k/StaticMeshes/street_lamp_01_1k.street_lamp_01_1k"), FVector(1050, -450, 100), 1.0f, 180.0f);
 	SpawnModel(TEXT("/Game/Art/Props/modular_chainlink_fence/modular_chainlink_fence_1k/StaticMeshes/modular_chainlink_fence.modular_chainlink_fence"), FVector(0, 650, 100));
 	SpawnModel(TEXT("/Game/Art/Props/rollershutter_door/rollershutter_door_1k/StaticMeshes/rollershutter_door_graffiti.rollershutter_door_graffiti"), FVector(620, 120, 100), 1.0f, 180.0f);
+
+
+	// L4D2 grade: desaturated green-brown dusk, fog, vignette, grain.
+	for (TActorIterator<AExponentialHeightFog> It(World); It; ++It)
+	{
+		if (UExponentialHeightFogComponent* Fog = It->GetComponent())
+		{
+			Fog->SetFogDensity(0.012f);
+			Fog->SetFogInscatteringColor(FLinearColor(0.32f, 0.36f, 0.30f));
+			Fog->SetFogHeightFalloff(0.08f);
+		}
+	}
+	if (APostProcessVolume* PP = World->SpawnActor<APostProcessVolume>(APostProcessVolume::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator))
+	{
+		PP->bUnbound = true;
+		FPostProcessSettings& S = PP->Settings;
+		S.bOverride_ColorSaturation = true; S.ColorSaturation = FVector4(0.55f, 0.58f, 0.52f, 1.0f);
+		S.bOverride_ColorContrast = true; S.ColorContrast = FVector4(1.12f, 1.10f, 1.08f, 1.0f);
+		S.bOverride_ColorGain = true; S.ColorGain = FVector4(0.92f, 1.0f, 0.88f, 1.0f);
+		S.bOverride_ColorGamma = true; S.ColorGamma = FVector4(0.98f, 1.0f, 0.95f, 1.0f);
+		S.bOverride_VignetteIntensity = true; S.VignetteIntensity = 0.55f;
+		S.bOverride_FilmGrainIntensity = true; S.FilmGrainIntensity = 0.35f;
+		S.bOverride_SceneFringeIntensity = true; S.SceneFringeIntensity = 0.6f;
+	}
 
 	// Hide graybox visuals, spawn replacement station meshes
 	for (TActorIterator<AActor> It(World); It; ++It) { if (PaintedActors.Contains(*It)) { (*It)->SetActorHiddenInGame(true); } }
