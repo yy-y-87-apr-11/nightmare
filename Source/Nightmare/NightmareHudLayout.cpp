@@ -4,6 +4,7 @@
 
 #include "NightmareInventoryComponent.h"
 #include "NightmareItemInstance.h"
+#include "NightmareItemPresentation.h"
 
 FLinearColor UNightmareHudLayout::HeadFillColor()
 {
@@ -120,6 +121,21 @@ TArray<FNightmareHudInventorySlot> UNightmareHudLayout::BuildInventorySlots(
 	const TArray<ENightmareItemEffectType>& Effects,
 	int32 SelectedIndex)
 {
+	TArray<FNightmareItemDef> Defs;
+	Defs.SetNum(Occupied.Num());
+	for (int32 Index = 0; Index < Occupied.Num(); ++Index)
+	{
+		Defs[Index].EffectType = Effects.IsValidIndex(Index)
+			? Effects[Index] : ENightmareItemEffectType::Stamina;
+	}
+	return BuildInventorySlots(Occupied, Defs, SelectedIndex);
+}
+
+TArray<FNightmareHudInventorySlot> UNightmareHudLayout::BuildInventorySlots(
+	const TArray<bool>& Occupied,
+	const TArray<FNightmareItemDef>& Defs,
+	int32 SelectedIndex)
+{
 	TArray<FNightmareHudInventorySlot> Slots;
 	const int32 Count = Occupied.Num();
 	Slots.Reserve(Count);
@@ -129,10 +145,28 @@ TArray<FNightmareHudInventorySlot> UNightmareHudLayout::BuildInventorySlots(
 		FNightmareHudInventorySlot Slot;
 		Slot.bOccupied = Occupied[Index];
 		Slot.bSelected = (Index == SelectedIndex);
-		Slot.EffectType = Effects.IsValidIndex(Index) ? Effects[Index] : ENightmareItemEffectType::Stamina;
-		Slot.FillColor = Slot.bOccupied
-			? OccupiedInventoryFillColor(Slot.EffectType)
-			: EmptyInventoryFillColor();
+		const FNightmareItemDef Def = Defs.IsValidIndex(Index) ? Defs[Index] : FNightmareItemDef();
+		Slot.EffectType = Def.EffectType;
+		if (Slot.bOccupied)
+		{
+			const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(Def);
+			Slot.ItemName = Pres.ItemName;
+			Slot.IconGlyph = Pres.IconGlyph;
+			Slot.Label = Pres.Label;
+			Slot.ShortLabel = Pres.ShortLabel;
+			Slot.LabelColor = Pres.Color;
+			Slot.bBeneficial = Pres.bBeneficial;
+			Slot.bHarmful = Pres.bHarmful;
+			// Harmful items read red at a glance, whatever their type;
+			// beneficial keep the per-type hue.
+			Slot.FillColor = Pres.bHarmful
+				? FLinearColor(0.72f, 0.10f, 0.08f, 1.0f)
+				: OccupiedInventoryFillColor(Slot.EffectType);
+		}
+		else
+		{
+			Slot.FillColor = EmptyInventoryFillColor();
+		}
 		Slot.FrameColor = InventoryFrameColor(Slot.bOccupied, Slot.bSelected);
 		Slots.Add(Slot);
 	}
@@ -147,6 +181,7 @@ void UNightmareHudLayout::ApplyInventoryToInput(
 {
 	Input.InventoryOccupied.Reset();
 	Input.InventoryEffects.Reset();
+	Input.InventoryDefs.Reset();
 	Input.InventoryTestLabels.Reset();
 	Input.SelectedInventorySlot = SelectedIndex;
 
@@ -160,12 +195,14 @@ void UNightmareHudLayout::ApplyInventoryToInput(
 		const UNightmareItemInstance* Item = Inventory->GetSlotItem(Index);
 		Input.InventoryOccupied.Add(Item != nullptr);
 		Input.InventoryEffects.Add(Item ? Item->GetEffectType() : ENightmareItemEffectType::Stamina);
+		Input.InventoryDefs.Add(Item ? Item->GetDef() : FNightmareItemDef());
 
 		if (Item)
 		{
 			Input.InventoryTestLabels.Add(FString::Printf(
-				TEXT("%s x%d"),
+				TEXT("%s %s x%d"),
 				*Item->GetItemId().ToString(),
+				*NightmareItemPresentation::Describe(Item->GetDef()).Label,
 				Item->GetRemainingUses()));
 		}
 		else
@@ -180,6 +217,11 @@ TArray<FNightmareHudStatusIcon> UNightmareHudLayout::BuildStatusIcons(const FNig
 	TArray<FNightmareHudStatusIcon> Icons;
 	Icons.SetNum(NightmareHudDefaults::StatusIconCount);
 
+	Icons[0].Glyph = TEXT(">>"); Icons[0].Caption = TEXT("加速");
+	Icons[1].Glyph = TEXT("^"); Icons[1].Caption = TEXT("跳躍");
+	Icons[2].Glyph = TEXT("O"); Icons[2].Caption = TEXT("生存");
+	Icons[3].Glyph = TEXT("!"); Icons[3].Caption = TEXT("威脅");
+	Icons[4].Glyph = TEXT("V"); Icons[4].Caption = TEXT("視角");
 	Icons[0].Kind = ENightmareHudStatusIconKind::Speed;
 	Icons[0].bActive = Input.bSpeedEffectActive;
 	Icons[0].Color = Input.bSpeedEffectActive
@@ -311,8 +353,16 @@ FNightmareHudSnapshot UNightmareHudLayout::BuildSnapshot(const FNightmareHudBuil
 		Input.StaminaReservedBlocks);
 	Snapshot.InventorySlots = BuildInventorySlots(
 		Input.InventoryOccupied,
-		Input.InventoryEffects,
+		Input.InventoryDefs,
 		Input.SelectedInventorySlot);
+	if (Snapshot.InventorySlots.IsValidIndex(Input.SelectedInventorySlot)
+		&& Snapshot.InventorySlots[Input.SelectedInventorySlot].bOccupied)
+	{
+		const FNightmareHudInventorySlot& Sel = Snapshot.InventorySlots[Input.SelectedInventorySlot];
+		Snapshot.SelectedItemLabel = FString::Printf(
+			TEXT("[%d] %s %s  F 使用"), Input.SelectedInventorySlot + 1, *Sel.ItemName, *Sel.Label);
+		Snapshot.SelectedItemColor = Sel.LabelColor;
+	}
 	Snapshot.StatusIcons = BuildStatusIcons(Input);
 	Snapshot.TestLines = BuildTestLines(Input);
 	return Snapshot;

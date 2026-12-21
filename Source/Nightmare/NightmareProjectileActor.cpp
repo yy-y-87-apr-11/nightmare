@@ -12,6 +12,8 @@
 ANightmareProjectileActor::ANightmareProjectileActor()
 {
 	PrimaryActorTick.bCanEverTick = true;
+	bReplicates = true;
+	SetReplicateMovement(true);
 	bConsumed = false;
 	FlightDirection = FVector(1.0f, 0.0f, 0.0f);
 	Speed = 6000.0f;
@@ -212,6 +214,10 @@ void ANightmareProjectileActor::Consume()
 void ANightmareProjectileActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (!HasAuthority())
+	{
+		return; // Host simulates projectile; clients replicate movement.
+	}
 	if (bConsumed)
 	{
 		return;

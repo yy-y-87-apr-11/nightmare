@@ -54,17 +54,18 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Nightmare|Stamina", meta = (ClampMin = "0.0"))
 	float MaxStamina;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Stamina")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Nightmare|Stamina")
 	float CurrentStamina;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Nightmare|Stamina", meta = (ClampMin = "0.0"))
 	float StaminaDrainPerSecond;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Stamina")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Nightmare|Stamina")
 	bool bIsDepleted;
 
 private:

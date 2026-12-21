@@ -67,19 +67,19 @@ FNightmareItemDef UNightmareItemRoller::RollItemDefWithStream(FRandomStream& Str
 	case ENightmareItemEffectType::Stamina:
 		Def.StaminaDeltaOnUse = Stream.FRandRange(StaminaDeltaMin, StaminaDeltaMax);
 		Def.ItemId = TEXT("StaminaPickup");
-		Def.DisplayName = TEXT("Stamina");
+		Def.DisplayName = TEXT("醫療箱");
 		Def.EffectDuration = 0.0f;
 		break;
 	case ENightmareItemEffectType::Speed:
 		Def.SpeedMultiplier = Stream.FRandRange(SpeedMultiplierMin, SpeedMultiplierMax);
 		Def.ItemId = TEXT("SpeedPickup");
-		Def.DisplayName = TEXT("Speed");
+		Def.DisplayName = TEXT("鏽罐");
 		break;
 	case ENightmareItemEffectType::Jump:
 		Def.JumpHeightMultiplier = Stream.FRandRange(JumpHeightMultiplierMin, JumpHeightMultiplierMax);
 		Def.GravityScale = Stream.FRandRange(GravityScaleMin, GravityScaleMax);
 		Def.ItemId = TEXT("JumpPickup");
-		Def.DisplayName = TEXT("Jump");
+		Def.DisplayName = TEXT("噴霧罐");
 		break;
 	}
 

@@ -11,6 +11,7 @@
 class UNightmareMainMenuWidget;
 class UNightmareFailPopupWidget;
 class UNightmareFailPopupState;
+class UNightmareMultiplayerMenuWidget;
 
 /** Owns main-menu and fail-popup widgets; bridges UI to ANightmareFlowGameMode. */
 UCLASS()
@@ -56,6 +57,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
 	void TryDetectMatchFailed();
 
+	// Host-authority flow requests: clients ask, host (listen server) decides.
+	UFUNCTION(Server, Reliable) void ServerRequestStartGameplay();
+	UFUNCTION(Server, Reliable) void ServerRequestRestartRound();
+	UFUNCTION(Server, Reliable) void ServerRequestReturnToMenu();
+	UFUNCTION(Client, Reliable) void ClientSyncFlowPhase(ENightmareFlowPhase Phase);
+	UFUNCTION(Client, Reliable) void ClientEnterSpectator();
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow") bool IsSpectating() const { return bSpectating; }
+
 protected:
 	void EnsureMainMenuWidget();
 	void EnsureFailPopupWidget();
@@ -71,6 +80,11 @@ protected:
 
 	UFUNCTION()
 	void HandleReturnToMenuClicked();
+	UFUNCTION() void HandleMultiplayerClicked();
+	UFUNCTION() void HandleMultiplayerBackClicked();
+	UFUNCTION() void HandleCompanionCountChanged(int32 Count);
+	void EnsureMultiplayerWidget();
+	void SyncUiToPhase(ENightmareFlowPhase Phase);
 
 	void SetUiInputMode(bool bUiOnly);
 
@@ -79,6 +93,10 @@ protected:
 
 	UPROPERTY()
 	TObjectPtr<UNightmareFailPopupWidget> FailPopupWidget;
+	UPROPERTY() TObjectPtr<UNightmareMultiplayerMenuWidget> MultiplayerWidget;
+	bool bSpectating = false;
+	ENightmareFlowPhase LastSyncedPhase = ENightmareFlowPhase::MainMenu;
+	bool bHasSyncedPhase = false;
 
 	UPROPERTY()
 	TObjectPtr<UNightmareFailPopupState> FailPopupState;

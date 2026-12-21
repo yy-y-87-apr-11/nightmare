@@ -12,10 +12,12 @@ class UCapsuleComponent;
 class UStaticMeshComponent;
 class USkeletalMeshComponent;
 class USphereComponent;
+class UPointLightComponent;
 class UNightmareEnemyRoller;
 class UNightmareEnemyHealthComponent;
 class UNightmareStaminaComponent;
 class ACharacter;
+class UAnimSequence;
 
 /**
  * Graybox enemy. P5 movement/stats; P6 touch damage + despawn; P7 knockback via shared ApplyHitKnockback.
@@ -31,6 +33,7 @@ public:
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
 	bool IsDespawned() const { return bDespawned; }
@@ -74,6 +77,23 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
 	void SetBehaviorRoller(UNightmareEnemyRoller* InRoller);
+
+	/**
+	 * Skeletal clip selection (pure, unit-tested). Hover reads apart from
+	 * Walk by locomotion clip: prone Drag swim at every range (no Reach
+	 * swap up close, where fog finally clears) vs upright Shamble/Reach.
+	 */
+	enum class EEnemyAnim : uint8 { Idle, Shamble, Drag, Reach, Attack };
+	static EEnemyAnim SelectEnemyAnim(float DistanceToPlayer, float MoveSpeed, bool bAttacking, bool bHover = false);
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
+	bool IsSkeletalVisualActive() const { return bSkeletalVisual; }
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
+	FString GetCurrentAnimName() const;
+
+	/** Capture/preview only: pretend the player is this far away (-1 = off). */
+	void SetAnimPreviewDistance(float Distance) { AnimPreviewDistance = Distance; }
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
 	void SetMoveMode(ENightmareEnemyMoveMode InMode);
@@ -146,6 +166,12 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<UNightmareEnemyHealthComponent> EnemyHealth;
 
+	// Hover only: pale cyan-green bioluminescent glow. In the moonlit fog
+	// the prone silhouette foreshortens head-on, so the glow (scattered by
+	// volumetric fog) is the at-a-glance Hover cue; Walk never lights up.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	TObjectPtr<UPointLightComponent> HoverGlow;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
 	bool bDespawned;
 
@@ -158,7 +184,10 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
 	ENightmareEnemyMoveMode MoveMode;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
+	// Replicated: without this, clients kept the constructor default
+	// (Hover) for every enemy, so Walk/Hover visuals never differed for
+	// joining players. OnRep re-runs the visual refresh.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_LocomotionType, Category = "Nightmare|Enemy")
 	ENightmareEnemyLocomotionType LocomotionType;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
@@ -169,6 +198,25 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
 	float TimeUntilRetarget;
+	float HitReactionTime = 0.0f;
+
+	// Skeletal visual (Polyy zombie). Clips loaded per locomotion type.
+	bool bSkeletalVisual = false;
+	bool bSkeletalForHover = false;
+	float AnimPreviewDistance = -1.0f;
+	float AttackAnimTime = 0.0f;
+	float AttackCooldown = 0.0f;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimIdle;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimShamble;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimDrag;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimReach;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimAttack;
+	UPROPERTY() TObjectPtr<UAnimSequence> CurrentAnim;
+	// Visual mesh origin/rotation per locomotion type (prone Hover is
+	// recentered on the capsule); hit recoil and the Hover swim bob/sway
+	// offset from here.
+	FVector MeshBaseLocation = FVector(0.0f, 0.0f, -72.0f);
+	FRotator MeshBaseRotation = FRotator(0.0f, -90.0f, 0.0f);
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
 	bool bHasChaseTarget;
@@ -197,7 +245,11 @@ protected:
 	UPROPERTY()
 	float InjectedGroundZ;
 
+	UFUNCTION()
+	void OnRep_LocomotionType();
+
 	void RefreshChaseTargetFromPlayer();
+	void UpdateSkeletalAnimation(float DeltaSeconds);
 	void RefreshVisualFromStats();
 	void RefreshVisualFromLocomotion();
 	bool TryResolveGroundZ(float& OutGroundZ) const;

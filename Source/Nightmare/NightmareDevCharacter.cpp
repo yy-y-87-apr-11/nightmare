@@ -27,12 +27,14 @@
 #include "NightmareFlowPlayerController.h"
 #include "NightmareHudLayout.h"
 #include "NightmareHudWidget.h"
+#include "NightmareItemPresentation.h"
 #include "NightmareInventoryComponent.h"
 #include "NightmareItemInstance.h"
 #include "NightmareMatchComponent.h"
 #include "NightmarePickupActor.h"
 #include "NightmarePlayerEffectComponent.h"
 #include "NightmareProjectileActor.h"
+#include "NightmareSkeletalAnim.h"
 #include "NightmareSpawnScheduler.h"
 #include "NightmareStaminaComponent.h"
 #include "UObject/ConstructorHelpers.h"
@@ -98,15 +100,74 @@ ANightmareDevCharacter::ANightmareDevCharacter()
 		GrayboxHead->SetStaticMesh(CubeMesh.Object);
 	}
 
-	if (UStaticMesh* RM = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Art/Characters/post_apocalyptic_survivor/post-apocalyptic-survivor/StaticMeshes/post-apocalyptic-survivor.post-apocalyptic-survivor")))
+	// Skeletal visual: realistic MakeHuman survivor (CC0, 53-bone rig,
+	// photo-textured shirt/jeans/shoes; Idle/Walk/Run clips, Walk is CMU
+	// mocap). Replaces the cartoon Quaternius Lis. The GLB imports as
+	// three skinned meshes on one skeleton: body is the leader, clothing
+	// and shoes follow its pose. Capsule collision and movement are
+	// unchanged; all visual components are NoCollision.
+	SurvivorClothingMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("SurvivorClothingMesh"));
+	SurvivorClothingMesh->SetupAttachment(GetCapsuleComponent());
+	SurvivorClothingMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SurvivorClothingMesh->SetVisibility(false);
+	SurvivorShoesMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("SurvivorShoesMesh"));
+	SurvivorShoesMesh->SetupAttachment(GetCapsuleComponent());
+	SurvivorShoesMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SurvivorShoesMesh->SetVisibility(false);
 	{
-		GrayboxBody->SetStaticMesh(RM);
-		GrayboxBody->SetVisibility(true);
-		GrayboxBody->SetRelativeLocation(FVector(0, 0, 2));
-		GrayboxBody->SetRelativeRotation(FRotator(0, -90, 0));
-		GrayboxBody->SetRelativeScale3D(FVector(0.95f));
-		GrayboxHead->SetVisibility(false);
-		GetMesh()->SetVisibility(false);
+		const TCHAR* Base = TEXT("/Game/Art/Characters/survivor_suited/survivor_suited/SkeletalMeshes/");
+		USkeletalMesh* BodyAsset = LoadObject<USkeletalMesh>(nullptr,
+			*(FString(Base) + TEXT("Human.Human")));
+		USkeletalMesh* ClothingAsset = LoadObject<USkeletalMesh>(nullptr,
+			*(FString(Base) + TEXT("Human_male_casualsuit01.Human_male_casualsuit01")));
+		USkeletalMesh* ShoesAsset = LoadObject<USkeletalMesh>(nullptr,
+			*(FString(Base) + TEXT("Human_shoes01.Human_shoes01")));
+		AnimIdle = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedIdle.survivor_suitedIdle")));
+		AnimWalk = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedWalk.survivor_suitedWalk")));
+		AnimRun = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedRun.survivor_suitedRun")));
+		// No jump clip in the pack; airborne falls back to Idle.
+		AnimAirborne = nullptr;
+		if (BodyAsset && ClothingAsset && ShoesAsset && AnimIdle && AnimWalk && AnimRun)
+		{
+			bSkeletalVisual = true;
+			USkeletalMeshComponent* BodyMesh = GetMesh();
+			BodyMesh->SetSkeletalMesh(BodyAsset);
+			BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			BodyMesh->SetVisibility(true);
+			// Capsule half-height is 88cm; the model is ~193cm tall, so
+			// 0.93 scale puts a ~180cm survivor's feet at -88.
+			BodyMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -88.0f));
+			BodyMesh->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+			BodyMesh->SetRelativeScale3D(FVector(0.93f));
+			// Mild warm desaturation under the L4D2 grade; keep the photo
+			// textures readable (no cartoon-style dark tint).
+			NightmareSkeletalAnim::ApplyTint(BodyMesh, FLinearColor(1.05f, 0.98f, 0.88f));
+			for (auto [Follower, Asset] : {TPair<USkeletalMeshComponent*, USkeletalMesh*>{SurvivorClothingMesh, ClothingAsset},
+										   TPair<USkeletalMeshComponent*, USkeletalMesh*>{SurvivorShoesMesh, ShoesAsset}})
+			{
+				Follower->SetSkeletalMesh(Asset);
+				Follower->SetRelativeLocation(BodyMesh->GetRelativeLocation());
+				Follower->SetRelativeRotation(BodyMesh->GetRelativeRotation());
+				Follower->SetRelativeScale3D(BodyMesh->GetRelativeScale3D());
+				Follower->SetLeaderPoseComponent(BodyMesh);
+				Follower->SetVisibility(true);
+				NightmareSkeletalAnim::ApplyTint(Follower, FLinearColor(1.05f, 0.98f, 0.88f));
+			}
+			GrayboxBody->SetVisibility(false);
+			GrayboxHead->SetVisibility(false);
+		}
+		else if (UStaticMesh* RM = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Art/Characters/post_apocalyptic_survivor/post-apocalyptic-survivor/StaticMeshes/post-apocalyptic-survivor.post-apocalyptic-survivor")))
+		{
+			// Fallback only: Mint static survivor (no skeleton) if the
+			// skeletal assets have not been imported in this clone.
+			GrayboxBody->SetStaticMesh(RM);
+			GrayboxBody->SetVisibility(true);
+			GrayboxBody->SetRelativeLocation(FVector(0, 0, 2));
+			GrayboxBody->SetRelativeRotation(FRotator(0, -90, 0));
+			GrayboxBody->SetRelativeScale3D(FVector(0.95f));
+			GrayboxHead->SetVisibility(false);
+			GetMesh()->SetVisibility(false);
+		}
 	}
 
 	Stamina = CreateDefaultSubobject<UNightmareStaminaComponent>(TEXT("NightmareStamina"));
@@ -115,6 +176,72 @@ ANightmareDevCharacter::ANightmareDevCharacter()
 	PlayerEffects = CreateDefaultSubobject<UNightmarePlayerEffectComponent>(TEXT("NightmarePlayerEffects"));
 
 	ApplyCameraView();
+}
+
+ANightmareDevCharacter::ELocomotionAnim ANightmareDevCharacter::SelectLocomotionAnim(
+	float Speed2D, bool bAirborne)
+{
+	if (bAirborne)
+	{
+		return ELocomotionAnim::Airborne;
+	}
+	if (Speed2D < 20.0f)
+	{
+		return ELocomotionAnim::Idle;
+	}
+	if (Speed2D < 320.0f)
+	{
+		return ELocomotionAnim::Walk;
+	}
+	return ELocomotionAnim::Run;
+}
+
+FString ANightmareDevCharacter::GetCurrentAnimName() const
+{
+	return CurrentAnim ? CurrentAnim->GetName() : FString(TEXT("<none>"));
+}
+
+void ANightmareDevCharacter::UpdateSkeletalAnimation()
+{
+	USkeletalMeshComponent* BodyMesh = GetMesh();
+	if (!BodyMesh)
+	{
+		return;
+	}
+	float Speed = GetVelocity().Size2D();
+	if (AnimPreviewSpeed >= 0.0f)
+	{
+		Speed = FMath::Max(Speed, AnimPreviewSpeed);
+	}
+	const bool bAirborne = GetCharacterMovement() && GetCharacterMovement()->IsFalling()
+		&& AnimPreviewSpeed < 0.0f;
+	UAnimSequence* Clip = AnimIdle;
+	float PlayRate = 1.0f;
+	switch (IsRolling() ? ELocomotionAnim::Roll : SelectLocomotionAnim(Speed, bAirborne))
+	{
+	case ELocomotionAnim::Airborne:
+		Clip = AnimAirborne ? AnimAirborne : AnimIdle;
+		break;
+	case ELocomotionAnim::Walk:
+		Clip = AnimWalk;
+		PlayRate = FMath::Clamp(Speed / 220.0f, 0.6f, 1.6f);
+		break;
+	case ELocomotionAnim::Run:
+		// Hand-keyed Run clip bends limbs implausibly; reuse the CMU
+		// mocap Walk clip at a higher rate for anatomically sane gait.
+		Clip = AnimWalk;
+		PlayRate = FMath::Clamp(Speed / 300.0f, 1.4f, 2.2f);
+		break;
+	case ELocomotionAnim::Roll:
+		Clip = AnimRoll ? AnimRoll : AnimWalk;
+		PlayRate = 1.6f;
+		break;
+	default:
+		break;
+	}
+	UAnimSequence* Current = CurrentAnim;
+	NightmareSkeletalAnim::PlayLoopIfChanged(BodyMesh, Clip, PlayRate, Current);
+	CurrentAnim = Current;
 }
 
 float ANightmareDevCharacter::ComputeLookPitchInput(float MouseY, bool bInvertY)
@@ -150,6 +277,7 @@ void ANightmareDevCharacter::ResetForNewRound()
 		PlayerEffects->ClearAllEffects(GetCharacterMovement());
 	}
 	SelectedInventorySlot = 0;
+
 	ClampSelectedInventorySlot();
 	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
 	{
@@ -181,6 +309,18 @@ void ANightmareDevCharacter::ApplyCameraView()
 	{
 		GrayboxHead->SetOwnerNoSee(Pose.bHideOwnerMesh);
 	}
+	if (GetMesh())
+	{
+		GetMesh()->SetOwnerNoSee(Pose.bHideOwnerMesh);
+	}
+	if (SurvivorClothingMesh)
+	{
+		SurvivorClothingMesh->SetOwnerNoSee(Pose.bHideOwnerMesh);
+	}
+	if (SurvivorShoesMesh)
+	{
+		SurvivorShoesMesh->SetOwnerNoSee(Pose.bHideOwnerMesh);
+	}
 
 	bUseControllerRotationYaw = Pose.bUseControllerRotationYaw;
 	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
@@ -211,7 +351,7 @@ void ANightmareDevCharacter::SetCameraShoulder(ENightmareCameraShoulder NewShoul
 
 bool ANightmareDevCharacter::IsViewHidingOwnerMesh() const
 {
-	return GrayboxBody && GrayboxBody->bOwnerNoSee;
+	return (GrayboxBody && GrayboxBody->bOwnerNoSee) || (GetMesh() && GetMesh()->bOwnerNoSee);
 }
 
 void ANightmareDevCharacter::SetTestModeHud(bool bEnabled)
@@ -352,7 +492,9 @@ void ANightmareDevCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	if (IsGameplaySimulationActive())
+	// Host authority: stamina/match/effects simulate only on the server
+	// (standalone counts as authority). Clients receive replicated state.
+	if (HasAuthority() && IsGameplaySimulationActive())
 	{
 		if (Stamina)
 		{
@@ -369,8 +511,24 @@ void ANightmareDevCharacter::Tick(float DeltaSeconds)
 	}
 
 	ClampSelectedInventorySlot();
+	if (bSkeletalVisual)
+	{
+		UpdateSkeletalAnimation();
+	}
+	// Procedural bob only for the static-mesh fallback (no skeleton).
+	else if (GrayboxBody && GrayboxBody->IsVisible())
+	{
+		const float Speed = GetVelocity().Size2D();
+		const float T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+		const float MoveAlpha = FMath::Clamp(Speed / 600.0f, 0.0f, 1.0f);
+		const float Bob = FMath::Sin(T * (6.0f + MoveAlpha * 10.0f)) * (2.0f + MoveAlpha * 8.0f);
+		const float Breathe = FMath::Sin(T * 1.6f) * 0.8f * (1.0f - MoveAlpha);
+		const float Lean = MoveAlpha * 10.0f + FMath::Sin(T * (6.0f + MoveAlpha * 10.0f) * 0.5f) * MoveAlpha * 2.0f;
+		const float Sway = FMath::Sin(T * (6.0f + MoveAlpha * 10.0f) * 0.5f) * (0.5f + MoveAlpha * 2.5f);
+		GrayboxBody->SetRelativeLocation(FVector(0, 0, 2 + Bob + Breathe));
+		GrayboxBody->SetRelativeRotation(FRotator(Lean, -90, Sway));
+	}
 
-	
 	if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(GetController()))
 	{
 		FlowPC->TryDetectMatchFailed();
@@ -414,6 +572,11 @@ void ANightmareDevCharacter::TryFireProjectile()
 	const FRotator AimRot = FollowCamera->GetComponentRotation();
 	const FVector Direction = AimRot.Vector();
 	const FVector SpawnLoc = FollowCamera->GetComponentLocation() + Direction * ProjectileSpawnForwardOffset;
+	if (!HasAuthority())
+	{
+		ServerFireProjectile(FVector_NetQuantizeNormal(Direction), FVector_NetQuantize(SpawnLoc));
+		return;
+	}
 
 	FActorSpawnParameters Params;
 	Params.Owner = this;
@@ -596,6 +759,7 @@ void ANightmareDevCharacter::TryCollectNearbyPickups()
 	const float RadiusSq = CollectRadius * CollectRadius;
 	int32 NearbyUncollected = 0;
 	int32 CollectedCount = 0;
+	TArray<FNightmareItemDef> CollectedDefs;
 	int32 RejectedFull = 0;
 	int32 RejectedTouchOnly = 0;
 
@@ -622,9 +786,11 @@ void ANightmareDevCharacter::TryCollectNearbyPickups()
 			++RejectedFull;
 			continue;
 		}
+		const FNightmareItemDef DefBefore = Pickup->GetItemDef();
 		if (Pickup->TryCollectInto(Inventory))
 		{
 			++CollectedCount;
+			CollectedDefs.Add(DefBefore);
 		}
 		else if (Inventory->IsFull())
 		{
@@ -632,28 +798,28 @@ void ANightmareDevCharacter::TryCollectNearbyPickups()
 		}
 	}
 
-	if (bTestModeHud && GEngine)
+	if (CollectedDefs.Num() > 0)
 	{
-		if (CollectedCount > 0)
+		FString Toast;
+		FLinearColor ToastColor = FLinearColor::White;
+		for (const FNightmareItemDef& Def : CollectedDefs)
 		{
-			GEngine->AddOnScreenDebugMessage(
-				200,
-				2.0f,
-				FColor::Green,
-				FString::Printf(TEXT("Collected %d item(s)"), CollectedCount));
+			const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(Def);
+			if (!Toast.IsEmpty()) { Toast += TEXT("、"); }
+			Toast += FString::Printf(TEXT("撿到 %s %s"), *Pres.ItemName, *Pres.Label);
+			ToastColor = Pres.Color;
 		}
-		else if (RejectedFull > 0 || (NearbyUncollected > 0 && Inventory->IsFull()))
-		{
-			GEngine->AddOnScreenDebugMessage(200, 1.5f, FColor::Orange, TEXT("Inventory full — cannot collect"));
-		}
-		else if (RejectedTouchOnly > 0 && CollectedCount == 0)
-		{
-			GEngine->AddOnScreenDebugMessage(200, 1.5f, FColor::Orange, TEXT("Nearby item is TouchInstant — walk into it"));
-		}
-		else
-		{
-			GEngine->AddOnScreenDebugMessage(200, 1.5f, FColor::Orange, TEXT("Nothing to collect"));
-		}
+		Toast += TEXT("（1/2/3 選欄，F 使用）");
+		ShowHudToast(Toast, ToastColor);
+		RefreshStatusHud();
+	}
+	else if (RejectedFull > 0 || (NearbyUncollected > 0 && Inventory->IsFull()))
+	{
+		ShowHudToast(TEXT("物品欄已滿，無法撿取"), FLinearColor(1.0f, 0.55f, 0.15f, 1.0f));
+	}
+	else if (RejectedTouchOnly > 0)
+	{
+		ShowHudToast(TEXT("觸碰型物品：直接走過去觸碰"), FLinearColor(1.0f, 0.85f, 0.4f, 1.0f));
 	}
 }
 
@@ -666,30 +832,94 @@ void ANightmareDevCharacter::TryUseSelectedInventorySlot()
 
 	ClampSelectedInventorySlot();
 	const int32 SlotIndex = SelectedInventorySlot;
-	const float StaminaBefore = Stamina->GetCurrentStamina();
+	const UNightmareItemInstance* Held = Inventory->GetSlotItem(SlotIndex);
+	const FNightmareItemDef HeldDef = Held ? Held->GetDef() : FNightmareItemDef();
 	const bool bUsed = Inventory->TryUseSlot(SlotIndex, Stamina, PlayerEffects);
-	if (bTestModeHud && GEngine)
+	if (bUsed)
 	{
-		if (bUsed)
-		{
-			const float Delta = Stamina->GetCurrentStamina() - StaminaBefore;
-			GEngine->AddOnScreenDebugMessage(
-				201,
-				2.0f,
-				FColor::Green,
-				FString::Printf(
-					TEXT("Used slot%d  stamina %+0.1f -> %.1f"),
-					SlotIndex,
-					Delta,
-					Stamina->GetCurrentStamina()));
-		}
-		else
-		{
-			GEngine->AddOnScreenDebugMessage(
-				201,
-				1.5f,
-				FColor::Orange,
-				FString::Printf(TEXT("Use slot%d failed (empty?)"), SlotIndex));
-		}
+		const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(HeldDef);
+		ShowHudToast(
+			FString::Printf(TEXT("使用 %s %s"), *Pres.ItemName, *Pres.Label), Pres.Color);
+	}
+	else
+	{
+		ShowHudToast(
+			FString::Printf(TEXT("欄位 %d 是空的"), SlotIndex + 1),
+			FLinearColor(1.0f, 0.55f, 0.15f, 1.0f));
+	}
+	RefreshStatusHud();
+}
+
+void ANightmareDevCharacter::ShowHudToast(const FString& Text, const FLinearColor& Color)
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+	EnsureStatusHudWidget();
+	if (StatusHudWidget)
+	{
+		StatusHudWidget->ShowToast(Text, Color);
+	}
+	UE_LOG(LogTemp, Display, TEXT("HUDTOAST %s"), *Text);
+}
+
+void ANightmareDevCharacter::NotifyTouchItemApplied(const FNightmareItemDef& Def)
+{
+	const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(Def);
+	ShowHudToast(
+		FString::Printf(TEXT("觸碰 %s %s"), *Pres.ItemName, *Pres.Label), Pres.Color);
+	RefreshStatusHud();
+}
+
+bool ANightmareDevCharacter::TryStartRoll(const FVector& Direction)
+{
+	// Reserved for future roll/dodge input binding. No clip yet, so
+	// this is intentionally inert until AnimRoll is provided.
+	if (!AnimRoll || Direction.IsNearlyZero() || IsRolling())
+	{
+		return false;
+	}
+	RollDirection = Direction.GetSafeNormal2D();
+	RollUntilTime = GetWorld() ? GetWorld()->GetTimeSeconds() + 0.7f : -1.0f;
+	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	{
+		Movement->Velocity = RollDirection * 900.0f;
+	}
+	return true;
+}
+
+bool ANightmareDevCharacter::IsRolling() const
+{
+	return RollUntilTime > 0.0f && GetWorld() && GetWorld()->GetTimeSeconds() < RollUntilTime;
+}
+
+void ANightmareDevCharacter::ServerFireProjectile_Implementation(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation)
+{
+	// Host spawns the replicated projectile; client aim is only a request.
+	if (!IsGameplaySimulationActive() || !ProjectileClass || !GetWorld())
+	{
+		return;
+	}
+	const FVector Dir = FVector(Direction).GetSafeNormal();
+	if (Dir.IsNearlyZero())
+	{
+		return;
+	}
+	// Reject spawn points far from the shooter (basic anti-teleport-shot).
+	if (FVector::Dist(FVector(SpawnLocation), GetActorLocation()) > 600.0f)
+	{
+		return;
+	}
+	FActorSpawnParameters Params;
+	Params.Owner = this;
+	Params.Instigator = this;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ANightmareProjectileActor* Projectile = GetWorld()->SpawnActor<ANightmareProjectileActor>(
+		ProjectileClass, FVector(SpawnLocation), Dir.Rotation(), Params);
+	if (Projectile)
+	{
+		Projectile->ConfigureProjectile(Dir, ProjectileSpeed, ProjectileDamage,
+			ProjectileTrajectory, ProjectileHalfExtents);
 	}
 }

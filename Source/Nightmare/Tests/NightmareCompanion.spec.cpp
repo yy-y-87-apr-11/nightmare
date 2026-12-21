@@ -1,0 +1,182 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "CoreMinimal.h"
+#include "Misc/AutomationTest.h"
+#include "NightmareCompanionActor.h"
+#include "NightmareItemTypes.h"
+
+BEGIN_DEFINE_SPEC(FNightmareCompanionSpec,
+	"Nightmare.Companion",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+END_DEFINE_SPEC(FNightmareCompanionSpec)
+
+void FNightmareCompanionSpec::Define()
+{
+	Describe("formation offsets", [this]()
+	{
+		It("slots fan out behind the leader with spacing", [this]()
+		{
+			const FVector S1 = ANightmareCompanionActor::FormationOffsetForSlot(1);
+			const FVector S2 = ANightmareCompanionActor::FormationOffsetForSlot(2);
+			const FVector S3 = ANightmareCompanionActor::FormationOffsetForSlot(3);
+			TestTrue(TEXT("slot1 back-left"), S1.X < 0.0f && S1.Y < 0.0f);
+			TestTrue(TEXT("slot2 back-right"), S2.X < 0.0f && S2.Y > 0.0f);
+			TestTrue(TEXT("slot3 rear center"), S3.X < S1.X && FMath::IsNearlyZero(S3.Y));
+			TestTrue(TEXT("slots do not stack"),
+				FVector::Dist(S1, S2) > 200.0f && FVector::Dist(S1, S3) > 150.0f);
+		});
+	});
+
+	Describe("item use decision", [this]()
+	{
+		It("heals when stamina low, otherwise holds", [this]()
+		{
+			TestEqual(TEXT("low stamina uses stamina item"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.4f, 9999.0f, false, true, true, true, true, false, false),
+				static_cast<int32>(ENightmareItemEffectType::Stamina));
+			TestEqual(TEXT("healthy holds items"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.9f, 9999.0f, false, true, true, true, true, false, false),
+				INDEX_NONE);
+		});
+		It("speed while fleeing, jump for close escape after speed", [this]()
+		{
+			TestEqual(TEXT("fleeing uses speed first"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.9f, 400.0f, false, true, false, true, true, false, false),
+				static_cast<int32>(ENightmareItemEffectType::Speed));
+			TestEqual(TEXT("close + speed active uses jump"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.9f, 250.0f, false, true, false, true, true, true, false),
+				static_cast<int32>(ENightmareItemEffectType::Jump));
+			TestEqual(TEXT("high ground uses jump"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.9f, 9999.0f, true, true, false, false, true, false, false),
+				static_cast<int32>(ENightmareItemEffectType::Jump));
+			TestEqual(TEXT("airborne does not burn jump"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.9f, 250.0f, false, false, false, false, true, false, false),
+				INDEX_NONE);
+			TestEqual(TEXT("no items, no use"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.1f, 100.0f, false, true, false, false, false, false, false),
+				INDEX_NONE);
+		});
+	});
+
+	Describe("beneficial roll filter", [this]()
+	{
+		It("accepts buffs, rejects debuffs of every type", [this]()
+		{
+			FNightmareItemDef Def;
+			Def.EffectType = ENightmareItemEffectType::Stamina;
+			Def.StaminaDeltaOnUse = 25.0f;
+			TestTrue(TEXT("stamina buff"), ANightmareCompanionActor::IsBeneficialItemDef(Def));
+			Def.StaminaDeltaOnUse = -20.0f;
+			TestFalse(TEXT("stamina debuff"), ANightmareCompanionActor::IsBeneficialItemDef(Def));
+			Def.EffectType = ENightmareItemEffectType::Speed;
+			Def.SpeedMultiplier = 1.6f;
+			TestTrue(TEXT("speed buff"), ANightmareCompanionActor::IsBeneficialItemDef(Def));
+			Def.SpeedMultiplier = 0.4f;
+			TestFalse(TEXT("speed debuff"), ANightmareCompanionActor::IsBeneficialItemDef(Def));
+			Def.EffectType = ENightmareItemEffectType::Jump;
+			Def.JumpHeightMultiplier = 2.0f;
+			Def.GravityScale = 1.0f;
+			TestTrue(TEXT("jump buff"), ANightmareCompanionActor::IsBeneficialItemDef(Def));
+			Def.GravityScale = 2.5f;
+			TestFalse(TEXT("jump cancelled by gravity"), ANightmareCompanionActor::IsBeneficialItemDef(Def));
+			Def.JumpHeightMultiplier = 0.05f;
+			Def.GravityScale = 1.0f;
+			TestFalse(TEXT("jump debuff"), ANightmareCompanionActor::IsBeneficialItemDef(Def));
+		});
+	});
+
+	Describe("behaviour priority", [this]()
+	{
+		const float NoSeek = TNumericLimits<float>::Max();
+		const float NoEnemy = TNumericLimits<float>::Max();
+		It("seeking items beats fleeing and attacking", [this, NoEnemy]()
+		{
+			// Enemy close (but not contact) + pickup available: go get it.
+			TestTrue(TEXT("seek over flee"),
+				ANightmareCompanionActor::DecideBehavior(0.8f, 600.0f, 900.0f, 300.0f)
+					== ENightmareCompanionBehavior::SeekPickup);
+			TestTrue(TEXT("seek over attack"),
+				ANightmareCompanionActor::DecideBehavior(0.8f, 1200.0f, 900.0f, 300.0f)
+					== ENightmareCompanionBehavior::SeekPickup);
+			TestTrue(TEXT("far seek still beats wander"),
+				ANightmareCompanionActor::DecideBehavior(0.8f, NoEnemy, 3000.0f, 300.0f)
+					== ENightmareCompanionBehavior::SeekPickup);
+		});
+		It("contact enemy forces flee even over seeking (survival)", [this]()
+		{
+			TestTrue(TEXT("contact flee overrides seek"),
+				ANightmareCompanionActor::DecideBehavior(0.8f, 250.0f, 200.0f, 300.0f)
+					== ENightmareCompanionBehavior::Flee);
+		});
+		It("flee beats attack, return beats attack, attack last", [this, NoSeek, NoEnemy]()
+		{
+			TestTrue(TEXT("close enemy no item flees"),
+				ANightmareCompanionActor::DecideBehavior(0.8f, 600.0f, NoSeek, 300.0f)
+					== ENightmareCompanionBehavior::Flee);
+			TestTrue(TEXT("far from leader returns before attacking"),
+				ANightmareCompanionActor::DecideBehavior(0.8f, 1200.0f, NoSeek, 2500.0f)
+					== ENightmareCompanionBehavior::ReturnToLeader);
+			TestTrue(TEXT("in range, nothing else: attack"),
+				ANightmareCompanionActor::DecideBehavior(0.8f, 1200.0f, NoSeek, 300.0f)
+					== ENightmareCompanionBehavior::Attack);
+			TestTrue(TEXT("nothing around: wander"),
+				ANightmareCompanionActor::DecideBehavior(0.8f, NoEnemy, NoSeek, 300.0f)
+					== ENightmareCompanionBehavior::Wander);
+		});
+	});
+
+	Describe("item use triggers (issues 5-6)", [this]()
+	{
+		It("heals early instead of waiting for half stamina", [this]()
+		{
+			TestEqual(TEXT("80% stamina already heals"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.8f, 9999.0f, false, true, true, false, false, false, false),
+				static_cast<int32>(ENightmareItemEffectType::Stamina));
+		});
+		It("speed to reach a far seek target, jump at contact range", [this]()
+		{
+			TestEqual(TEXT("far seek uses speed"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.95f, 9999.0f, false, true, false, true, false, false, false, 2000.0f),
+				static_cast<int32>(ENightmareItemEffectType::Speed));
+			TestEqual(TEXT("contact range jumps without waiting for speed"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.95f, 250.0f, false, true, false, true, true, false, false),
+				static_cast<int32>(ENightmareItemEffectType::Jump));
+			TestEqual(TEXT("near seek does not burn speed"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.95f, 9999.0f, false, true, false, true, false, false, false, 600.0f),
+				INDEX_NONE);
+		});
+	});
+
+	Describe("jump item flee layer (PIE 2026-12-21)", [this]()
+	{
+		It("jumps while fleeing without waiting for contact range", [this]()
+		{
+			TestEqual(TEXT("enemy 500 + speed active jumps"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.95f, 500.0f, false, true, false, true, true, true, false),
+				static_cast<int32>(ENightmareItemEffectType::Jump));
+			TestEqual(TEXT("enemy 500 + no speed item jumps"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.95f, 500.0f, false, true, false, false, true, false, false),
+				static_cast<int32>(ENightmareItemEffectType::Jump));
+			TestEqual(TEXT("traversal due spends jump item while seeking"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.95f, 9999.0f, false, true, false, false, true, false, false, 2000.0f, true),
+				static_cast<int32>(ENightmareItemEffectType::Jump));
+			TestEqual(TEXT("enemy far holds jump item"),
+				ANightmareCompanionActor::DecideItemUseEffect(0.95f, 900.0f, false, true, false, false, true, false, false),
+				INDEX_NONE);
+		});
+	});
+
+	Describe("follow speed", [this]()
+	{
+		It("holds in dead zone, walks close, runs to catch up", [this]()
+		{
+			TestEqual(TEXT("dead zone"), ANightmareCompanionActor::FollowSpeedForDistance(30.0f), 0.0f);
+			TestEqual(TEXT("walk"), ANightmareCompanionActor::FollowSpeedForDistance(200.0f), 300.0f);
+			TestEqual(TEXT("run"), ANightmareCompanionActor::FollowSpeedForDistance(900.0f), 600.0f);
+		});
+	});
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS

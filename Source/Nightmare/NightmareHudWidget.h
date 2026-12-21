@@ -23,8 +23,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|HUD")
 	void ApplySnapshot(const FNightmareHudSnapshot& Snapshot);
 
+	/** Transient pickup/use toast (bottom-center, fades out). */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|HUD")
+	void ShowToast(const FString& Text, const FLinearColor& Color);
+
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
+	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UBorder>> StaminaBlockBorders;
@@ -37,6 +42,21 @@ protected:
 
 	UPROPERTY()
 	TArray<TObjectPtr<UBorder>> StatusIconBorders;
+
+	TArray<TObjectPtr<UTextBlock>> InventoryLabelTexts;
+	TArray<TObjectPtr<UTextBlock>> InventoryGlyphTexts;
+	TArray<TObjectPtr<UTextBlock>> InventoryNameTexts;
+	TArray<TObjectPtr<UTextBlock>> StatusGlyphTexts;
+	TArray<TObjectPtr<UTextBlock>> StatusCaptionTexts;
+
+	UPROPERTY()
+	TObjectPtr<UBorder> ToastBackdrop;
+	UPROPERTY()
+	TObjectPtr<UTextBlock> ToastText;
+	float ToastTimeRemaining = 0.0f;
+
+	UPROPERTY()
+	TObjectPtr<UTextBlock> SelectedItemText;
 
 	UPROPERTY()
 	TObjectPtr<UTextBlock> TestModeText;

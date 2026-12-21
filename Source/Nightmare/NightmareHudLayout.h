@@ -50,6 +50,12 @@ public:
 		const TArray<ENightmareItemEffectType>& Effects,
 		int32 SelectedIndex);
 
+	/** Same, with rolled defs so slots carry effect labels/colors. */
+	static TArray<FNightmareHudInventorySlot> BuildInventorySlots(
+		const TArray<bool>& Occupied,
+		const TArray<FNightmareItemDef>& Defs,
+		int32 SelectedIndex);
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|HUD")
 	static void ApplyInventoryToInput(
 		UPARAM(ref) FNightmareHudBuildInput& Input,

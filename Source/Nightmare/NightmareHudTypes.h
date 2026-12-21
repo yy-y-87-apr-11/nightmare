@@ -78,12 +78,41 @@ struct NIGHTMARE_API FNightmareHudInventorySlot
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	FLinearColor FrameColor;
 
+	/** Item name (醫療箱/鏽罐/噴霧罐). Empty when unoccupied. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString ItemName;
+
+	/** Icon glyph (+ / >> / ^). Empty when unoccupied. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString IconGlyph;
+
+	/** Full effect label, e.g. "-SPD x0.40 (6s)". Empty when unoccupied. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString Label;
+
+	/** Slot-sized label, e.g. "+25" / "x0.40". */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString ShortLabel;
+
+	/** Green = beneficial, red = harmful, gray = neutral. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FLinearColor LabelColor;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	bool bBeneficial;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	bool bHarmful;
+
 	FNightmareHudInventorySlot()
 		: bOccupied(false)
 		, bSelected(false)
 		, EffectType(ENightmareItemEffectType::Stamina)
 		, FillColor(FLinearColor::Black)
 		, FrameColor(FLinearColor::Black)
+		, LabelColor(FLinearColor::White)
+		, bBeneficial(false)
+		, bHarmful(false)
 	{
 	}
 };
@@ -101,6 +130,14 @@ struct NIGHTMARE_API FNightmareHudStatusIcon
 
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	bool bActive;
+
+	/** Icon glyph drawn inside the status box (>> / ^ / O / ! / V). */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString Glyph;
+
+	/** Short caption under the glyph (加速/跳躍/生存/威脅/視角). */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString Caption;
 
 	FNightmareHudStatusIcon()
 		: Kind(ENightmareHudStatusIconKind::Speed)
@@ -132,6 +169,10 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	TArray<ENightmareItemEffectType> InventoryEffects;
+
+	/** Rolled def per slot (valid where InventoryOccupied), for labels. */
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	TArray<FNightmareItemDef> InventoryDefs;
 
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	int32 SelectedInventorySlot;
@@ -223,6 +264,13 @@ struct NIGHTMARE_API FNightmareHudSnapshot
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	TArray<FNightmareHudStatusIcon> StatusIcons;
 
+	/** Selected slot inspection line, e.g. "[1] -SPD x0.40 (6s)  F use". */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString SelectedItemLabel;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FLinearColor SelectedItemColor;
+
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	TArray<FString> TestLines;
 
@@ -230,7 +278,8 @@ struct NIGHTMARE_API FNightmareHudSnapshot
 	bool bTestMode;
 
 	FNightmareHudSnapshot()
-		: bTestMode(false)
+		: SelectedItemColor(FLinearColor::White)
+		, bTestMode(false)
 	{
 	}
 };

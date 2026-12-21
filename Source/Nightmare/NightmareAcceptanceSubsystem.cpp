@@ -8,6 +8,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "NightmareDevCharacter.h"
+#include "NightmareCompanionActor.h"
 #include "NightmareEnemyActor.h"
 #include "NightmareFlowGameMode.h"
 #include "NightmareFlowPlayerController.h"
@@ -165,8 +166,9 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 			Report(true, TEXT("U2 start game enters Playing"));
 			Report(CountActorsOfClass(ANightmareEnemyActor::StaticClass()) >= 1, TEXT("opening enemies spawned"));
 			Report(CountActorsOfClass(ANightmarePickupActor::StaticClass()) >= 1, TEXT("opening pickups spawned"));
+			Report(CountActorsOfClass(ANightmareCompanionActor::StaticClass()) == 1, TEXT("one AI companion spawned (default)"));
 			TakeShot(TEXT("acceptance_02_playing"));
-			Advance(EStep::DrainToFail1);
+			Advance(EStep::WaitCompanionItem);
 		}
 		else if (bTimedOut)
 		{
@@ -174,6 +176,112 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 			Finish();
 		}
 		break;
+
+
+	case EStep::WaitCompanionItem:
+	{
+		// Deterministic NPC item check: drop a HoldToUse stamina item at
+		// the companion's feet with its stamina low; it must collect it
+		// into inventory and then use it by condition (log COMPANION).
+		ANightmareCompanionActor* Companion = nullptr;
+		if (UWorld* World = GetWorld())
+		{
+			for (TActorIterator<ANightmareCompanionActor> It(World); It; ++It)
+			{
+				Companion = *It;
+				break;
+			}
+		}
+		if (!Companion)
+		{
+			Report(false, TEXT("companion collects and uses item (no companion)"));
+			Advance(EStep::DrainToFail1);
+			break;
+		}
+		if (!bCompanionItemSetup)
+		{
+			bCompanionItemSetup = true;
+			CompanionCollectedBaseline = Companion->GetItemsCollected();
+			CompanionUsedBaseline = Companion->GetItemsUsed();
+			if (UNightmareStaminaComponent* Stamina = Companion->GetStamina())
+			{
+				Stamina->ApplyDelta(-600.0f); // ~40% -> heal condition
+			}
+			if (UWorld* World = GetWorld())
+			{
+				FActorSpawnParameters Params;
+				Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+				if (ANightmarePickupActor* Pickup = World->SpawnActor<ANightmarePickupActor>(
+						ANightmarePickupActor::StaticClass(),
+						Companion->GetActorLocation(), FRotator::ZeroRotator, Params))
+				{
+					FNightmareItemDef Def;
+					Def.ItemId = TEXT("AcceptanceStamina");
+					Def.DisplayName = TEXT("Stamina");
+					Def.MaxUses = 1;
+					Def.EffectType = ENightmareItemEffectType::Stamina;
+					Def.InteractMode = ENightmareItemInteractMode::HoldToUse;
+					Def.StaminaDeltaOnUse = 200.0f;
+					Pickup->SetItemDef(Def);
+				}
+			}
+		}
+		if (Companion->GetItemsCollected() > CompanionCollectedBaseline
+			&& Companion->GetItemsUsed() > CompanionUsedBaseline)
+		{
+			Report(true, TEXT("companion collects and uses item"));
+			Report(!Companion->GetLastActionLabelText().IsEmpty(),
+				TEXT("companion collect/use announced (overhead label)"));
+			Advance(EStep::WaitCompanionJump);
+		}
+		else if (StepTime > 15.0f)
+		{
+			Report(false, TEXT("companion collects and uses item (timeout)"));
+			Advance(EStep::WaitCompanionJump);
+		}
+		break;
+	}
+
+	case EStep::WaitCompanionJump:
+	{
+		// Deterministic jump check: request a jump once grounded and
+		// require airborne upward velocity (the PIE "不會跳" defect).
+		ANightmareCompanionActor* Companion = nullptr;
+		if (UWorld* World = GetWorld())
+		{
+			for (TActorIterator<ANightmareCompanionActor> It(World); It; ++It)
+			{
+				Companion = *It;
+				break;
+			}
+		}
+		if (!Companion)
+		{
+			Report(false, TEXT("companion jumps (no companion)"));
+			Advance(EStep::DrainToFail1);
+			break;
+		}
+		if (!bCompanionJumpSetup)
+		{
+			bCompanionJumpSetup = true;
+			CompanionJumpBaseline = Companion->GetJumpsPerformed();
+		}
+		if (Companion->GetJumpsPerformed() == CompanionJumpBaseline)
+		{
+			Companion->RequestJump(700.0f); // retries until grounded
+		}
+		if (Companion->GetVelocity().Z > 250.0f)
+		{
+			Report(true, TEXT("companion jumps (airborne)"));
+			Advance(EStep::DrainToFail1);
+		}
+		else if (StepTime > 10.0f)
+		{
+			Report(false, TEXT("companion jumps (timeout)"));
+			Advance(EStep::DrainToFail1);
+		}
+		break;
+	}
 
 	case EStep::DrainToFail1:
 	case EStep::DrainToFail2:

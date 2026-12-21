@@ -40,6 +40,19 @@ namespace NightmareHudWidgetPrivate
 		return Border;
 	}
 
+	static UTextBlock* MakeHudText(UWidgetTree* Tree, const FName& Name, int32 FontSize)
+	{
+		UTextBlock* Text = Tree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), Name);
+		Text->SetText(FText::GetEmpty());
+		Text->SetJustification(ETextJustify::Center);
+		Text->SetShadowOffset(FVector2D(1.0f, 1.0f));
+		Text->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.9f));
+		FSlateFontInfo Font = Text->GetFont();
+		Font.Size = FontSize;
+		Text->SetFont(Font);
+		return Text;
+	}
+
 	static void AddRowChild(UHorizontalBox* Row, UWidget* Child, const FMargin& Padding, TEnumAsByte<EVerticalAlignment> VAlign)
 	{
 		if (UHorizontalBoxSlot* Slot = Row->AddChildToHorizontalBox(Child))
@@ -62,7 +75,12 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 	StaminaBlockBorders.Reset();
 	InventoryFillBorders.Reset();
 	InventoryFrameBorders.Reset();
+	InventoryLabelTexts.Reset();
+	InventoryGlyphTexts.Reset();
+	InventoryNameTexts.Reset();
 	StatusIconBorders.Reset();
+	StatusGlyphTexts.Reset();
+	StatusCaptionTexts.Reset();
 
 	UCanvasPanel* RootCanvas = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("RootCanvas"));
 	RootCanvas->SetVisibility(ESlateVisibility::HitTestInvisible);
@@ -136,8 +154,8 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 		USizeBox* Box = MakeSizedBox(
 			WidgetTree,
 			*FString::Printf(TEXT("InvBox_%d"), Index),
-			36.0f,
-			36.0f);
+			68.0f,
+			64.0f);
 
 		UOverlay* Overlay = WidgetTree->ConstructWidget<UOverlay>(
 			UOverlay::StaticClass(),
@@ -165,9 +183,41 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 			FillSlot->SetVerticalAlignment(VAlign_Fill);
 		}
 
+		UVerticalBox* SlotStack = WidgetTree->ConstructWidget<UVerticalBox>(
+			UVerticalBox::StaticClass(), *FString::Printf(TEXT("InvStack_%d"), Index));
+		if (UOverlaySlot* StackSlot = Overlay->AddChildToOverlay(SlotStack))
+		{
+			StackSlot->SetPadding(FMargin(2.0f));
+			StackSlot->SetHorizontalAlignment(HAlign_Fill);
+			StackSlot->SetVerticalAlignment(VAlign_Center);
+		}
+		UTextBlock* GlyphText = MakeHudText(WidgetTree, *FString::Printf(TEXT("InvGlyph_%d"), Index), 20);
+		SlotStack->AddChildToVerticalBox(GlyphText);
+		InventoryGlyphTexts.Add(GlyphText);
+		UTextBlock* NameText = MakeHudText(WidgetTree, *FString::Printf(TEXT("InvName_%d"), Index), 12);
+		SlotStack->AddChildToVerticalBox(NameText);
+		InventoryNameTexts.Add(NameText);
+		UTextBlock* SlotLabel = MakeHudText(WidgetTree, *FString::Printf(TEXT("InvLabel_%d"), Index), 14);
+		SlotStack->AddChildToVerticalBox(SlotLabel);
+		InventoryLabelTexts.Add(SlotLabel);
+
 		InventoryFrameBorders.Add(Frame);
 		InventoryFillBorders.Add(Fill);
 		AddRowChild(InventoryRow, Box, FMargin(0.0f, 0.0f, 8.0f, 0.0f), VAlign_Center);
+	}
+
+	SelectedItemText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("SelectedItemText"));
+	SelectedItemText->SetText(FText::GetEmpty());
+	SelectedItemText->SetShadowOffset(FVector2D(1.0f, 1.0f));
+	SelectedItemText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.9f));
+	{
+		FSlateFontInfo SelFont = SelectedItemText->GetFont();
+		SelFont.Size = 16;
+		SelectedItemText->SetFont(SelFont);
+	}
+	if (UVerticalBoxSlot* SelSlot = Cluster->AddChildToVerticalBox(SelectedItemText))
+	{
+		SelSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 8.0f));
 	}
 
 	UHorizontalBox* IconRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("IconRow"));
@@ -181,14 +231,34 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 		USizeBox* Box = MakeSizedBox(
 			WidgetTree,
 			*FString::Printf(TEXT("IconBox_%d"), Index),
-			20.0f,
-			20.0f);
+			42.0f,
+			42.0f);
+		UOverlay* IconOverlay = WidgetTree->ConstructWidget<UOverlay>(
+			UOverlay::StaticClass(), *FString::Printf(TEXT("IconOverlay_%d"), Index));
+		Box->AddChild(IconOverlay);
 		UBorder* Icon = MakeColorBorder(
 			WidgetTree,
 			*FString::Printf(TEXT("StatusIcon_%d"), Index),
 			FLinearColor(0.2f, 0.2f, 0.2f, 0.4f));
-		Box->AddChild(Icon);
+		if (UOverlaySlot* IconSlot = IconOverlay->AddChildToOverlay(Icon))
+		{
+			IconSlot->SetHorizontalAlignment(HAlign_Fill);
+			IconSlot->SetVerticalAlignment(VAlign_Fill);
+		}
 		StatusIconBorders.Add(Icon);
+		UVerticalBox* IconStack = WidgetTree->ConstructWidget<UVerticalBox>(
+			UVerticalBox::StaticClass(), *FString::Printf(TEXT("IconStack_%d"), Index));
+		if (UOverlaySlot* IconStackSlot = IconOverlay->AddChildToOverlay(IconStack))
+		{
+			IconStackSlot->SetHorizontalAlignment(HAlign_Fill);
+			IconStackSlot->SetVerticalAlignment(VAlign_Center);
+		}
+		UTextBlock* GlyphText = MakeHudText(WidgetTree, *FString::Printf(TEXT("StatusGlyph_%d"), Index), 16);
+		IconStack->AddChildToVerticalBox(GlyphText);
+		StatusGlyphTexts.Add(GlyphText);
+		UTextBlock* CaptionText = MakeHudText(WidgetTree, *FString::Printf(TEXT("StatusCaption_%d"), Index), 10);
+		IconStack->AddChildToVerticalBox(CaptionText);
+		StatusCaptionTexts.Add(CaptionText);
 		AddRowChild(IconRow, Box, FMargin(0.0f, 0.0f, 6.0f, 0.0f), VAlign_Center);
 	}
 
@@ -206,6 +276,20 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 	TestFont.Size = 13;
 	TestModeText->SetFont(TestFont);
 	TestModePanel->AddChildToVerticalBox(TestModeText);
+
+	ToastBackdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ToastBackdrop"));
+	ToastBackdrop->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.62f));
+	ToastBackdrop->SetPadding(FMargin(18.0f, 10.0f));
+	ToastBackdrop->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* ToastSlot = RootCanvas->AddChildToCanvas(ToastBackdrop))
+	{
+		ToastSlot->SetAnchors(FAnchors(0.5f, 1.0f, 0.5f, 1.0f));
+		ToastSlot->SetAlignment(FVector2D(0.5f, 1.0f));
+		ToastSlot->SetPosition(FVector2D(0.0f, -110.0f));
+		ToastSlot->SetAutoSize(true);
+	}
+	ToastText = MakeHudText(WidgetTree, TEXT("ToastText"), 22);
+	ToastBackdrop->AddChild(ToastText);
 
 	return Super::RebuildWidget();
 }
@@ -246,6 +330,40 @@ void UNightmareHudWidget::ApplySnapshot(const FNightmareHudSnapshot& Snapshot)
 		{
 			InventoryFrameBorders[Index]->SetBrushColor(Frame);
 		}
+		const bool bOccupied = bHasSlot && Snapshot.InventorySlots[Index].bOccupied;
+		if (InventoryGlyphTexts.IsValidIndex(Index) && InventoryGlyphTexts[Index])
+		{
+			InventoryGlyphTexts[Index]->SetText(FText::FromString(bOccupied
+				? Snapshot.InventorySlots[Index].IconGlyph
+				: FString::FromInt(Index + 1)));
+			InventoryGlyphTexts[Index]->SetColorAndOpacity(FSlateColor(bOccupied
+				? FLinearColor::White : FLinearColor(0.45f, 0.45f, 0.48f, 0.8f)));
+		}
+		if (InventoryNameTexts.IsValidIndex(Index) && InventoryNameTexts[Index])
+		{
+			InventoryNameTexts[Index]->SetText(FText::FromString(bOccupied
+				? Snapshot.InventorySlots[Index].ItemName : FString(TEXT("空"))));
+			InventoryNameTexts[Index]->SetColorAndOpacity(FSlateColor(bOccupied
+				? FLinearColor::White : FLinearColor(0.4f, 0.4f, 0.42f, 0.7f)));
+		}
+		if (InventoryLabelTexts.IsValidIndex(Index) && InventoryLabelTexts[Index])
+		{
+			InventoryLabelTexts[Index]->SetText(FText::FromString(bOccupied
+				? Snapshot.InventorySlots[Index].ShortLabel : FString()));
+			if (bOccupied)
+			{
+				InventoryLabelTexts[Index]->SetColorAndOpacity(
+					FSlateColor(Snapshot.InventorySlots[Index].LabelColor));
+			}
+		}
+	}
+
+	if (SelectedItemText)
+	{
+		SelectedItemText->SetText(FText::FromString(Snapshot.SelectedItemLabel));
+		SelectedItemText->SetColorAndOpacity(FSlateColor(Snapshot.SelectedItemColor));
+		SelectedItemText->SetVisibility(Snapshot.SelectedItemLabel.IsEmpty()
+			? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
 	}
 
 	for (int32 Index = 0; Index < StatusIconBorders.Num(); ++Index)
@@ -261,6 +379,25 @@ void UNightmareHudWidget::ApplySnapshot(const FNightmareHudSnapshot& Snapshot)
 		else
 		{
 			StatusIconBorders[Index]->SetBrushColor(FLinearColor(0.2f, 0.2f, 0.2f, 0.25f));
+		}
+	}
+	for (int32 Index = 0; Index < StatusGlyphTexts.Num(); ++Index)
+	{
+		const bool bHas = Snapshot.StatusIcons.IsValidIndex(Index);
+		const bool bActive = bHas && Snapshot.StatusIcons[Index].bActive;
+		if (StatusGlyphTexts[Index])
+		{
+			StatusGlyphTexts[Index]->SetText(FText::FromString(
+				bHas ? Snapshot.StatusIcons[Index].Glyph : FString()));
+			StatusGlyphTexts[Index]->SetColorAndOpacity(FSlateColor(bActive
+				? FLinearColor::White : FLinearColor(0.55f, 0.55f, 0.58f, 0.75f)));
+		}
+		if (StatusCaptionTexts.IsValidIndex(Index) && StatusCaptionTexts[Index])
+		{
+			StatusCaptionTexts[Index]->SetText(FText::FromString(
+				bHas ? Snapshot.StatusIcons[Index].Caption : FString()));
+			StatusCaptionTexts[Index]->SetColorAndOpacity(FSlateColor(bActive
+				? FLinearColor::White : FLinearColor(0.5f, 0.5f, 0.53f, 0.7f)));
 		}
 	}
 
@@ -280,5 +417,36 @@ void UNightmareHudWidget::ApplySnapshot(const FNightmareHudSnapshot& Snapshot)
 		{
 			TestModeText->SetText(FText::GetEmpty());
 		}
+	}
+}
+
+void UNightmareHudWidget::ShowToast(const FString& Text, const FLinearColor& Color)
+{
+	if (!ToastBackdrop || !ToastText)
+	{
+		return;
+	}
+	ToastText->SetText(FText::FromString(Text));
+	ToastText->SetColorAndOpacity(FSlateColor(Color));
+	ToastBackdrop->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+	ToastBackdrop->SetRenderOpacity(1.0f);
+	ToastTimeRemaining = 2.8f;
+}
+
+void UNightmareHudWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (ToastTimeRemaining <= 0.0f || !ToastBackdrop)
+	{
+		return;
+	}
+	ToastTimeRemaining -= InDeltaTime;
+	if (ToastTimeRemaining <= 0.0f)
+	{
+		ToastBackdrop->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	else if (ToastTimeRemaining < 0.6f)
+	{
+		ToastBackdrop->SetRenderOpacity(ToastTimeRemaining / 0.6f);
 	}
 }

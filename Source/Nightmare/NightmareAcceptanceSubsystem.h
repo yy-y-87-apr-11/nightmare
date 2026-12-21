@@ -32,6 +32,8 @@ private:
 		WaitMainMenu,
 		StartGame,
 		WaitPlaying,
+		WaitCompanionItem,
+		WaitCompanionJump,
 		DrainToFail1,
 		WaitPopup1,
 		CheckFrozen,
@@ -68,4 +70,9 @@ private:
 	int32 FailCount = 0;
 	FVector FrozenEnemyLocation = FVector::ZeroVector;
 	bool bHasFrozenEnemy = false;
+	bool bCompanionItemSetup = false;
+	int32 CompanionCollectedBaseline = 0;
+	int32 CompanionUsedBaseline = 0;
+	bool bCompanionJumpSetup = false;
+	int32 CompanionJumpBaseline = 0;
 };

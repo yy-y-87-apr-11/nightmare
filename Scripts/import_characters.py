@@ -1,6 +1,7 @@
 import unreal, os
 base = r"D:\DDD\agent\nightmare\ThirdParty\CC0\characters"
-for name in ["Characters_Lis", "Zombie_Basic"]:
+# Characters_Lis (cartoon player) removed 2026-12-20; see SOURCES.md.
+for name in ["Zombie_Basic"]:
     src = os.path.join(base, name + ".gltf")
     task = unreal.AssetImportTask()
     task.filename = src

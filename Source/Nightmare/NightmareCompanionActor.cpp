@@ -1,0 +1,1121 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#include "NightmareCompanionActor.h"
+
+#include "Animation/AnimSequence.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/TextRenderComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "NightmareDevCharacter.h"
+#include "NightmareEnemyActor.h"
+#include "NightmareItemPresentation.h"
+#include "NightmareInventoryComponent.h"
+#include "NightmareItemInstance.h"
+#include "NightmarePickupActor.h"
+#include "NightmarePlayerEffectComponent.h"
+#include "NightmareProjectileActor.h"
+#include "NightmareStaminaComponent.h"
+#include "NightmareSkeletalAnim.h"
+
+ANightmareCompanionActor::ANightmareCompanionActor()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	bReplicates = true;
+	SetReplicateMovement(true);
+
+	GetCapsuleComponent()->InitCapsuleSize(34.0f, 88.0f);
+	if (UCharacterMovementComponent* Move = GetCharacterMovement())
+	{
+		Move->MaxWalkSpeed = 600.0f;
+		Move->JumpZVelocity = 700.0f;
+		// Snappy starts/stops: with default acceleration the companion
+		// read as barely moving on short seek/flee legs (issues 5-6).
+		Move->MaxAcceleration = 2600.0f;
+		Move->BrakingDecelerationWalking = 2600.0f;
+		Move->bOrientRotationToMovement = true;
+		Move->RotationRate = FRotator(0.0f, 540.0f, 0.0f);
+		// No AIController possesses this pawn. Without this flag
+		// CharacterMovement does not simulate at all: no gravity, no
+		// displacement — the companion floated at spawn Z playing the
+		// walk clip in place (PIE 2026-12-20).
+		Move->bRunPhysicsWithNoController = true;
+	}
+	bUseControllerRotationYaw = false;
+
+	// Overhead action label: collect/use/jump must be visible to the
+	// player, not only in COMPANION logs (PIE 2026-12-21: "看不到撿
+	// 東西用東西"). English text: TextRender default font has no CJK
+	// (world pickup labels learned this); the leader HUD toast carries
+	// the Chinese version.
+	ActionLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("CompanionActionLabel"));
+	ActionLabel->SetupAttachment(GetCapsuleComponent());
+	ActionLabel->SetRelativeLocation(FVector(0.0f, 0.0f, 118.0f));
+	ActionLabel->SetHorizontalAlignment(EHTA_Center);
+	ActionLabel->SetVerticalAlignment(EVRTA_TextCenter);
+	ActionLabel->SetWorldSize(24.0f);
+	ActionLabel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	ActionLabel->SetGenerateOverlapEvents(false);
+	ActionLabel->SetVisibility(false);
+	ActionLabel->SetHiddenInGame(true);
+
+	// Same survival rules as the player: stamina drains, pickups restore.
+	Stamina = CreateDefaultSubobject<UNightmareStaminaComponent>(TEXT("NightmareStamina"));
+	PlayerEffects = CreateDefaultSubobject<UNightmarePlayerEffectComponent>(TEXT("NightmarePlayerEffects"));
+	Inventory = CreateDefaultSubobject<UNightmareInventoryComponent>(TEXT("NightmareInventory"));
+
+	// Same realistic MakeHuman survivor assets as the player (CC0).
+	ClothingMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("CompanionClothingMesh"));
+	ClothingMesh->SetupAttachment(GetCapsuleComponent());
+	ClothingMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	ClothingMesh->SetVisibility(false);
+	ShoesMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("CompanionShoesMesh"));
+	ShoesMesh->SetupAttachment(GetCapsuleComponent());
+	ShoesMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	ShoesMesh->SetVisibility(false);
+	{
+		const TCHAR* Base = TEXT("/Game/Art/Characters/survivor_suited/survivor_suited/SkeletalMeshes/");
+		USkeletalMesh* BodyAsset = LoadObject<USkeletalMesh>(nullptr,
+			*(FString(Base) + TEXT("Human.Human")));
+		USkeletalMesh* ClothingAsset = LoadObject<USkeletalMesh>(nullptr,
+			*(FString(Base) + TEXT("Human_male_casualsuit01.Human_male_casualsuit01")));
+		USkeletalMesh* ShoesAsset = LoadObject<USkeletalMesh>(nullptr,
+			*(FString(Base) + TEXT("Human_shoes01.Human_shoes01")));
+		AnimIdle = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedIdle.survivor_suitedIdle")));
+		AnimWalk = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedWalk.survivor_suitedWalk")));
+		if (BodyAsset && ClothingAsset && ShoesAsset && AnimIdle && AnimWalk)
+		{
+			bSkeletalVisual = true;
+			USkeletalMeshComponent* BodyMesh = GetMesh();
+			BodyMesh->SetSkeletalMesh(BodyAsset);
+			BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			BodyMesh->SetVisibility(true);
+			BodyMesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+			BodyMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -88.0f));
+			BodyMesh->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+			BodyMesh->SetRelativeScale3D(FVector(0.93f));
+			for (auto [Follower, Asset] : {TPair<USkeletalMeshComponent*, USkeletalMesh*>{ClothingMesh, ClothingAsset},
+										   TPair<USkeletalMeshComponent*, USkeletalMesh*>{ShoesMesh, ShoesAsset}})
+			{
+				Follower->SetSkeletalMesh(Asset);
+				Follower->SetRelativeLocation(BodyMesh->GetRelativeLocation());
+				Follower->SetRelativeRotation(BodyMesh->GetRelativeRotation());
+				Follower->SetRelativeScale3D(BodyMesh->GetRelativeScale3D());
+				Follower->SetLeaderPoseComponent(BodyMesh);
+				Follower->SetVisibility(true);
+			}
+			ApplySlotTint();
+		}
+		else
+		{
+			GetMesh()->SetVisibility(false);
+		}
+	}
+}
+
+void ANightmareCompanionActor::BeginPlay()
+{
+	Super::BeginPlay();
+	// Spawn Z comes from the leader (safe spawn Z=220, feet ~32cm over
+	// the lot pad). Snap the capsule onto the ground below so the
+	// companion starts grounded instead of hovering/falling in.
+	if (UWorld* World = GetWorld())
+	{
+		const FVector Loc = GetActorLocation();
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(NightmareCompanionGround), false, this);
+		if (World->LineTraceSingleByChannel(Hit, Loc + FVector(0, 0, 200.0f),
+				Loc - FVector(0, 0, 1200.0f), ECC_WorldStatic, Params))
+		{
+			const float HalfHeight = GetCapsuleComponent()
+				? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
+			SetActorLocation(FVector(Loc.X, Loc.Y, Hit.ImpactPoint.Z + HalfHeight + 2.0f),
+				false, nullptr, ETeleportType::TeleportPhysics);
+		}
+	}
+	StuckCheckLocation = GetActorLocation();
+	UE_LOG(LogTemp, Display,
+		TEXT("COMPANION_AI slot=%d beginPlay loc=%s authority=%d stamina=%.0f/%.0f"),
+		SlotIndex, *GetActorLocation().ToCompactString(), HasAuthority() ? 1 : 0,
+		Stamina ? Stamina->GetCurrentStamina() : 0.0f,
+		Stamina ? Stamina->GetMaxStamina() : 0.0f);
+}
+
+void ANightmareCompanionActor::SetSlotIndex(int32 InSlot)
+{
+	SlotIndex = FMath::Clamp(InSlot, 1, 3);
+	ApplySlotTint();
+}
+
+void ANightmareCompanionActor::ApplySlotTint()
+{
+	if (!bSkeletalVisual)
+	{
+		return;
+	}
+	// Warm survivor tints, one per slot, readable under the L4D2 grade.
+	static const FLinearColor SlotTints[3] = {
+		FLinearColor(0.95f, 0.85f, 0.70f), // slot 1: warm tan
+		FLinearColor(0.80f, 0.90f, 0.75f), // slot 2: faded green
+		FLinearColor(0.85f, 0.80f, 0.95f), // slot 3: faded blue
+	};
+	const FLinearColor Tint = SlotTints[FMath::Clamp(SlotIndex - 1, 0, 2)];
+	NightmareSkeletalAnim::ApplyTint(GetMesh(), Tint);
+	NightmareSkeletalAnim::ApplyTint(ClothingMesh, Tint);
+	NightmareSkeletalAnim::ApplyTint(ShoesMesh, Tint);
+}
+
+void ANightmareCompanionActor::AnnounceItemAction(
+	const TCHAR* VerbEn, const TCHAR* VerbZh, const FNightmareItemDef& Def)
+{
+	const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(Def);
+	LastActionLabelText = FString::Printf(TEXT("ALLY %s %s\n%s"),
+		VerbEn, *NightmareItemPresentation::WorldItemNameFor(Def.EffectType), *Pres.Label);
+	if (ActionLabel)
+	{
+		ActionLabel->SetText(FText::FromString(LastActionLabelText));
+		ActionLabel->SetTextRenderColor(Pres.bBeneficial
+			? FColor(0, 255, 64) : FColor(255, 200, 64));
+		ActionLabel->SetVisibility(true);
+		ActionLabel->SetHiddenInGame(false);
+		ActionLabelTimeRemaining = 3.0f;
+	}
+	// Chinese toast on the local player's HUD (same channel as the
+	// player's own pickup/use toasts).
+	if (ANightmareDevCharacter* LeaderChar = Cast<ANightmareDevCharacter>(ResolveLeader()))
+	{
+		LeaderChar->ShowHudToast(FString::Printf(TEXT("隊友%s %s %s"),
+			VerbZh, *Pres.ItemName, *Pres.Label), Pres.Color);
+	}
+	UE_LOG(LogTemp, Display, TEXT("COMPANION_ANNOUNCE slot=%d %s"),
+		SlotIndex, *LastActionLabelText.Replace(TEXT("\n"), TEXT(" | ")));
+}
+
+void ANightmareCompanionActor::UpdateActionLabel(float DeltaSeconds)
+{
+	if (!ActionLabel || ActionLabelTimeRemaining <= 0.0f)
+	{
+		return;
+	}
+	ActionLabelTimeRemaining -= DeltaSeconds;
+	if (ActionLabelTimeRemaining <= 0.0f)
+	{
+		ActionLabel->SetVisibility(false);
+		ActionLabel->SetHiddenInGame(true);
+		return;
+	}
+	if (const UWorld* World = GetWorld())
+	{
+		if (const APlayerController* PC = World->GetFirstPlayerController())
+		{
+			if (const APlayerCameraManager* Cam = PC->PlayerCameraManager)
+			{
+				const FVector ToCamera = Cam->GetCameraLocation()
+					- ActionLabel->GetComponentLocation();
+				if (!ToCamera.IsNearlyZero())
+				{
+					// TextRender front faces -X (pickup-label verified).
+					ActionLabel->SetWorldRotation(
+						FRotationMatrix::MakeFromX(-ToCamera).Rotator());
+				}
+			}
+		}
+	}
+}
+
+bool ANightmareCompanionActor::RequestJump(float ZVelocity)
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (!Move || JumpCooldown > 0.0f || !Move->IsMovingOnGround())
+	{
+		return false;
+	}
+	const FVector Vel = GetVelocity();
+	LaunchCharacter(FVector(Vel.X, Vel.Y, ZVelocity), false, true);
+	++JumpsPerformed;
+	JumpCooldown = 1.0f;
+	if (ActionLabelTimeRemaining <= 0.0f)
+	{
+		LastActionLabelText = TEXT("ALLY JUMP ^");
+		if (ActionLabel)
+		{
+			ActionLabel->SetText(FText::FromString(LastActionLabelText));
+			ActionLabel->SetTextRenderColor(FColor(180, 255, 200));
+			ActionLabel->SetVisibility(true);
+			ActionLabel->SetHiddenInGame(false);
+			ActionLabelTimeRemaining = 1.2f;
+		}
+	}
+	UE_LOG(LogTemp, Display,
+		TEXT("COMPANION_JUMP slot=%d zVel=%.0f loc=%s vel=%s total=%d"),
+		SlotIndex, ZVelocity, *GetActorLocation().ToCompactString(),
+		*GetVelocity().ToCompactString(), JumpsPerformed);
+	return true;
+}
+
+bool ANightmareCompanionActor::TryObstacleJump(
+	const FVector& MoveDirection, float DistToTarget)
+{
+	// Plain jump (no item needed) over low obstacles / floor edges on
+	// the way to the target: barrels, pump islands, crates, and the
+	// lot-pad / store-floor lip (top ~100cm over the landscape, taller
+	// than the 45cm step height). Tall walls/fences fail the
+	// head-clearance trace and keep the detour behaviour.
+	// PIE 2026-12-21 "卡在地板邊緣一直撞": the old trace started
+	// 45cm ahead of the capsule centre, i.e. already INSIDE the pad
+	// side face when pinned against it (capsule radius 34), and a line
+	// trace starting inside geometry reports no hit -- so the one
+	// situation that needed the jump was the one it could not see.
+	// Traces now start behind the centre and probe several heights.
+	UWorld* World = GetWorld();
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (!World || !Move || JumpCooldown > 0.0f || !Move->IsMovingOnGround()
+		|| DistToTarget < 80.0f || MoveDirection.IsNearlyZero())
+	{
+		return false;
+	}
+	const FVector Dir = MoveDirection.GetSafeNormal2D();
+	const FVector Loc = GetActorLocation();
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(NightmareCompanionObstacle), false, this);
+	// Low band: shin to waist. Any hit = something to jump onto/over.
+	float ObstacleDist = TNumericLimits<float>::Max();
+	for (float ZOff : {-70.0f, -45.0f, -20.0f, 10.0f})
+	{
+		FHitResult Hit;
+		const FVector Start = Loc - Dir * 20.0f + FVector(0, 0, ZOff);
+		if (World->LineTraceSingleByChannel(Hit, Start,
+				Start + Dir * 190.0f, ECC_WorldStatic, Params))
+		{
+			ObstacleDist = FMath::Min(ObstacleDist, Hit.Distance);
+		}
+	}
+	if (ObstacleDist == TNumericLimits<float>::Max())
+	{
+		return false;
+	}
+	// Head band: a wall/fence tall enough to block the jump arc.
+	for (float ZOff : {55.0f, 85.0f})
+	{
+		FHitResult Hit;
+		const FVector Start = Loc - Dir * 20.0f + FVector(0, 0, ZOff);
+		if (World->LineTraceSingleByChannel(Hit, Start,
+				Start + Dir * 190.0f, ECC_WorldStatic, Params))
+		{
+			return false; // wall/fence: detour, do not jump into it
+		}
+	}
+	UE_LOG(LogTemp, Display,
+		TEXT("COMPANION_JUMP slot=%d obstacle/edge ahead dist=%.0f targetDist=%.0f loc=%s"),
+		SlotIndex, ObstacleDist, DistToTarget, *Loc.ToCompactString());
+	return RequestJump(760.0f);
+}
+
+FVector ANightmareCompanionActor::FormationOffsetForSlot(int32 Slot)
+{
+	// Leader space: X forward, Y right. Fan out behind the leader.
+	switch (Slot)
+	{
+	case 1: return FVector(-180.0f, -160.0f, 0.0f); // back-left
+	case 2: return FVector(-180.0f, 160.0f, 0.0f);  // back-right
+	case 3: return FVector(-320.0f, 0.0f, 0.0f);    // rear
+	default: return FVector(-220.0f, 0.0f, 0.0f);
+	}
+}
+
+float ANightmareCompanionActor::FollowSpeedForDistance(float Distance)
+{
+	if (Distance < 60.0f)
+	{
+		return 0.0f; // dead zone: hold formation, no jitter
+	}
+	if (Distance < 350.0f)
+	{
+		return 300.0f; // walk to formation point
+	}
+	return 600.0f; // run to catch up
+}
+
+FString ANightmareCompanionActor::GetCurrentAnimName() const
+{
+	return CurrentAnim ? CurrentAnim->GetName() : FString(TEXT("<none>"));
+}
+
+APawn* ANightmareCompanionActor::ResolveLeader()
+{
+	if (Leader)
+	{
+		return Leader;
+	}
+	if (UWorld* World = GetWorld())
+	{
+		Leader = UGameplayStatics::GetPlayerPawn(World, 0);
+	}
+	return Leader;
+}
+
+ANightmareEnemyActor* ANightmareCompanionActor::FindNearestEnemy(float MaxRange) const
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+	ANightmareEnemyActor* Best = nullptr;
+	float BestDistSq = MaxRange * MaxRange;
+	for (TActorIterator<ANightmareEnemyActor> It(World); It; ++It)
+	{
+		if (It->IsDespawned() || It->IsGameplayFrozen())
+		{
+			continue;
+		}
+		const float DistSq = FVector::DistSquared(GetActorLocation(), It->GetActorLocation());
+		if (DistSq < BestDistSq)
+		{
+			BestDistSq = DistSq;
+			Best = *It;
+		}
+	}
+	return Best;
+}
+
+void ANightmareCompanionActor::TryShootAt(ANightmareEnemyActor* Enemy)
+{
+	UWorld* World = GetWorld();
+	if (!World || !Enemy)
+	{
+		return;
+	}
+	const FVector Muzzle = GetActorLocation() + FVector(0.0f, 0.0f, 60.0f);
+	const FVector Direction = (Enemy->GetActorLocation() - Muzzle).GetSafeNormal();
+	if (Direction.IsNearlyZero())
+	{
+		return;
+	}
+	FActorSpawnParameters Params;
+	Params.Owner = this;
+	Params.Instigator = this;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ANightmareProjectileActor* Projectile = World->SpawnActor<ANightmareProjectileActor>(
+		ANightmareProjectileActor::StaticClass(),
+		Muzzle + Direction * 80.0f,
+		Direction.Rotation(),
+		Params);
+	if (!Projectile)
+	{
+		return;
+	}
+	Projectile->ConfigureProjectile(
+		Direction,
+		ANightmareProjectileActor::ComputeDefaultSpeed(600.0f),
+		ProjectileDamage,
+		ENightmareProjectileTrajectory::StraightLine,
+		FVector(30.0f, 8.0f, 8.0f));
+	++ShotsFired;
+}
+
+void ANightmareCompanionActor::UpdateSkeletalAnimation()
+{
+	if (!bSkeletalVisual)
+	{
+		return;
+	}
+	const float Speed = GetVelocity().Size2D();
+	UAnimSequence* Clip = AnimIdle;
+	float PlayRate = 1.0f;
+	if (Speed >= 20.0f)
+	{
+		// CMU mocap Walk clip at higher rate for run (same as player).
+		Clip = AnimWalk;
+		PlayRate = FMath::Clamp(Speed / 220.0f, 0.6f, 2.2f);
+	}
+	UAnimSequence* Current = CurrentAnim;
+	NightmareSkeletalAnim::PlayLoopIfChanged(GetMesh(), Clip, PlayRate, Current);
+	CurrentAnim = Current;
+}
+
+
+namespace
+{
+// Behaviour distances (cm, 2D). Enemy attack range is ~170 and the
+// fastest rolled enemy moves 520, so 320 is "about to be hit" and 750
+// gives the 620 flee speed time to open a gap.
+constexpr float ContactEnemyDist = 320.0f;
+constexpr float FleeEnemyDist = 750.0f;
+constexpr float SeekPickupMaxDist = 4500.0f; // whole small map
+constexpr float LeaderLeashDist = 1800.0f;
+} // namespace
+
+bool ANightmareCompanionActor::IsBeneficialItemDef(const FNightmareItemDef& Def)
+{
+	switch (Def.EffectType)
+	{
+	case ENightmareItemEffectType::Stamina:
+		return Def.StaminaDeltaOnUse > 0.0f;
+	case ENightmareItemEffectType::Speed:
+		return Def.SpeedMultiplier > 1.05f;
+	case ENightmareItemEffectType::Jump:
+		// A big gravity roll cancels the jump boost; not worth a slot.
+		return Def.JumpHeightMultiplier > 1.05f && Def.GravityScale <= 1.5f;
+	}
+	return false;
+}
+
+const TCHAR* ANightmareCompanionActor::BehaviorName(ENightmareCompanionBehavior Behavior)
+{
+	switch (Behavior)
+	{
+	case ENightmareCompanionBehavior::SeekPickup: return TEXT("SeekPickup");
+	case ENightmareCompanionBehavior::Flee: return TEXT("Flee");
+	case ENightmareCompanionBehavior::ReturnToLeader: return TEXT("ReturnToLeader");
+	case ENightmareCompanionBehavior::Attack: return TEXT("Attack");
+	case ENightmareCompanionBehavior::Wander: return TEXT("Wander");
+	}
+	return TEXT("Unknown");
+}
+
+ENightmareCompanionBehavior ANightmareCompanionActor::DecideBehavior(
+	float StaminaFraction,
+	float NearestEnemyDist,
+	float SeekPickupDist,
+	float LeaderDist,
+	float ShootRange)
+{
+	(void)StaminaFraction; // seek scoring already weights low stamina
+	// Survival supreme: contact-range enemy overrides even item seeking.
+	if (NearestEnemyDist < ContactEnemyDist)
+	{
+		return ENightmareCompanionBehavior::Flee;
+	}
+	// 1) Collect/use items first.
+	if (SeekPickupDist < SeekPickupMaxDist)
+	{
+		return ENightmareCompanionBehavior::SeekPickup;
+	}
+	// 2) Flee a close enemy.
+	if (NearestEnemyDist < FleeEnemyDist)
+	{
+		return ENightmareCompanionBehavior::Flee;
+	}
+	// Stay with the team before picking a fight alone.
+	if (LeaderDist > LeaderLeashDist)
+	{
+		return ENightmareCompanionBehavior::ReturnToLeader;
+	}
+	// 3) Attack last, only in shoot range (1600 default).
+	if (NearestEnemyDist <= ShootRange)
+	{
+		return ENightmareCompanionBehavior::Attack;
+	}
+	return ENightmareCompanionBehavior::Wander;
+}
+
+int32 ANightmareCompanionActor::DecideItemUseEffect(
+	float StaminaFraction,
+	float NearestEnemyDist,
+	bool bNeedHighGround,
+	bool bGrounded,
+	bool bHasStaminaItem,
+	bool bHasSpeedItem,
+	bool bHasJumpItem,
+	bool bSpeedActive,
+	bool bJumpActive,
+	float SeekPickupDist,
+	bool bTraversalJumpDue)
+{
+	const bool bFleeing = NearestEnemyDist < FleeEnemyDist;
+	// Periodic traversal jump while seek/flee moving (PIE 2026-12-21
+	// "撿東西看到了，但他不肯跳"): spend the held jump item on the
+	// move instead of hoarding it for a contact range that flee speed
+	// rarely allows. Caller falls back to a plain jump with no item.
+	if (bTraversalJumpDue && bHasJumpItem && !bJumpActive && bGrounded)
+	{
+		return static_cast<int32>(ENightmareItemEffectType::Jump);
+	}
+	// Contact escape / high ground / stuck detour: jump immediately,
+	// do not wait for a speed item first when about to be hit.
+	if (bHasJumpItem && !bJumpActive && bGrounded
+		&& (bNeedHighGround || NearestEnemyDist < ContactEnemyDist)
+		&& (bSpeedActive || !bHasSpeedItem || bNeedHighGround
+			|| NearestEnemyDist < ContactEnemyDist))
+	{
+		return static_cast<int32>(ENightmareItemEffectType::Jump);
+	}
+	// Speed to flee, or to reach a far survival item sooner.
+	// SeekPickupDist is Max() when not seeking; that sentinel must not
+	// count as a far target or speed fires constantly and pre-empts heal.
+	const bool bFarSeekTarget = SeekPickupDist > 1200.0f
+		&& SeekPickupDist < TNumericLimits<float>::Max() * 0.5f;
+	if (bHasSpeedItem && !bSpeedActive
+		&& (bFleeing || bFarSeekTarget))
+	{
+		return static_cast<int32>(ENightmareItemEffectType::Speed);
+	}
+	// Heal early: drain is constant and a rolled heal (<= +30 of 1000)
+	// is fully absorbed below 90%, so waiting for 50% only hid the
+	// behaviour for ~100s and risked dying with the item unused.
+	if (StaminaFraction < 0.90f && bHasStaminaItem)
+	{
+		return static_cast<int32>(ENightmareItemEffectType::Stamina);
+	}
+	// Jump as a second escape layer while fleeing: once speed is
+	// already helping, or when there is no speed item to spend.
+	// Range widened 450 -> 650: at flee speed 620 vs enemy <=520 the
+	// gap rarely closed under 450, so the jump item sat unused and
+	// the player never saw a jump (PIE 2026-12-21).
+	if (bHasJumpItem && !bJumpActive && bGrounded
+		&& NearestEnemyDist < 650.0f && (bSpeedActive || !bHasSpeedItem))
+	{
+		return static_cast<int32>(ENightmareItemEffectType::Jump);
+	}
+	return INDEX_NONE;
+}
+
+void ANightmareCompanionActor::DiscardDebuffItems()
+{
+	if (!Inventory)
+	{
+		return;
+	}
+	// Never keep a debuff: it occupies one of only 3 slots and is never
+	// used, which used to fill the inventory and stop all seeking.
+	for (int32 Slot = 0; Slot < Inventory->GetSlotCount(); ++Slot)
+	{
+		UNightmareItemInstance* Item = Inventory->GetSlotItem(Slot);
+		if (Item && !IsBeneficialItemDef(Item->GetDef()))
+		{
+			UE_LOG(LogTemp, Display,
+				TEXT("COMPANION slot=%d discarded debuff item type=%d inventorySlot=%d"),
+				SlotIndex, static_cast<int32>(Item->GetEffectType()), Slot);
+			Inventory->ClearSlot(Slot);
+		}
+	}
+}
+
+void ANightmareCompanionActor::TryCollectNearbyPickups()
+{
+	if (!GetWorld())
+	{
+		return;
+	}
+	// Beneficial items only, both modes: HoldToUse goes to inventory,
+	// TouchInstant applies on the spot (explicitly, wider than the
+	// 80cm overlap sphere, and logged). 2D distance: pickups sit on
+	// the ground ~88cm below the capsule centre, which ate most of
+	// the old 200cm 3D collect radius.
+	for (TActorIterator<ANightmarePickupActor> It(GetWorld()); It; ++It)
+	{
+		ANightmarePickupActor* Pickup = *It;
+		if (!Pickup || Pickup->IsCollected() || Pickup->IsGameplayFrozen()
+			|| !IsBeneficialItemDef(Pickup->GetItemDef()))
+		{
+			continue;
+		}
+		const float Dist2D = FVector::Dist2D(GetActorLocation(), Pickup->GetActorLocation());
+		const ENightmareItemEffectType Type = Pickup->GetItemDef().EffectType;
+		if (Pickup->GetItemDef().InteractMode == ENightmareItemInteractMode::TouchInstant)
+		{
+			if (Dist2D <= 170.0f
+				&& Pickup->TryTouchApply(Stamina, PlayerEffects, this))
+			{
+				++ItemsCollected;
+				++ItemsUsed;
+				AnnounceItemAction(TEXT("USED"), TEXT("使用"), Pickup->GetItemDef());
+				UE_LOG(LogTemp, Display,
+					TEXT("COMPANION slot=%d touch-used item type=%d dist=%.0f stamina=%.0f collected=%d used=%d"),
+					SlotIndex, static_cast<int32>(Type), Dist2D,
+					Stamina ? Stamina->GetCurrentStamina() : 0.0f,
+					ItemsCollected, ItemsUsed);
+			}
+			continue;
+		}
+		if (!Inventory || Inventory->IsFull() || Dist2D > 260.0f)
+		{
+			continue;
+		}
+		const FNightmareItemDef DefBefore = Pickup->GetItemDef();
+		if (Pickup->TryCollectInto(Inventory))
+		{
+			++ItemsCollected;
+			AnnounceItemAction(TEXT("GOT"), TEXT("撿到"), DefBefore);
+			UE_LOG(LogTemp, Display,
+				TEXT("COMPANION slot=%d collected item type=%d dist=%.0f inventory=%d/%d total=%d"),
+				SlotIndex, static_cast<int32>(Type), Dist2D,
+				Inventory->CountOccupied(), Inventory->GetSlotCount(), ItemsCollected);
+		}
+	}
+}
+
+ANightmarePickupActor* ANightmareCompanionActor::FindSeekPickup(
+	const ANightmareEnemyActor* Enemy, const APawn* LeaderPawn) const
+{
+	if (!GetWorld())
+	{
+		return nullptr;
+	}
+	const bool bInventoryFull = !Inventory || Inventory->IsFull();
+	const float StaminaFraction = (Stamina && Stamina->GetMaxStamina() > 0.0f)
+		? Stamina->GetCurrentStamina() / Stamina->GetMaxStamina() : 1.0f;
+	const float Now = GetWorld()->GetTimeSeconds();
+	ANightmarePickupActor* Best = nullptr;
+	float BestScore = TNumericLimits<float>::Max();
+	for (TActorIterator<ANightmarePickupActor> It(GetWorld()); It; ++It)
+	{
+		ANightmarePickupActor* Pickup = *It;
+		// Beneficial rolls only, both modes. The old search took any
+		// HoldToUse item within 900cm (debuffs included) and ignored
+		// TouchInstant entirely; with only ~3 pickups alive on the map
+		// that usually meant no target at all, or a debuff target.
+		if (!Pickup || Pickup->IsCollected() || Pickup->IsGameplayFrozen()
+			|| !IsBeneficialItemDef(Pickup->GetItemDef()))
+		{
+			continue;
+		}
+		const bool bTouch = Pickup->GetItemDef().InteractMode
+			== ENightmareItemInteractMode::TouchInstant;
+		if (bInventoryFull && !bTouch)
+		{
+			continue; // nowhere to put it; touch items still apply
+		}
+		if (BlacklistedPickup.Get() == Pickup && Now < BlacklistUntilTime)
+		{
+			continue; // proved unreachable (stuck twice); try another
+		}
+		const float Dist = FVector::Dist2D(GetActorLocation(), Pickup->GetActorLocation());
+		if (Dist > SeekPickupMaxDist)
+		{
+			continue;
+		}
+		// Survival: do not dive onto a pickup an enemy is standing on,
+		// unless stamina is critical and this is the heal.
+		const bool bStaminaItem = Pickup->GetItemDef().EffectType
+			== ENightmareItemEffectType::Stamina;
+		if (Enemy && !(bStaminaItem && StaminaFraction < 0.30f)
+			&& FVector::Dist2D(Enemy->GetActorLocation(), Pickup->GetActorLocation()) < 300.0f)
+		{
+			continue;
+		}
+		// Stay roughly with the team: a far pickup is only worth the
+		// trip when stamina is low (otherwise the companion vanished
+		// across the lot and its item behaviour was never seen).
+		float LeaderPenalty = 0.0f;
+		if (LeaderPawn)
+		{
+			const float PickupLeaderDist = FVector::Dist2D(
+				LeaderPawn->GetActorLocation(), Pickup->GetActorLocation());
+			if (PickupLeaderDist > 2600.0f && StaminaFraction >= 0.35f)
+			{
+				continue;
+			}
+			LeaderPenalty = FMath::Max(0.0f, PickupLeaderDist - 1400.0f) * 0.35f;
+		}
+		// Need-weighted score: heals matter more as stamina drops;
+		// touch heals apply immediately, held heals can be timed.
+		float Weight = 1.0f;
+		if (bStaminaItem)
+		{
+			Weight = (StaminaFraction < 0.45f) ? 0.30f
+				: (StaminaFraction < 0.75f) ? 0.55f : 0.85f;
+		}
+		float Score = Dist * Weight + LeaderPenalty;
+		// Do not race a teammate who is clearly closer to the same item.
+		for (TActorIterator<ANightmareCompanionActor> Other(GetWorld()); Other; ++Other)
+		{
+			if (*Other != this && !Other->IsHumanControlled()
+				&& FVector::Dist2D(Other->GetActorLocation(), Pickup->GetActorLocation())
+					< Dist - 200.0f)
+			{
+				Score *= 1.8f;
+				break;
+			}
+		}
+		if (Score < BestScore)
+		{
+			BestScore = Score;
+			Best = Pickup;
+		}
+	}
+	return Best;
+}
+
+void ANightmareCompanionActor::TryUseItemByCondition(
+	float NearestEnemyDist, bool bNeedHighGround, float SeekPickupDist, bool bTraversalJumpDue)
+{
+	if (!Inventory || ItemUseCooldown > 0.0f)
+	{
+		return;
+	}
+	// Only beneficial rolls count as available: rolled items can be
+	// debuffs (stamina -25..30, speed x0.4..1.8, jump x0.05..2.5).
+	int32 SlotByType[3] = {INDEX_NONE, INDEX_NONE, INDEX_NONE};
+	for (int32 Slot = 0; Slot < Inventory->GetSlotCount(); ++Slot)
+	{
+		UNightmareItemInstance* Item = Inventory->GetSlotItem(Slot);
+		if (!Item || !Item->CanUse())
+		{
+			continue;
+		}
+		const FNightmareItemDef Def = Item->GetDef();
+		const bool bBeneficial = IsBeneficialItemDef(Def);
+		const int32 TypeIndex = static_cast<int32>(Def.EffectType);
+		if (bBeneficial && SlotByType[TypeIndex] == INDEX_NONE)
+		{
+			SlotByType[TypeIndex] = Slot;
+		}
+	}
+	const float StaminaFraction = (Stamina && Stamina->GetMaxStamina() > 0.0f)
+		? Stamina->GetCurrentStamina() / Stamina->GetMaxStamina() : 1.0f;
+	const bool bGrounded = GetCharacterMovement() && GetCharacterMovement()->IsMovingOnGround();
+	const int32 Effect = DecideItemUseEffect(
+		StaminaFraction, NearestEnemyDist, bNeedHighGround, bGrounded,
+		SlotByType[0] != INDEX_NONE, SlotByType[1] != INDEX_NONE, SlotByType[2] != INDEX_NONE,
+		PlayerEffects && PlayerEffects->HasActiveSpeedEffect(),
+		PlayerEffects && PlayerEffects->HasActiveJumpEffect(),
+		SeekPickupDist, bTraversalJumpDue);
+	if (Effect == INDEX_NONE)
+	{
+		return;
+	}
+	const float StaminaBefore = Stamina ? Stamina->GetCurrentStamina() : 0.0f;
+	UNightmareItemInstance* HeldItem = Inventory->GetSlotItem(SlotByType[Effect]);
+	const FNightmareItemDef UsedDef = HeldItem ? HeldItem->GetDef() : FNightmareItemDef();
+	if (!Inventory->TryUseSlot(SlotByType[Effect], Stamina, PlayerEffects))
+	{
+		return;
+	}
+	++ItemsUsed;
+	// Short cooldown so a flee sequence (speed, then heal/jump) is not
+	// stalled 1.5s between items.
+	ItemUseCooldown = 0.6f;
+	UE_LOG(LogTemp, Display,
+		TEXT("COMPANION slot=%d used item type=%d stamina=%.0f->%.0f staminaFrac=%.2f enemyDist=%.0f seekDist=%.0f highGround=%d total=%d"),
+		SlotIndex, Effect, StaminaBefore,
+		Stamina ? Stamina->GetCurrentStamina() : 0.0f, StaminaFraction,
+		FMath::Min(NearestEnemyDist, 99999.0f),
+		FMath::Min(SeekPickupDist, 99999.0f), bNeedHighGround ? 1 : 0, ItemsUsed);
+	AnnounceItemAction(TEXT("USED"), TEXT("使用"), UsedDef);
+	if (Effect == static_cast<int32>(ENightmareItemEffectType::Jump))
+	{
+		// Spend the boost immediately with a deterministic launch at
+		// the boosted velocity. ACharacter::Jump() only sets
+		// bPressedJump; whether CMC consumed it before the same-tick
+		// JumpZVelocity reset in Tick was ordering-dependent.
+		RequestJump(700.0f * FMath::Max(UsedDef.JumpHeightMultiplier, 1.0f));
+	}
+}
+
+void ANightmareCompanionActor::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	UpdateSkeletalAnimation();
+	UpdateActionLabel(DeltaSeconds);
+	JumpCooldown = FMath::Max(0.0f, JumpCooldown - DeltaSeconds);
+
+	if (bGameplayFrozen || bHumanControlled || !HasAuthority())
+	{
+		if (!bLoggedInactive)
+		{
+			bLoggedInactive = true;
+			UE_LOG(LogTemp, Display,
+				TEXT("COMPANION_AI slot=%d inactive frozen=%d human=%d authority=%d"),
+				SlotIndex, bGameplayFrozen ? 1 : 0, bHumanControlled ? 1 : 0,
+				HasAuthority() ? 1 : 0);
+		}
+		return; // Host simulates companion AI; clients replicate movement/anim.
+	}
+	bLoggedInactive = false;
+
+	// Survival rules: stamina drains like the player's.
+	if (Stamina)
+	{
+		Stamina->TickStamina(DeltaSeconds);
+	}
+	const float StaminaFraction = (Stamina && Stamina->GetMaxStamina() > 0.0f)
+		? Stamina->GetCurrentStamina() / Stamina->GetMaxStamina() : 1.0f;
+
+	ShootCooldown = FMath::Max(0.0f, ShootCooldown - DeltaSeconds);
+	ItemUseCooldown = FMath::Max(0.0f, ItemUseCooldown - DeltaSeconds);
+	DetourTimeRemaining = FMath::Max(0.0f, DetourTimeRemaining - DeltaSeconds);
+	WanderRetargetTime -= DeltaSeconds;
+
+	// Items first (priority 1): drop debuffs, collect/touch what is at
+	// our feet, then decide use + seek before any flee/attack choice.
+	DiscardDebuffItems();
+	TryCollectNearbyPickups();
+
+	APawn* LeaderPawn = ResolveLeader();
+	const float LeaderDist = LeaderPawn
+		? FVector::Dist2D(GetActorLocation(), LeaderPawn->GetActorLocation())
+		: 0.0f;
+	ANightmareEnemyActor* Enemy = FindNearestEnemy(ShootRange);
+	const float EnemyDist = Enemy
+		? FVector::Dist2D(GetActorLocation(), Enemy->GetActorLocation())
+		: TNumericLimits<float>::Max();
+
+	ANightmarePickupActor* Seek = FindSeekPickup(Enemy, LeaderPawn);
+	const float SeekDist = Seek
+		? FVector::Dist2D(GetActorLocation(), Seek->GetActorLocation())
+		: TNumericLimits<float>::Max();
+	if (SeekPickup.Get() != Seek)
+	{
+		SeekPickup = Seek;
+		SeekStuckCount = 0;
+		if (Seek)
+		{
+			UE_LOG(LogTemp, Display,
+				TEXT("COMPANION_AI slot=%d seek target type=%d mode=%d dist=%.0f loc=%s staminaFrac=%.2f inventory=%d/%d"),
+				SlotIndex, static_cast<int32>(Seek->GetItemDef().EffectType),
+				static_cast<int32>(Seek->GetItemDef().InteractMode), SeekDist,
+				*Seek->GetActorLocation().ToCompactString(), StaminaFraction,
+				Inventory ? Inventory->CountOccupied() : 0,
+				Inventory ? Inventory->GetSlotCount() : 0);
+		}
+	}
+
+	const ENightmareCompanionBehavior Behavior = DecideBehavior(
+		StaminaFraction, EnemyDist, SeekDist, LeaderDist, ShootRange);
+	const bool bBehaviorChanged = Behavior != CurrentBehavior;
+	CurrentBehavior = Behavior;
+
+	FVector MoveTarget = GetActorLocation();
+	float DesiredSpeed = 500.0f;
+	switch (Behavior)
+	{
+	case ENightmareCompanionBehavior::SeekPickup:
+		MoveTarget = Seek->GetActorLocation();
+		DesiredSpeed = 600.0f;
+		break;
+	case ENightmareCompanionBehavior::Flee:
+	{
+		// Away from the enemy, biased toward the leader (team safety)
+		// or map centre, so it does not corner itself on the lot edge.
+		FVector Away = GetActorLocation() - Enemy->GetActorLocation();
+		Away.Z = 0.0f;
+		Away = Away.GetSafeNormal();
+		if (Away.IsNearlyZero())
+		{
+			Away = FVector(1.0f, 0.0f, 0.0f);
+		}
+		const FVector Anchor = LeaderPawn
+			? LeaderPawn->GetActorLocation() : FVector(0.0f, -100.0f, 0.0f);
+		const FVector ToAnchor = (Anchor - GetActorLocation()).GetSafeNormal2D();
+		MoveTarget = GetActorLocation()
+			+ (Away * 0.80f + ToAnchor * 0.45f).GetSafeNormal2D() * 900.0f;
+		DesiredSpeed = 620.0f;
+		break;
+	}
+	case ENightmareCompanionBehavior::ReturnToLeader:
+		MoveTarget = LeaderPawn->GetActorLocation()
+			+ FRotator(0.0f, LeaderPawn->GetActorRotation().Yaw, 0.0f)
+				.RotateVector(FormationOffsetForSlot(SlotIndex));
+		DesiredSpeed = 600.0f;
+		break;
+	case ENightmareCompanionBehavior::Attack:
+	{
+		// Kite in a 950cm band instead of standing still to shoot:
+		// back off when close, close in when far, strafe between.
+		const FVector ToEnemy = (Enemy->GetActorLocation() - GetActorLocation())
+			.GetSafeNormal2D();
+		if (EnemyDist < 900.0f)
+		{
+			MoveTarget = GetActorLocation() - ToEnemy * 600.0f;
+		}
+		else if (EnemyDist > 1200.0f)
+		{
+			MoveTarget = GetActorLocation() + ToEnemy * 600.0f;
+		}
+		else
+		{
+			const FVector Strafe(-ToEnemy.Y, ToEnemy.X, 0.0f);
+			MoveTarget = GetActorLocation()
+				+ Strafe * ((SlotIndex % 2 == 0) ? 500.0f : -500.0f);
+		}
+		DesiredSpeed = 520.0f;
+		break;
+	}
+	case ENightmareCompanionBehavior::Wander:
+	default:
+	{
+		// Wander near the leader (visible to the player, inside the
+		// fog), repicking on arrival or timeout. The old whole-lot
+		// wander took the companion off-screen for long stretches.
+		const float DistToWander = bHasWanderTarget
+			? FVector::Dist2D(GetActorLocation(), WanderTarget) : 0.0f;
+		if (!bHasWanderTarget || DistToWander < 140.0f || WanderRetargetTime <= 0.0f)
+		{
+			const FVector Anchor = LeaderPawn
+				? LeaderPawn->GetActorLocation() : FVector(0.0f, -100.0f, 0.0f);
+			const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
+			const float Radius = FMath::FRandRange(350.0f, 850.0f);
+			WanderTarget = Anchor + FVector(
+				FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius, 0.0f);
+			WanderTarget.Z = GetActorLocation().Z;
+			bHasWanderTarget = true;
+			WanderRetargetTime = FMath::FRandRange(3.0f, 6.0f);
+		}
+		MoveTarget = WanderTarget;
+		DesiredSpeed = 500.0f;
+		break;
+	}
+	}
+
+	// Stuck detection (no navmesh steering): if we meant to move but
+	// barely displaced, sidestep on a detour; a seek pickup that
+	// blocks us twice is blacklisted so another item is chosen.
+	const float DistToTarget = FVector::Dist2D(GetActorLocation(), MoveTarget);
+	StuckCheckTime += DeltaSeconds;
+	if (StuckCheckTime >= 0.75f)
+	{
+		const float Moved = FVector::Dist2D(GetActorLocation(), StuckCheckLocation);
+		if (DistToTarget > 160.0f && Moved < 30.0f && DetourTimeRemaining <= 0.0f)
+		{
+			// Pinned against a floor edge / low obstacle: jump up/over
+			// first, detour as backup. Sidestep alone kept re-aiming at
+			// a target across the pad lip and撞 the edge repeatedly.
+			if (RequestJump(760.0f))
+			{
+				UE_LOG(LogTemp, Display,
+					TEXT("COMPANION_JUMP slot=%d stuck-jump behavior=%s moved=%.0f targetDist=%.0f loc=%s"),
+					SlotIndex, BehaviorName(Behavior), Moved, DistToTarget,
+					*GetActorLocation().ToCompactString());
+			}
+			DetourSide = -DetourSide;
+			const FVector ToTargetDir = (MoveTarget - GetActorLocation()).GetSafeNormal2D();
+			const FVector Side(-ToTargetDir.Y, ToTargetDir.X, 0.0f);
+			DetourTarget = GetActorLocation()
+				+ (Side * DetourSide + ToTargetDir * 0.35f).GetSafeNormal2D() * 500.0f;
+			DetourTimeRemaining = 1.2f;
+			UE_LOG(LogTemp, Warning,
+				TEXT("COMPANION_AI slot=%d STUCK behavior=%s moved=%.0f targetDist=%.0f detour=%s"),
+				SlotIndex, BehaviorName(Behavior), Moved, DistToTarget,
+				*DetourTarget.ToCompactString());
+			if (Behavior == ENightmareCompanionBehavior::SeekPickup && Seek
+				&& ++SeekStuckCount >= 2 && GetWorld())
+			{
+				BlacklistedPickup = Seek;
+				BlacklistUntilTime = GetWorld()->GetTimeSeconds() + 20.0f;
+				SeekPickup = nullptr;
+				UE_LOG(LogTemp, Warning,
+					TEXT("COMPANION_AI slot=%d seek pickup unreachable, blacklisted 20s loc=%s"),
+					SlotIndex, *Seek->GetActorLocation().ToCompactString());
+			}
+			if (Behavior == ENightmareCompanionBehavior::Wander)
+			{
+				bHasWanderTarget = false;
+				WanderRetargetTime = 0.0f;
+			}
+		}
+		StuckCheckLocation = GetActorLocation();
+		StuckCheckTime = 0.0f;
+	}
+	const bool bOnDetour = DetourTimeRemaining > 0.0f;
+	if (bOnDetour)
+	{
+		MoveTarget = DetourTarget;
+		DesiredSpeed = FMath::Max(DesiredSpeed, 580.0f);
+	}
+
+	// Use items before moving/shooting: heal early, speed to flee or
+	// reach a far item, jump for contact escape / high ground / stuck.
+	const bool bNeedHighGround = bOnDetour
+		|| (MoveTarget.Z - GetActorLocation().Z > 150.0f);
+	// Plain obstacle jump on the way to the target (seek/flee/return/
+	// wander all move through the lot's barrels and pump islands).
+	const int32 JumpsBefore = JumpsPerformed;
+	TryObstacleJump(MoveTarget - GetActorLocation(), DistToTarget);
+	// Periodic traversal jump: accumulate only while actually moving
+	// toward a far target in seek/flee/return/wander. Every ~6s of
+	// travel the companion hops (jump item if held, plain otherwise)
+	// -- traversal over the lot's clutter and visible proof of jumping
+	// in normal play, not only in the acceptance harness.
+	const bool bTraversalBehavior =
+		Behavior == ENightmareCompanionBehavior::SeekPickup
+		|| Behavior == ENightmareCompanionBehavior::Flee
+		|| Behavior == ENightmareCompanionBehavior::ReturnToLeader
+		|| Behavior == ENightmareCompanionBehavior::Wander;
+	if (bTraversalBehavior && DistToTarget > 300.0f
+		&& GetVelocity().Size2D() > 180.0f)
+	{
+		TraversalJumpTime += DeltaSeconds;
+	}
+	const bool bTraversalJumpDue = TraversalJumpTime >= 6.0f;
+	TryUseItemByCondition(EnemyDist, bNeedHighGround,
+		Behavior == ENightmareCompanionBehavior::SeekPickup
+			? SeekDist : TNumericLimits<float>::Max(),
+		bTraversalJumpDue);
+	if (bTraversalJumpDue && JumpsPerformed == JumpsBefore)
+	{
+		if (RequestJump(720.0f))
+		{
+			UE_LOG(LogTemp, Display,
+				TEXT("COMPANION_JUMP slot=%d traversal hop behavior=%s targetDist=%.0f total=%d"),
+				SlotIndex, BehaviorName(Behavior), DistToTarget, JumpsPerformed);
+		}
+	}
+	if (JumpsPerformed > JumpsBefore)
+	{
+		TraversalJumpTime = 0.0f;
+	}
+
+	if (UCharacterMovementComponent* Move = GetCharacterMovement())
+	{
+		// Reset to unmodified baselines, then let timed effects apply
+		// their multipliers on top (otherwise setting MaxWalkSpeed
+		// here would erase the Speed item every tick).
+		Move->MaxWalkSpeed = DesiredSpeed;
+		Move->JumpZVelocity = 700.0f;
+		Move->GravityScale = 1.0f;
+		if (PlayerEffects)
+		{
+			PlayerEffects->CaptureBaselineFromMovement(Move);
+			PlayerEffects->TickEffects(DeltaSeconds, Move);
+		}
+	}
+	FVector ToTarget = MoveTarget - GetActorLocation();
+	ToTarget.Z = 0.0f;
+	if (ToTarget.Size() > 40.0f)
+	{
+		// Feed CharacterMovement input (consumed with
+		// bRunPhysicsWithNoController); writing Velocity directly
+		// never displaced the pawn. bOrientRotationToMovement
+		// turns the capsule toward travel direction.
+		AddMovementInput(ToTarget.GetSafeNormal(), 1.0f);
+	}
+
+	// Attack last: shoot only in Attack behaviour, plus contact-range
+	// self-defence while fleeing (survival). Seeking/fleeing/returning
+	// are never interrupted to trade shots.
+	const bool bMayShoot = Enemy && ShootCooldown <= 0.0f
+		&& (Behavior == ENightmareCompanionBehavior::Attack
+			|| EnemyDist < ContactEnemyDist);
+	if (bMayShoot)
+	{
+		TryShootAt(Enemy);
+		ShootCooldown = ShootCooldownSeconds;
+		UE_LOG(LogTemp, Display,
+			TEXT("COMPANION_AI slot=%d shoot behavior=%s enemyDist=%.0f shots=%d"),
+			SlotIndex, BehaviorName(Behavior), EnemyDist, ShotsFired);
+	}
+
+	// Behaviour log: on change, plus a 2s heartbeat with the numbers
+	// that explain the choice (this is the issues 5-6 diagnostic).
+	BehaviorLogTime -= DeltaSeconds;
+	if (bBehaviorChanged || BehaviorLogTime <= 0.0f)
+	{
+		BehaviorLogTime = 2.0f;
+		UE_LOG(LogTemp, Display,
+			TEXT("COMPANION_AI slot=%d behavior=%s staminaFrac=%.2f enemyDist=%.0f seekDist=%.0f leaderDist=%.0f targetDist=%.0f desiredSpeed=%.0f vel=%.0f inventory=%d/%d collected=%d used=%d jumps=%d detour=%d"),
+			SlotIndex, BehaviorName(Behavior), StaminaFraction,
+			FMath::Min(EnemyDist, 99999.0f), FMath::Min(SeekDist, 99999.0f),
+			LeaderDist, DistToTarget, DesiredSpeed,
+			GetVelocity().Size2D(),
+			Inventory ? Inventory->CountOccupied() : 0,
+			Inventory ? Inventory->GetSlotCount() : 0,
+			ItemsCollected, ItemsUsed, JumpsPerformed, bOnDetour ? 1 : 0);
+	}
+}

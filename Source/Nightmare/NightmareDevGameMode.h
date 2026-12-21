@@ -33,7 +33,13 @@ protected:
 	/** Repositions PlayerStart actors and pawns so Open World landscape cannot bury spawn. */
 	void ApplySafeSpawnTransforms();
 
-	void EnsurePawnSafeSpawn(APawn* Pawn) const;
+	/**
+	 * Place Pawn on the ground at SafeSpawnLocation + SlotOffset (XY only).
+	 * The ground search ignores overhead geometry (canopy/roof) and the
+	 * final spot must pass a capsule overlap test, shifting to a nearby
+	 * free spot when the desired one is blocked.
+	 */
+	void EnsurePawnSafeSpawn(APawn* Pawn, const FVector& SlotOffset = FVector::ZeroVector) const;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Spawn")
 	FVector ItemSpawnerLocation;

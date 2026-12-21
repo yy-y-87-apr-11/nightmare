@@ -1,9 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "NightmareStaminaComponent.h"
+#include "Net/UnrealNetwork.h"
 
 UNightmareStaminaComponent::UNightmareStaminaComponent()
 {
+	SetIsReplicatedByDefault(true);
 	PrimaryComponentTick.bCanEverTick = false;
 
 	MaxStamina = 1000.0f;
@@ -67,4 +69,10 @@ void UNightmareStaminaComponent::RefreshDepletedState()
 	{
 		OnStaminaDepleted.Broadcast();
 	}
+}
+void UNightmareStaminaComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(UNightmareStaminaComponent, CurrentStamina);
+	DOREPLIFETIME(UNightmareStaminaComponent, bIsDepleted);
 }

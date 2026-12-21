@@ -5,6 +5,7 @@
 #include "NightmareHudLayout.h"
 #include "NightmareInventoryComponent.h"
 #include "NightmareItemInstance.h"
+#include "NightmareItemPresentation.h"
 #include "NightmareStaminaComponent.h"
 #include "UObject/Package.h"
 
@@ -166,6 +167,67 @@ void FNightmareHudSpec::Define()
 		});
 	});
 
+	Describe("item buff/debuff presentation", [this]()
+	{
+		It("labels stamina sign and color", [this]()
+		{
+			FNightmareItemDef Def;
+			Def.EffectType = ENightmareItemEffectType::Stamina;
+			Def.StaminaDeltaOnUse = 25.0f;
+			FNightmareItemPresentation P = NightmareItemPresentation::Describe(Def);
+			TestTrue(TEXT("beneficial"), P.bBeneficial);
+			TestTrue(TEXT("label"), P.Label.Contains(TEXT("+STA +25")));
+			TestTrue(TEXT("green"), P.Color.G > P.Color.R);
+			Def.StaminaDeltaOnUse = -18.0f;
+			P = NightmareItemPresentation::Describe(Def);
+			TestTrue(TEXT("harmful"), P.bHarmful);
+			TestTrue(TEXT("label"), P.Label.Contains(TEXT("-STA -18")));
+			TestTrue(TEXT("red"), P.Color.R > P.Color.G);
+		});
+		It("labels speed multiplier and duration", [this]()
+		{
+			FNightmareItemDef Def;
+			Def.EffectType = ENightmareItemEffectType::Speed;
+			Def.SpeedMultiplier = 0.40f;
+			Def.EffectDuration = 6.0f;
+			const FNightmareItemPresentation P = NightmareItemPresentation::Describe(Def);
+			TestTrue(TEXT("harmful"), P.bHarmful);
+			TestTrue(TEXT("label"), P.Label.Contains(TEXT("-SPD x0.40 (6s)")));
+		});
+		It("judges jump on effective height including gravity", [this]()
+		{
+			FNightmareItemDef Def;
+			Def.EffectType = ENightmareItemEffectType::Jump;
+			Def.JumpHeightMultiplier = 1.20f;
+			Def.GravityScale = 2.00f;
+			Def.EffectDuration = 8.0f;
+			TestTrue(TEXT("harmful"), NightmareItemPresentation::Describe(Def).bHarmful);
+			Def.GravityScale = 0.50f;
+			TestTrue(TEXT("beneficial"), NightmareItemPresentation::Describe(Def).bBeneficial);
+		});
+		It("carries labels into HUD slots and selected line", [this]()
+		{
+			UNightmareInventoryComponent* Inv = NewObject<UNightmareInventoryComponent>(GetTransientPackage());
+			Inv->TryAddItem(MakeHudStaminaItem(Inv, 1, -10.0f));
+			FNightmareHudBuildInput Input;
+			UNightmareHudLayout::ApplyInventoryToInput(Input, Inv, 0);
+			const FNightmareHudSnapshot Snap = UNightmareHudLayout::BuildSnapshot(Input);
+			TestTrue(TEXT("slot harmful"), Snap.InventorySlots[0].bHarmful);
+			TestTrue(TEXT("slot label"), Snap.InventorySlots[0].Label.Contains(TEXT("-STA -10")));
+			TestTrue(TEXT("selected line"), Snap.SelectedItemLabel.Contains(TEXT("-STA -10")));
+			TestTrue(TEXT("selected red"), Snap.SelectedItemColor.R > Snap.SelectedItemColor.G);
+			TestTrue(TEXT("slot named"), Snap.InventorySlots[0].ItemName == TEXT("醫療箱"));
+			TestTrue(TEXT("slot glyph"), Snap.InventorySlots[0].IconGlyph == TEXT("+"));
+			TestTrue(TEXT("selected named"), Snap.SelectedItemLabel.Contains(TEXT("醫療箱")));
+		});
+		It("names each item after its world model", [this]()
+		{
+			TestTrue(TEXT("medkit"), NightmareItemPresentation::ItemNameFor(ENightmareItemEffectType::Stamina) == TEXT("醫療箱"));
+			TestTrue(TEXT("can"), NightmareItemPresentation::ItemNameFor(ENightmareItemEffectType::Speed) == TEXT("鏽罐"));
+			TestTrue(TEXT("spray"), NightmareItemPresentation::ItemNameFor(ENightmareItemEffectType::Jump) == TEXT("噴霧罐"));
+		});
+	});
+
 	Describe("UNightmareHudLayout status icons", [this]()
 	{
 		It("lights speed and jump icons only while effects are active", [this]()
@@ -182,6 +244,8 @@ void FNightmareHudSpec::Define()
 			TestTrue(TEXT("speed on"), On[0].bActive);
 			TestTrue(TEXT("jump on"), On[1].bActive);
 			TestFalse(TEXT("speed color changes"), Off[0].Color.Equals(On[0].Color, 0.05f));
+			TestTrue(TEXT("status glyphs"), !On[0].Glyph.IsEmpty() && !On[3].Glyph.IsEmpty());
+			TestTrue(TEXT("status captions"), On[0].Caption == TEXT("加速") && On[2].Caption == TEXT("生存"));
 		});
 	});
 }

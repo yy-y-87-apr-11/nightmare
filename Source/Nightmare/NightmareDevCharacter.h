@@ -21,6 +21,8 @@ class USpringArmComponent;
 class UInputMappingContext;
 class UInputAction;
 class UStaticMeshComponent;
+class USkeletalMeshComponent;
+class UAnimSequence;
 class ANightmareProjectileActor;
 
 /**
@@ -45,6 +47,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void TryUseSelectedInventorySlot();
 
+	/** HUD toast for pickup/use feedback (local player only). */
+	void ShowHudToast(const FString& Text, const FLinearColor& Color);
+	/** TouchInstant item applied to this pawn: toast name + effect. */
+	void NotifyTouchItemApplied(const FNightmareItemDef& Def);
+	UNightmareInventoryComponent* GetInventory() const { return Inventory; }
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void SelectInventorySlot(int32 SlotIndex);
 
@@ -66,9 +74,30 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
 	static float ComputeLookPitchInput(float MouseY, bool bInvertY);
 
+	/** Skeletal locomotion clip selection (pure, unit-tested). */
+	enum class ELocomotionAnim : uint8 { Idle, Walk, Run, Airborne, Roll };
+	/** Future roll/dodge: state reserved, not yet bound to input. When
+	 * implemented, TryStartRoll(Direction) sets RollUntilTime and the
+	 * displacement is applied via CharacterMovement velocity, so the
+	 * locomotion state machine below needs no restructuring. */
+	bool TryStartRoll(const FVector& Direction);
+	bool IsRolling() const;
+	static ELocomotionAnim SelectLocomotionAnim(float Speed2D, bool bAirborne);
+
+	/** True when the MakeHuman survivor skeletal visual is active (not the static fallback). */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
+	bool IsSkeletalVisualActive() const { return bSkeletalVisual; }
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
+	FString GetCurrentAnimName() const;
+
+	/** Capture/preview only: drive locomotion anim as if moving at this speed (-1 = off). */
+	void SetAnimPreviewSpeed(float Speed) { AnimPreviewSpeed = Speed; }
+
 	/** P13: spawns configured projectile along view direction. */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void TryFireProjectile();
+	UFUNCTION(Server, Reliable) void ServerFireProjectile(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation);
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
 	float GetProjectileSpeed() const { return ProjectileSpeed; }
@@ -125,6 +154,7 @@ protected:
 	void EnsureStatusHudWidget();
 	void RefreshStatusHud();
 	void ClampSelectedInventorySlot();
+	void UpdateSkeletalAnimation();
 	void SyncProjectileDefaultsFromBaselines();
 	bool IsGameplaySimulationActive() const;
 
@@ -232,4 +262,23 @@ protected:
 
 	UPROPERTY()
 	TObjectPtr<UInputAction> ToggleViewAction;
+
+	// Skeletal visual (MakeHuman survivor). Clips loaded in the constructor
+	// when present. The GLB imports as three skinned meshes sharing one
+	// 53-bone skeleton: body (GetMesh, leader) + clothing/shoes followers
+	// driven by leader pose, so only the body component plays animations.
+	bool bSkeletalVisual = false;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Dev")
+	TObjectPtr<USkeletalMeshComponent> SurvivorClothingMesh;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Dev")
+	TObjectPtr<USkeletalMeshComponent> SurvivorShoesMesh;
+	float AnimPreviewSpeed = -1.0f;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimIdle;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimWalk;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimRun;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimAirborne;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimRoll; // reserved, no clip yet
+	float RollUntilTime = -1.0f;
+	FVector RollDirection = FVector::ZeroVector;
+	UPROPERTY() TObjectPtr<UAnimSequence> CurrentAnim;
 };

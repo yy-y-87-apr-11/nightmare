@@ -11,6 +11,26 @@
 #include "Kismet/KismetSystemLibrary.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Components/StaticMeshComponent.h"
+#include "Materials/MaterialInterface.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "NightmarePickupActor.h"
+#include "NightmareItemPresentation.h"
+#include "NightmareCompanionActor.h"
+#include "NightmareDevCharacter.h"
+#include "NightmareEnemyActor.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "EngineUtils.h"
+#include "Engine/Engine.h"
+#include "GameFramework/PlayerController.h"
+#include "Misc/FileHelper.h"
+#include "NightmareFlowGameMode.h"
+#include "NightmareFlowPlayerController.h"
+#include "NightmareInventoryComponent.h"
+#include "NightmareItemInstance.h"
+#include "Engine/PointLight.h"
+#include "Components/PointLightComponent.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNightmareCapture, Log, All);
 
@@ -18,6 +38,16 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 {
 	Super::Initialize(Collection);
 	bActive = FParse::Param(FCommandLine::Get(), TEXT("NightmareCapture"));
+	bPickupRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PICKUPS")) == TEXT("1");
+	bAnimRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_ANIM")) == TEXT("1");
+	bCompanionRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_COMPANIONS")) == TEXT("1");
+	bNoFog = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOFOG")) == TEXT("1");
+	bHudShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_HUD")) == TEXT("1");
+	const FString DelayText = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_DELAY"));
+	if (!DelayText.IsEmpty())
+	{
+		CaptureDelay = FMath::Max(1.0f, FCString::Atof(*DelayText));
+	}
 	if (!bActive)
 	{
 		return;
@@ -62,15 +92,123 @@ TStatId UNightmareCaptureSubsystem::GetStatId() const
 
 void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 {
-	if (!bActive || bCaptured)
+	if (!bActive || (bCaptured && !bHudShotRequested))
 	{
 		return;
 	}
 	Elapsed += DeltaTime;
+	// Spawn the pickup row early so its textures stream in before the
+	// capture; spawning at capture time rendered can/spray white.
+	if (bPickupRow && !bPickupRowSpawned && Elapsed >= 0.5f && GetWorld())
+	{
+		bPickupRowSpawned = true;
+		SpawnPickupVerificationRow(GetWorld());
+	}
+	if (bAnimRow && !bAnimRowSpawned && Elapsed >= 0.5f && GetWorld())
+	{
+		bAnimRowSpawned = true;
+		SpawnAnimVerificationRow(GetWorld());
+	}
+	if (bCompanionRow && !bCompanionRowSpawned && Elapsed >= 0.5f && GetWorld())
+	{
+		bCompanionRowSpawned = true;
+		SpawnCompanionVerificationRow(GetWorld());
+	}
+	if (bAnimRow && bAnimRowSpawned && !bAnimSampled && Elapsed >= 2.37f)
+	{
+		bAnimSampled = true;
+		SampleAnimBones(TEXT("t0"));
+	}
+	if (bHudShot)
+	{
+		UWorld* HudWorld = GetWorld();
+		if (!HudWorld) { return; }
+		if (!bHudSetup && Elapsed >= 1.0f)
+		{
+			ANightmareFlowGameMode* FlowGM = Cast<ANightmareFlowGameMode>(HudWorld->GetAuthGameMode());
+			APlayerController* PC = HudWorld->GetFirstPlayerController();
+			if (FlowGM && PC)
+			{
+				FlowGM->StartGameplay(PC);
+				bHudSetup = true;
+				HudShotAt = Elapsed + 2.0f;
+			}
+			return;
+		}
+		if (bHudSetup && !bHudShotRequested && Elapsed >= HudShotAt - 1.0f)
+		{
+			// Fill inventory + toast one second before the shot.
+			if (ANightmareDevCharacter* Player = Cast<ANightmareDevCharacter>(
+				HudWorld->GetFirstPlayerController() ? HudWorld->GetFirstPlayerController()->GetPawn() : nullptr))
+			{
+				if (UNightmareInventoryComponent* Inv = Player->GetInventory())
+				{
+					Inv->ClearAll();
+					auto AddItem = [Inv](ENightmareItemEffectType Type, float V1, float V2)
+					{
+						FNightmareItemDef Def;
+						Def.EffectType = Type;
+						Def.InteractMode = ENightmareItemInteractMode::HoldToUse;
+						Def.EffectDuration = 6.0f;
+						Def.StaminaDeltaOnUse = V1;
+						Def.SpeedMultiplier = V1;
+						Def.JumpHeightMultiplier = V1;
+						Def.GravityScale = V2;
+						UNightmareItemInstance* Item = NewObject<UNightmareItemInstance>(Inv);
+						Item->InitializeFromDef(Def);
+						Inv->TryAddItem(Item);
+					};
+					AddItem(ENightmareItemEffectType::Stamina, 25.0f, 1.0f);
+					AddItem(ENightmareItemEffectType::Speed, 0.40f, 1.0f);
+					AddItem(ENightmareItemEffectType::Jump, 1.60f, 0.80f);
+				}
+				Player->SelectInventorySlot(0);
+				Player->ShowHudToast(TEXT("撿到 醫療箱 +STA +25（1/2/3 選欄，F 使用）"),
+					NightmareItemPresentation::BeneficialColor());
+				UE_LOG(LogNightmareCapture, Display, TEXT("HUDCAP inventory filled + toast shown"));
+			}
+			bHudShotRequested = true;
+			return;
+		}
+		if (bHudShotRequested && !bCaptured && Elapsed >= HudShotAt)
+		{
+			bCaptured = true;
+			if (GEngine && GEngine->GameViewport)
+			{
+				// bShowUI=true: HUD verification needs UMG in the shot.
+				FScreenshotRequest::RequestScreenshot(CapturePath, true, false);
+				UE_LOG(LogNightmareCapture, Display, TEXT("HUDCAP screenshot requested %s"), *CapturePath);
+			}
+			// Give the screenshot a few frames to flush, then quit via timer-less delay flag.
+			HudShotAt = Elapsed + 1.5f;
+			CaptureDelay = HudShotAt;
+		}
+		if (bCaptured && Elapsed >= CaptureDelay)
+		{
+			UE_LOG(LogNightmareCapture, Display, TEXT("CAPTURE DONE path=%s"), *CapturePath);
+			bActive = false;
+			UKismetSystemLibrary::QuitGame(HudWorld, nullptr, EQuitPreference::Quit, false);
+		}
+		return;
+	}
 	// Let the level, lighting and shader compilation settle first.
-	if (Elapsed < 5.0f)
+	if (Elapsed < CaptureDelay)
 	{
 		return;
+	}
+	if (bCompanionRow && bCompanionRowSpawned)
+	{
+		for (TActorIterator<ANightmareCompanionActor> It(GetWorld()); It; ++It)
+		{
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("COMPANIONCAP final slot=%d loc=%s vel=%s anim=%s"),
+				It->GetSlotIndex(), *It->GetActorLocation().ToString(),
+				*It->GetVelocity().ToString(), *It->GetCurrentAnimName());
+		}
+	}
+	if (bAnimRow && bAnimSampled)
+	{
+		SampleAnimBones(TEXT("t1"));
 	}
 	bCaptured = true;
 
@@ -80,6 +218,26 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 		UE_LOG(LogNightmareCapture, Error, TEXT("CAPTURE FAIL no world"));
 		bActive = false;
 		return;
+	}
+
+
+	if (bNoFog)
+	{
+		// Work lights over the fence L so the top-down verification shot
+		// reads at night (capture only, gameplay lighting untouched).
+		for (const FVector& LightLoc : { FVector(0.0f, 1150.0f, 800.0f), FVector(800.0f, 700.0f, 800.0f) })
+		{
+			if (APointLight* WorkLight = World->SpawnActor<APointLight>(
+				APointLight::StaticClass(), LightLoc, FRotator::ZeroRotator))
+			{
+				if (UPointLightComponent* Light = Cast<UPointLightComponent>(WorkLight->GetLightComponent()))
+				{
+					Light->SetLightColor(FLinearColor(1.0f, 0.95f, 0.85f));
+					Light->SetIntensity(400000.0f);
+					Light->SetAttenuationRadius(3000.0f);
+				}
+			}
+		}
 	}
 
 	UTextureRenderTarget2D* RenderTarget = NewObject<UTextureRenderTarget2D>(this);
@@ -101,7 +259,9 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 	USceneCaptureComponent2D* CaptureComp = CaptureActor->GetCaptureComponent2D();
 	CaptureComp->TextureTarget = RenderTarget;
 	CaptureComp->CaptureSource = SCS_FinalColorLDR;
-	CaptureComp->ShowFlags.SetFog(true);
+	// Verification rows (pickups/anim) need readable subjects; the L4D2
+	// fog density would hide them at capture distance.
+	CaptureComp->ShowFlags.SetFog(!(bPickupRow || bAnimRow || bCompanionRow || bNoFog));
 	CaptureComp->ShowFlags.SetAtmosphere(true);
 	CaptureComp->bCaptureEveryFrame = false;
 	CaptureComp->bCaptureOnMovement = false;
@@ -110,7 +270,15 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 	CaptureComp->PostProcessSettings.bOverride_AutoExposureMethod = true;
 	CaptureComp->PostProcessSettings.AutoExposureMethod = AEM_Manual;
 	CaptureComp->PostProcessSettings.bOverride_AutoExposureBias = true;
-	CaptureComp->PostProcessSettings.AutoExposureBias = 6.0f;
+	CaptureComp->PostProcessSettings.AutoExposureBias = bPickupRow ? 1.6f : 6.0f;
+	if (bPickupRow || bNoFog)
+	{
+		// Verification shots: no vignette/grain hiding the subject.
+		CaptureComp->PostProcessSettings.bOverride_VignetteIntensity = true;
+		CaptureComp->PostProcessSettings.VignetteIntensity = 0.0f;
+		CaptureComp->PostProcessSettings.bOverride_FilmGrainIntensity = true;
+		CaptureComp->PostProcessSettings.FilmGrainIntensity = 0.0f;
+	}
 	CaptureComp->CaptureScene();
 
 	UKismetRenderingLibrary::ExportRenderTarget(World, RenderTarget, FPaths::GetPath(CapturePath), FPaths::GetCleanFilename(CapturePath));
@@ -118,4 +286,306 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 
 	bActive = false;
 	UKismetSystemLibrary::QuitGame(World, nullptr, EQuitPreference::Quit, false);
+}
+
+
+void UNightmareCaptureSubsystem::SpawnPickupVerificationRow(UWorld* World)
+{
+	// Lot pad top is Z=100 (GS_LotPad). Pickups hover 120cm above it,
+	// matching ANightmareItemSpawner::HoverHeight over a ground-level
+	// spawner, so the shot judges real hover/size vs the 180cm column.
+	const float GroundZ = 100.0f;
+	const float HoverZ = GroundZ + 120.0f;
+	// Work light so materials read in the night scene.
+	if (APointLight* WorkLight = World->SpawnActor<APointLight>(
+		APointLight::StaticClass(), FVector(400.0f, -880.0f, 520.0f), FRotator::ZeroRotator))
+	{
+		if (UPointLightComponent* Light = Cast<UPointLightComponent>(WorkLight->GetLightComponent()))
+		{
+			Light->SetLightColor(FLinearColor(1.0f, 0.92f, 0.8f));
+			Light->SetIntensity(120000.0f);
+			Light->SetAttenuationRadius(2000.0f);
+		}
+	}
+	struct FRow { ENightmareItemEffectType Effect; const TCHAR* Name; float X; bool bSetDef; };
+	const FRow Rows[] = {
+		// Level-placed simulation: no SetItemDef, BeginPlay alone must
+		// replace the constructor cube with the default (Stamina) prop.
+		{ ENightmareItemEffectType::Stamina, TEXT("LevelPlacedDefault"), 70.0f, false },
+		{ ENightmareItemEffectType::Stamina, TEXT("Stamina"), 290.0f, true },
+		{ ENightmareItemEffectType::Speed,   TEXT("Speed"),    510.0f, true },
+		{ ENightmareItemEffectType::Jump,    TEXT("Jump"),     730.0f, true },
+	};
+	for (const FRow& Row : Rows)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ANightmarePickupActor* Pickup = World->SpawnActor<ANightmarePickupActor>(
+			ANightmarePickupActor::StaticClass(), FVector(Row.X, -650.0f, HoverZ), FRotator(0.0f, 180.0f, 0.0f), Params);
+		if (!Pickup)
+		{
+			UE_LOG(LogNightmareCapture, Error, TEXT("PICKUPCAP %s SPAWN FAIL"), Row.Name);
+			continue;
+		}
+		if (Row.bSetDef)
+		{
+			// Explicit rolled values so the shot proves buff/debuff
+			// labels: harmful stamina, beneficial speed, harmful jump.
+			FNightmareItemDef Def;
+			Def.EffectType = Row.Effect;
+			Def.StaminaDeltaOnUse = -18.0f;
+			Def.SpeedMultiplier = 1.60f;
+			Def.JumpHeightMultiplier = 0.50f;
+			Def.GravityScale = 2.00f;
+			Def.EffectDuration = 8.0f;
+			Pickup->SetItemDef(Def);
+		}
+		{
+			const FNightmareItemPresentation Pres =
+				NightmareItemPresentation::Describe(Pickup->GetItemDef());
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("PICKUPCAP %s label=%s beneficial=%d harmful=%d color=%s"),
+				Row.Name, *Pres.Label, Pres.bBeneficial ? 1 : 0,
+				Pres.bHarmful ? 1 : 0, *Pres.Color.ToString());
+		}
+		Pickup->SetGameplayFrozen(true); // freeze yaw spin for a readable shot
+		TArray<UStaticMeshComponent*> Meshes;
+		Pickup->GetComponents<UStaticMeshComponent>(Meshes);
+		for (UStaticMeshComponent* Comp : Meshes)
+		{
+			UStaticMesh* Mesh = Comp->GetStaticMesh();
+			const FBoxSphereBounds B = Comp->Bounds;
+			UMaterialInterface* Mat = Comp->GetMaterial(0);
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("PICKUPCAP %s mesh=%s mat=%s visible=%d hidden=%d actor=%s scale=%s worldOrigin=%s worldExtent=%s bottomZ=%.1f topZ=%.1f groundZ=%.1f"),
+				Row.Name,
+				Mesh ? *Mesh->GetPathName() : TEXT("<none>"),
+				Mat ? *Mat->GetPathName() : TEXT("<none>"),
+				Comp->IsVisible() ? 1 : 0, Comp->bHiddenInGame ? 1 : 0,
+				*Pickup->GetActorLocation().ToString(),
+				*Comp->GetRelativeScale3D().ToString(),
+				*B.Origin.ToString(), *B.BoxExtent.ToString(),
+				B.Origin.Z - B.BoxExtent.Z, B.Origin.Z + B.BoxExtent.Z, GroundZ);
+		}
+	}
+
+	// 180cm-tall reference column (player height) at the row's right end.
+	if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (AStaticMeshActor* Ref = World->SpawnActor<AStaticMeshActor>(
+			AStaticMeshActor::StaticClass(), FVector(900.0f, -650.0f, GroundZ + 90.0f), FRotator::ZeroRotator, Params))
+		{
+			Ref->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+			Ref->GetStaticMeshComponent()->SetStaticMesh(Cube);
+			Ref->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Ref->SetActorScale3D(FVector(0.35f, 0.35f, 1.8f));
+			UE_LOG(LogNightmareCapture, Display, TEXT("PICKUPCAP reference column 180cm at x=900"));
+		}
+	}
+
+	// Probe candidate multi-part meshes: bounds origin sign resolves the
+	// glTF->UE axis mapping needed to assemble lid/handle/latch (and the
+	// spray pipe/tape) with correct relative offsets.
+	const TCHAR* PartPaths[] = {
+		TEXT("/Game/Art/Props/medical_box/medical_box_1k/StaticMeshes/medical_box.medical_box"),
+		TEXT("/Game/Art/Props/medical_box/medical_box_1k/StaticMeshes/medical_box_lid.medical_box_lid"),
+		TEXT("/Game/Art/Props/medical_box/medical_box_1k/StaticMeshes/medical_box_handle.medical_box_handle"),
+		TEXT("/Game/Art/Props/medical_box/medical_box_1k/StaticMeshes/medical_box_latch.medical_box_latch"),
+		TEXT("/Game/Art/Props/medical_box/medical_box_1k/StaticMeshes/medical_box_latch_rings.medical_box_latch_rings"),
+		TEXT("/Game/Art/Props/lubricant_spray/lubricant_spray_1k/StaticMeshes/lubricant_spray_tin.lubricant_spray_tin"),
+		TEXT("/Game/Art/Props/lubricant_spray/lubricant_spray_1k/StaticMeshes/lubricant_spray_pipe.lubricant_spray_pipe"),
+		TEXT("/Game/Art/Props/lubricant_spray/lubricant_spray_1k/StaticMeshes/lubricant_spray_tape.lubricant_spray_tape"),
+		TEXT("/Game/Art/Props/can_rusted/can_rusted_1k/StaticMeshes/can_rusted_1k.can_rusted_1k"),
+	};
+	for (const TCHAR* Path : PartPaths)
+	{
+		if (UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, Path))
+		{
+			const FBoxSphereBounds B = Mesh->GetBounds();
+			UE_LOG(LogNightmareCapture, Display, TEXT("PICKUPCAP part OK %s origin=%s extent=%s"),
+				Path, *B.Origin.ToString(), *B.BoxExtent.ToString());
+		}
+		else
+		{
+			UE_LOG(LogNightmareCapture, Warning, TEXT("PICKUPCAP part MISSING %s"), Path);
+		}
+	}
+}
+
+void UNightmareCaptureSubsystem::SpawnAnimVerificationRow(UWorld* World)
+{
+	// Lot pad top is Z=100. Row along X at Y=-850 on the open lot in
+	// front of the pump islands (Y=-550 put the enemies behind the
+	// pumps from the capture camera), facing +X (profile to a camera
+	// at Y~-1350 looking +Y). Preview drivers hold each clip state
+	// without gameplay input; collision/gameplay are untouched.
+	const float GroundZ = 100.0f;
+	// Work lights so the verification row is readable in the night scene
+	// (one over the players, one over the enemy pair).
+	for (const float LightX : {0.0f, 300.0f})
+	{
+		if (APointLight* WorkLight = World->SpawnActor<APointLight>(
+			APointLight::StaticClass(), FVector(LightX, -920.0f, 480.0f), FRotator::ZeroRotator))
+		{
+			if (UPointLightComponent* Light = Cast<UPointLightComponent>(WorkLight->GetLightComponent()))
+			{
+				Light->SetLightColor(FLinearColor(1.0f, 0.9f, 0.75f));
+				Light->SetIntensity(60000.0f);
+				Light->SetAttenuationRadius(1800.0f);
+			}
+		}
+	}
+	auto SpawnPlayer = [&](float X, float PreviewSpeed, const TCHAR* Label)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ANightmareDevCharacter* Player = World->SpawnActor<ANightmareDevCharacter>(
+			ANightmareDevCharacter::StaticClass(),
+			FVector(X, -850.0f, GroundZ + 90.0f), FRotator(0, 0, 0), Params);
+		if (Player)
+		{
+			Player->SetAnimPreviewSpeed(PreviewSpeed);
+			UE_LOG(LogNightmareCapture, Display, TEXT("ANIMCAP spawn %s skeletal=%d"),
+				Label, Player->IsSkeletalVisualActive() ? 1 : 0);
+		}
+	};
+	SpawnPlayer(-420.0f, 220.0f, TEXT("player_walk"));
+	SpawnPlayer(-140.0f, 560.0f, TEXT("player_run"));
+
+	auto SpawnEnemy = [&](float X, ENightmareEnemyLocomotionType Type,
+		float PreviewDistance, const TCHAR* Label)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ANightmareEnemyActor* Enemy = World->SpawnActor<ANightmareEnemyActor>(
+			ANightmareEnemyActor::StaticClass(),
+			FVector(X, -850.0f, GroundZ + 80.0f), FRotator(0, 0, 0), Params);
+		if (Enemy)
+		{
+			FNightmareEnemyStats Stats;
+			Stats.MoveSpeed = 170.0f;
+			Stats.AttackPower = 0.0f;
+			Enemy->ApplyStats(Stats);
+			// The lot row sits under the canopy: the ground trace hits
+			// the canopy roof (enemies ended up at Z~640-720 on top of
+			// it, out of frame). Pin the row to the lot pad instead.
+			Enemy->SetInjectedGroundZ(GroundZ);
+			Enemy->SetLocomotionType(Type);
+			Enemy->SetMoveMode(ENightmareEnemyMoveMode::Wander);
+			Enemy->SetWanderDirection(FVector(1, 0, 0));
+			Enemy->SetWanderSpeedScale(0.15f); // slow drift, full shamble rate
+			Enemy->SetTimeUntilRetarget(60.0f);
+			if (PreviewDistance >= 0.0f)
+			{
+				Enemy->SetAnimPreviewDistance(PreviewDistance);
+			}
+			UE_LOG(LogNightmareCapture, Display, TEXT("ANIMCAP spawn %s skeletal=%d"),
+				Label, Enemy->IsSkeletalVisualActive() ? 1 : 0);
+		}
+	};
+	// Side-by-side locomotion read: upright Walk Shamble (left) vs prone
+	// Hover Drag crawl floating at head height (right).
+	SpawnEnemy(140.0f, ENightmareEnemyLocomotionType::Walk, -1.0f, TEXT("enemy_walk_shamble"));
+	SpawnEnemy(420.0f, ENightmareEnemyLocomotionType::Hover, -1.0f, TEXT("enemy_hover_drag"));
+}
+
+void UNightmareCaptureSubsystem::SampleAnimBones(const TCHAR* Phase)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	auto SampleComp = [&](const TCHAR* Label, USkeletalMeshComponent* Comp,
+		const FString& AnimName, const FVector& ActorLoc)
+	{
+		if (!Comp)
+		{
+			UE_LOG(LogNightmareCapture, Warning, TEXT("ANIMCAP %s %s NO_COMP"), Phase, Label);
+			return;
+		}
+		int32 Logged = 0;
+		const int32 NumBones = Comp->GetNumBones();
+		for (int32 i = 0; i < NumBones && Logged < 8; ++i)
+		{
+			const FName Bone = Comp->GetBoneName(i);
+			const FString BoneStr = Bone.ToString();
+			if (BoneStr.Contains(TEXT("Arm")) || BoneStr.Contains(TEXT("Leg"))
+				|| BoneStr.Contains(TEXT("Hand")) || BoneStr.Contains(TEXT("Foot"))
+				|| BoneStr.Contains(TEXT("thigh")) || BoneStr.Contains(TEXT("calf")))
+			{
+				const FVector Rel = Comp->GetBoneLocation(Bone) - ActorLoc;
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("ANIMCAP %s %s anim=%s bone=%s rel=%s"),
+					Phase, Label, *AnimName, *BoneStr, *Rel.ToString());
+				++Logged;
+			}
+		}
+		UE_LOG(LogNightmareCapture, Display, TEXT("ANIMCAP %s %s anim=%s bones=%d logged=%d actor=%s comp=%s bounds=%s visible=%d"),
+			Phase, Label, *AnimName, NumBones, Logged, *ActorLoc.ToString(),
+			*Comp->GetComponentLocation().ToString(),
+			*Comp->Bounds.GetBox().ToString(), Comp->IsVisible() ? 1 : 0);
+	};
+	int32 PlayerIndex = 0;
+	for (TActorIterator<ANightmareDevCharacter> It(World); It; ++It)
+	{
+		// The possessed pawn is also a DevCharacter; the preview row spawns
+		// are the ones near Y=-850.
+		if (FMath::Abs(It->GetActorLocation().Y + 850.0f) > 60.0f)
+		{
+			continue;
+		}
+		const FString Label = FString::Printf(TEXT("player%d_x%.0f"), PlayerIndex++, It->GetActorLocation().X);
+		SampleComp(*Label, It->GetMesh(), It->GetCurrentAnimName(), It->GetActorLocation());
+	}
+	int32 EnemyIndex = 0;
+	for (TActorIterator<ANightmareEnemyActor> It(World); It; ++It)
+	{
+		if (FMath::Abs(It->GetActorLocation().Y + 850.0f) > 60.0f)
+		{
+			continue;
+		}
+		USkeletalMeshComponent* Comp = It->FindComponentByClass<USkeletalMeshComponent>();
+		const FString Label = FString::Printf(TEXT("enemy%d_x%.0f"), EnemyIndex++, It->GetActorLocation().X);
+		SampleComp(*Label, Comp, It->GetCurrentAnimName(), It->GetActorLocation());
+	}
+}
+
+void UNightmareCaptureSubsystem::SpawnCompanionVerificationRow(UWorld* World)
+{
+	// Leader at lot center facing +Y (toward store); three companions
+	// at formation offsets. They follow/shoot via normal Tick.
+	const float GroundZ = 100.0f;
+	if (APointLight* WorkLight = World->SpawnActor<APointLight>(
+		APointLight::StaticClass(), FVector(0.0f, -900.0f, 520.0f), FRotator::ZeroRotator))
+	{
+		if (UPointLightComponent* Light = Cast<UPointLightComponent>(WorkLight->GetLightComponent()))
+		{
+			Light->SetLightColor(FLinearColor(1.0f, 0.9f, 0.75f));
+			Light->SetIntensity(80000.0f);
+			Light->SetAttenuationRadius(2200.0f);
+		}
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ANightmareDevCharacter* Leader = World->SpawnActor<ANightmareDevCharacter>(
+		ANightmareDevCharacter::StaticClass(),
+		FVector(0.0f, -650.0f, GroundZ + 90.0f), FRotator(0, 90, 0), Params);
+	for (int32 Slot = 1; Slot <= 3; ++Slot)
+	{
+		const FRotator LeaderYaw(0.0f, 90.0f, 0.0f);
+		const FVector Loc = FVector(0.0f, -650.0f, GroundZ + 90.0f)
+			+ LeaderYaw.RotateVector(ANightmareCompanionActor::FormationOffsetForSlot(Slot));
+		ANightmareCompanionActor* Companion = World->SpawnActor<ANightmareCompanionActor>(
+			ANightmareCompanionActor::StaticClass(), Loc, LeaderYaw, Params);
+		if (Companion)
+		{
+			Companion->SetSlotIndex(Slot);
+			Companion->SetLeader(Leader);
+			UE_LOG(LogNightmareCapture, Display, TEXT("COMPANIONCAP spawn slot=%d loc=%s anim=%s"),
+				Slot, *Loc.ToString(), *Companion->GetCurrentAnimName());
+		}
+	}
 }

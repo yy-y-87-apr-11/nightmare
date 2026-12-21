@@ -61,3 +61,13 @@
 - 驗證：build 成功、Automation Tests 106 全過、headless acceptance 13/13。
 - 下一 part：可互動撿取物品物件/材質（L4D2 寫實風）+ 角色動畫。
 - 注意：snapshot 只推文字檔，CC0 二進位與 Content/Art uasset 未進 GitHub，靠 build/import 腳本重生。
+
+## Milestone：NPC隊友+多人找房+HUD標籤（2026-12-21，分支 `art/static-scene`）
+
+- 撿取物品：醫療箱/鏽罐/噴霧罐 CC0 模型、增益綠減益紅標籤、物品欄圖示名稱、撿取/使用 toast。
+- 角色：MakeHuman CC0 寫實骨骼倖存者 Idle/Walk/Run（CMU mocap），Hover 俯身 Drag 游泳姿態 vs Walk 直立 Shamble。
+- NPC隊友：預設1（首頁0-3、隊伍上限4含真人），生存型優先序撿用>逃離>攻擊，障礙/定期跳躍，頭頂標籤+HUD toast。
+- 多人：首頁找房介面、Steam測試AppId480+Relay、host權威、沒血變觀察者飄浮無能力、全滅才popup。雙機Steam實測未做，需standalone。
+- 碰撞恢復、出生安全點、首頁版面修正。
+- 驗證：build成功、Automation Tests 141全過、acceptance 17/17，使用者PIE確認動作/撿物。
+- 注意：snapshot只推文字檔，二進位靠import腳本重生；Fab/Mixamo素材不可commit公開repo。

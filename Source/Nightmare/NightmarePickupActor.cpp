@@ -4,18 +4,29 @@
 
 #include "Components/SceneComponent.h"
 #include "Components/SphereComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
+#include "NightmareItemPresentation.h"
 #include "GameFramework/Character.h"
+#include "NightmareDevCharacter.h"
 #include "NightmareInventoryComponent.h"
 #include "NightmareItemEffectApply.h"
 #include "NightmareItemInstance.h"
 #include "NightmarePlayerEffectComponent.h"
 #include "NightmareStaminaComponent.h"
+#include "Engine/Texture2D.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
 
 ANightmarePickupActor::ANightmarePickupActor()
 {
 	PrimaryActorTick.bCanEverTick = true;
+	bReplicates = true;
+	SetReplicateMovement(true);
 
 	SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));
 	SetRootComponent(SceneRoot);
@@ -32,6 +43,22 @@ ANightmarePickupActor::ANightmarePickupActor()
 	TouchSphere->SetCollisionResponseToAllChannels(ECR_Ignore);
 	TouchSphere->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
 	TouchSphere->SetGenerateOverlapEvents(true);
+
+	EffectLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("EffectLabel"));
+	EffectLabel->SetupAttachment(SceneRoot);
+	EffectLabel->SetRelativeLocation(FVector(0.0f, 0.0f, 68.0f));
+	EffectLabel->SetHorizontalAlignment(EHTA_Center);
+	EffectLabel->SetVerticalAlignment(EVRTA_TextCenter);
+	EffectLabel->SetWorldSize(26.0f);
+	EffectLabel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	EffectLabel->SetGenerateOverlapEvents(false);
+
+	EffectGlow = CreateDefaultSubobject<UPointLightComponent>(TEXT("EffectGlow"));
+	EffectGlow->SetupAttachment(SceneRoot);
+	EffectGlow->SetRelativeLocation(FVector(0.0f, 0.0f, 45.0f));
+	EffectGlow->SetIntensity(2500.0f);
+	EffectGlow->SetAttenuationRadius(320.0f);
+	EffectGlow->SetCastShadows(false);
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	if (CubeMesh.Succeeded())
@@ -55,6 +82,10 @@ ANightmarePickupActor::ANightmarePickupActor()
 void ANightmarePickupActor::BeginPlay()
 {
 	Super::BeginPlay();
+	// Level-placed pickups never get SetItemDef(), so without this they
+	// keep the constructor cube. Spawner pickups call SetItemDef() after
+	// SpawnActor and refresh again with the rolled def.
+	RefreshVisual();
 	if (TouchSphere)
 	{
 		TouchSphere->OnComponentBeginOverlap.AddDynamic(this, &ANightmarePickupActor::OnTouchBeginOverlap);
@@ -65,16 +96,37 @@ void ANightmarePickupActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	if (!bCollected && YawRotateSpeedDegrees > 0.0f && GrayboxMesh)
+	if (!bCollected && !bGameplayFrozen && YawRotateSpeedDegrees > 0.0f && GrayboxMesh)
 	{
 		GrayboxMesh->AddLocalRotation(FRotator(0.0f, YawRotateSpeedDegrees * DeltaSeconds, 0.0f));
+	}
+
+	if (!bCollected && EffectLabel && EffectLabel->IsVisible())
+	{
+		if (const UWorld* World = GetWorld())
+		{
+			if (const APlayerController* PC = World->GetFirstPlayerController())
+			{
+				if (const APlayerCameraManager* Cam = PC->PlayerCameraManager)
+				{
+					const FVector ToCamera = Cam->GetCameraLocation() - EffectLabel->GetComponentLocation();
+					if (!ToCamera.IsNearlyZero())
+					{
+						// TextRender front faces -X of the component
+						// (capture-verified: MakeFromX(ToCamera) mirrored).
+						EffectLabel->SetWorldRotation(FRotationMatrix::MakeFromX(-ToCamera).Rotator());
+					}
+				}
+			}
+		}
 	}
 }
 
 void ANightmarePickupActor::SetGameplayFrozen(bool bFrozen)
 {
 	bGameplayFrozen = bFrozen;
-	SetActorTickEnabled(!bFrozen);
+	// Tick stays enabled while frozen so the effect label keeps
+	// billboarding; spin and touch are gated on bGameplayFrozen.
 	if (TouchSphere && !bCollected)
 	{
 		TouchSphere->SetCollisionEnabled(bFrozen ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryOnly);
@@ -84,6 +136,150 @@ void ANightmarePickupActor::SetGameplayFrozen(bool bFrozen)
 void ANightmarePickupActor::SetItemDef(const FNightmareItemDef& InDef)
 {
 	ItemDef = InDef;
+	RefreshVisual();
+}
+
+void ANightmarePickupActor::RefreshVisual()
+{
+	const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(ItemDef);
+	if (EffectLabel)
+	{
+		EffectLabel->SetText(FText::FromString(
+			FString::Printf(TEXT("%s\n%s"),
+				*NightmareItemPresentation::WorldItemNameFor(ItemDef.EffectType), *Pres.Label)));
+		// Saturated FColor: linear->sRGB conversion washed out under
+		// capture exposure.
+		EffectLabel->SetTextRenderColor(Pres.bBeneficial ? FColor(0, 255, 64)
+			: Pres.bHarmful ? FColor(255, 32, 24) : FColor(200, 200, 200));
+		EffectLabel->SetVisibility(!bCollected);
+		EffectLabel->SetHiddenInGame(bCollected);
+	}
+	if (EffectGlow)
+	{
+		EffectGlow->SetLightColor(Pres.Color);
+		EffectGlow->SetVisibility(!bCollected);
+	}
+	if (!GrayboxMesh) { return; }
+	// Multi-part CC0 props: every part shares the glTF origin (bounds
+	// origins carry the offsets), so parts attach at identity under
+	// GrayboxMesh. Loading only the first part left a flat tray
+	// (medical_box body is 7.8cm tall without its lid) / bare tin.
+	TArray<const TCHAR*> PartPaths;
+	const TCHAR* DiffusePath = nullptr;
+	const TCHAR* MetalRoughPath = nullptr;
+	const TCHAR* NormalPath = nullptr;
+	float Scale = 1.0f;
+	switch (ItemDef.EffectType)
+	{
+	case ENightmareItemEffectType::Stamina:
+		PartPaths = {
+			TEXT("/Game/Art/Props/medical_box/medical_box_1k/StaticMeshes/medical_box.medical_box"),
+			TEXT("/Game/Art/Props/medical_box/medical_box_1k/StaticMeshes/medical_box_lid.medical_box_lid"),
+			TEXT("/Game/Art/Props/medical_box/medical_box_1k/StaticMeshes/medical_box_handle.medical_box_handle"),
+			TEXT("/Game/Art/Props/medical_box/medical_box_1k/StaticMeshes/medical_box_latch.medical_box_latch"),
+			TEXT("/Game/Art/Props/medical_box/medical_box_1k/StaticMeshes/medical_box_latch_rings.medical_box_latch_rings"),
+		};
+		DiffusePath = TEXT("/Game/Art/Props/medical_box/medical_box_1k/Textures/medical_box_diff.medical_box_diff");
+		MetalRoughPath = TEXT("/Game/Art/Props/medical_box/medical_box_1k/Textures/medical_box_metal-medical_box_rough.medical_box_metal-medical_box_rough");
+		NormalPath = TEXT("/Game/Art/Props/medical_box/medical_box_1k/Textures/medical_box_nor_gl.medical_box_nor_gl");
+		Scale = 1.0f;
+		break;
+	case ENightmareItemEffectType::Speed:
+		PartPaths = {
+			TEXT("/Game/Art/Props/can_rusted/can_rusted_1k/StaticMeshes/can_rusted_1k.can_rusted_1k"),
+		};
+		DiffusePath = TEXT("/Game/Art/Props/can_rusted/can_rusted_1k/Textures/can_rusted_diff.can_rusted_diff");
+		MetalRoughPath = TEXT("/Game/Art/Props/can_rusted/can_rusted_1k/Textures/can_rusted_metal-can_rusted_rough.can_rusted_metal-can_rusted_rough");
+		NormalPath = TEXT("/Game/Art/Props/can_rusted/can_rusted_1k/Textures/can_rusted_nor_gl.can_rusted_nor_gl");
+		Scale = 2.0f;
+		break;
+	case ENightmareItemEffectType::Jump:
+		PartPaths = {
+			TEXT("/Game/Art/Props/lubricant_spray/lubricant_spray_1k/StaticMeshes/lubricant_spray_tin.lubricant_spray_tin"),
+			TEXT("/Game/Art/Props/lubricant_spray/lubricant_spray_1k/StaticMeshes/lubricant_spray_pipe.lubricant_spray_pipe"),
+			TEXT("/Game/Art/Props/lubricant_spray/lubricant_spray_1k/StaticMeshes/lubricant_spray_tape.lubricant_spray_tape"),
+		};
+		DiffusePath = TEXT("/Game/Art/Props/lubricant_spray/lubricant_spray_1k/Textures/lubricant_spray_diff.lubricant_spray_diff");
+		MetalRoughPath = TEXT("/Game/Art/Props/lubricant_spray/lubricant_spray_1k/Textures/lubricant_spray_metal-lubricant_spray_rough.lubricant_spray_metal-lubricant_spray_rough");
+		NormalPath = TEXT("/Game/Art/Props/lubricant_spray/lubricant_spray_1k/Textures/lubricant_spray_nor_gl.lubricant_spray_nor_gl");
+		Scale = 1.6f;
+		break;
+	}
+	if (PartPaths.IsEmpty()) { return; }
+
+	for (UStaticMeshComponent* Part : VisualPartComponents)
+	{
+		if (Part) { Part->DestroyComponent(); }
+	}
+	VisualPartComponents.Empty();
+
+	int32 Loaded = 0;
+	for (int32 Index = 0; Index < PartPaths.Num(); ++Index)
+	{
+		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, PartPaths[Index]);
+		if (!Mesh)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("PICKUP visual MISSING %s"), PartPaths[Index]);
+			continue;
+		}
+		UStaticMeshComponent* Comp = GrayboxMesh;
+		if (Index > 0)
+		{
+			Comp = NewObject<UStaticMeshComponent>(this);
+			Comp->SetupAttachment(GrayboxMesh);
+			Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			if (GetWorld()) { Comp->RegisterComponent(); }
+			VisualPartComponents.Add(Comp);
+		}
+		// Imported materials lack the Nanite usage flag; without this
+		// the renderer falls back to the default gray material. Set it
+		// before the mesh and dirty the render state: GrayboxMesh is
+		// already registered when SetItemDef/BeginPlay refresh runs.
+		Comp->SetForceDisableNanite(true);
+		Comp->SetStaticMesh(Mesh);
+		Comp->SetMobility(EComponentMobility::Movable);
+		Comp->MarkRenderStateDirty();
+		Comp->SetVisibility(!bCollected);
+		Comp->SetHiddenInGame(bCollected);
+		// The glTF import left these three MICs with BaseColorTexture =
+		// T_White_srgb (verified by Scripts/probe_pickup_materials.py),
+		// so the props rendered plain white. Bind the imported PBR
+		// textures explicitly through a dynamic instance.
+		// Explicit parent: without it CreateDynamicMaterialInstance
+		// reuses the previous RefreshVisual override (BeginPlay's
+		// medical MID stayed on the can/spray main component).
+		Comp->SetMaterial(0, Mesh->GetMaterial(0));
+		if (UMaterialInstanceDynamic* Mid = GetWorld()
+			? Comp->CreateDynamicMaterialInstance(0, Mesh->GetMaterial(0)) : nullptr)
+		{
+			if (UTexture2D* Tex = LoadObject<UTexture2D>(nullptr, DiffusePath))
+			{
+				Mid->SetTextureParameterValue(TEXT("BaseColorTexture"), Tex);
+				// First-spawn pickups otherwise render white until the
+				// diffuse mip streams in.
+				Tex->SetForceMipLevelsToBeResident(10.0f);
+			}
+			if (UTexture2D* Tex = LoadObject<UTexture2D>(nullptr, MetalRoughPath))
+			{
+				Mid->SetTextureParameterValue(TEXT("MetallicRoughnessTexture"), Tex);
+			}
+			if (UTexture2D* Tex = LoadObject<UTexture2D>(nullptr, NormalPath))
+			{
+				Mid->SetTextureParameterValue(TEXT("NormalTexture"), Tex);
+			}
+			// glTF metallic factor renders near-black under the night
+			// lighting; these are painted/rusted props, not bare metal.
+			Mid->SetScalarParameterValue(TEXT("MetallicFactor"), 0.1f);
+			Mid->SetScalarParameterValue(TEXT("RoughnessFactor"), 0.85f);
+		}
+		++Loaded;
+	}
+	if (Loaded > 0)
+	{
+		GrayboxMesh->SetRelativeScale3D(FVector(Scale));
+		UE_LOG(LogTemp, Warning, TEXT("PICKUP visual loaded %s parts=%d/%d"),
+			PartPaths[0], Loaded, PartPaths.Num());
+	}
 }
 
 void ANightmarePickupActor::MarkCollectedAndHide()
@@ -93,6 +289,23 @@ void ANightmarePickupActor::MarkCollectedAndHide()
 	{
 		GrayboxMesh->SetVisibility(false);
 		GrayboxMesh->SetHiddenInGame(true);
+	}
+	for (UStaticMeshComponent* Part : VisualPartComponents)
+	{
+		if (Part)
+		{
+			Part->SetVisibility(false);
+			Part->SetHiddenInGame(true);
+		}
+	}
+	if (EffectLabel)
+	{
+		EffectLabel->SetVisibility(false);
+		EffectLabel->SetHiddenInGame(true);
+	}
+	if (EffectGlow)
+	{
+		EffectGlow->SetVisibility(false);
 	}
 	if (TouchSphere)
 	{
@@ -190,5 +403,11 @@ void ANightmarePickupActor::OnTouchBeginOverlap(
 
 	UNightmareStaminaComponent* Stamina = Character->FindComponentByClass<UNightmareStaminaComponent>();
 	UNightmarePlayerEffectComponent* Effects = Character->FindComponentByClass<UNightmarePlayerEffectComponent>();
-	TryTouchApply(Stamina, Effects, Character);
+	if (TryTouchApply(Stamina, Effects, Character))
+	{
+		if (ANightmareDevCharacter* Player = Cast<ANightmareDevCharacter>(Character))
+		{
+			Player->NotifyTouchItemApplied(ItemDef);
+		}
+	}
 }

@@ -179,4 +179,9 @@ void ANightmareItemSpawner::Tick(float DeltaSeconds)
 	{
 		SpawnRolledPickups(Events);
 	}
+	// Guarantee respawn: keep at least InitialSpawnCount alive.
+	if (GetAlivePickupCount() < InitialSpawnCount)
+	{
+		SpawnRolledPickups(InitialSpawnCount - GetAlivePickupCount());
+	}
 }

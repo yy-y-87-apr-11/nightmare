@@ -2,6 +2,7 @@
 
 #include "NightmareArtSubsystem.h"
 
+#include "Components/BoxComponent.h"
 #include "Components/LightComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -22,6 +23,7 @@
 #include "Components/TextRenderComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "Engine/TextRenderActor.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNightmareArt, Log, All);
@@ -53,6 +55,146 @@ FLinearColor PaletteForLabel(const FString& Label, bool& bOutMatched)
 	if (Label.Contains(TEXT("IceBox"))) return FLinearColor(0.65f, 0.70f, 0.72f);         // ice box white-blue
 	bOutMatched = false;
 	return FLinearColor::White;
+}
+
+// Replacement visuals must block like the graybox they replaced.
+// Imported CC0 / generated meshes usually have no simple collision, so
+// enable complex-as-simple on the mesh AND (for imported props and
+// station parts) add an invisible bounds box: the box guarantees the
+// capsule is blocked even if the imported BodySetup has no cooked
+// simple geometry, the complex mesh keeps the shape honest.
+void EnableBlockingCollision(UPrimitiveComponent* Comp, bool bUseComplexAsSimple)
+{
+	if (!Comp)
+	{
+		return;
+	}
+	if (bUseComplexAsSimple)
+	{
+		if (UStaticMeshComponent* MeshComp = Cast<UStaticMeshComponent>(Comp))
+		{
+			if (UStaticMesh* Mesh = MeshComp->GetStaticMesh())
+			{
+				if (UBodySetup* Body = Mesh->GetBodySetup())
+				{
+					Body->CollisionTraceFlag = CTF_UseComplexAsSimple;
+				}
+				else
+				{
+					UE_LOG(LogNightmareArt, Warning,
+						TEXT("ART COLLISION no BodySetup on %s (bounds box still blocks)"),
+						*Mesh->GetName());
+				}
+			}
+		}
+	}
+	Comp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	Comp->SetCollisionObjectType(ECC_WorldStatic);
+	Comp->SetCollisionResponseToAllChannels(ECR_Block);
+	Comp->SetCanEverAffectNavigation(false);
+	Comp->RecreatePhysicsState();
+}
+
+// Invisible blocking box matching a mesh's local bounds. HalfExtentXY
+// > 0 overrides the XY footprint (street lamp: pole column instead of
+// the full arm bounds, which would be an invisible wall in mid-air).
+UBoxComponent* AddBoundsCollisionBox(AActor* Actor, const FBoxSphereBounds& Bounds,
+	const FVector2D& HalfExtentXY = FVector2D::ZeroVector)
+{
+	if (!Actor)
+	{
+		return nullptr;
+	}
+	// Never box a whole-building-sized mesh: if an import ever merges
+	// the station into one mesh, its bounds box would seal the door and
+	// broken window. Large flat parts (lot, road, canopy deck) and tall
+	// narrow parts (lamp pole) still get boxes; a merged building
+	// relies on its complex-as-simple mesh collision alone.
+	if (Bounds.BoxExtent.Z * 2.0f > 300.0f
+		&& FMath::Max(Bounds.BoxExtent.X, Bounds.BoxExtent.Y) * 2.0f > 2500.0f)
+	{
+		UE_LOG(LogNightmareArt, Warning,
+			TEXT("ART COLLISION bounds box skipped for building-sized mesh extent=%s"),
+			*(Bounds.BoxExtent * 2.0f).ToCompactString());
+		return nullptr;
+	}
+	UBoxComponent* Box = NewObject<UBoxComponent>(Actor, TEXT("BoundsCollision"));
+	Box->SetMobility(EComponentMobility::Movable);
+	FVector Extent = Bounds.BoxExtent;
+	FVector Centre = Bounds.Origin;
+	if (HalfExtentXY.X > 0.0f && HalfExtentXY.Y > 0.0f)
+	{
+		Extent.X = HalfExtentXY.X;
+		Extent.Y = HalfExtentXY.Y;
+		Centre.X = 0.0f;
+		Centre.Y = 0.0f;
+	}
+	// Guard against degenerate (flat) bounds producing a zero box.
+	Extent.X = FMath::Max(Extent.X, 2.0f);
+	Extent.Y = FMath::Max(Extent.Y, 2.0f);
+	Extent.Z = FMath::Max(Extent.Z, 2.0f);
+	Box->SetBoxExtent(Extent);
+	if (USceneComponent* Root = Actor->GetRootComponent())
+	{
+		Box->SetupAttachment(Root);
+	}
+	Box->SetRelativeLocation(Centre);
+	Box->SetVisibility(false);
+	Box->SetHiddenInGame(true);
+	Actor->AddInstanceComponent(Box);
+	Box->RegisterComponent();
+	EnableBlockingCollision(Box, false);
+	return Box;
+}
+
+// Station sub-meshes that must stay passable so the door and the broken
+// east window remain entries. The generated station parts are unnamed
+// (geometry_N), so classify by local bounds size/height (cm, from
+// Scripts/build_station.py): open door leaf, broken-window upper pane
+// and shards, door window, pump screens, handle/hose, road paint.
+// Everything else (walls, intact glass, shelves, pumps, canopy, lot)
+// blocks.
+bool IsStationPassThroughPart(const UStaticMesh* Mesh)
+{
+	if (!Mesh)
+	{
+		return true;
+	}
+	const FBoxSphereBounds Bounds = Mesh->GetBounds();
+	const FVector Full = Bounds.BoxExtent * 2.0f;
+	const float CentreZ = Bounds.Origin.Z;
+	const float MinHorizontal = FMath::Min(Full.X, Full.Y);
+	const float MaxHorizontal = FMath::Max(Full.X, Full.Y);
+
+	// Road paint lines lying on the asphalt.
+	if (Full.Z <= 6.0f && CentreZ < 20.0f)
+	{
+		return true;
+	}
+	// Small fittings at body height: window shards, door window, pump
+	// screens, door handle, pump hose. (Column bases sit lower, pump
+	// heads higher, shelf goods are wider: all still block.)
+	if (Full.X < 110.0f && Full.Y < 110.0f && Full.Z < 110.0f
+		&& CentreZ >= 60.0f && CentreZ <= 180.0f)
+	{
+		return true;
+	}
+	// Open door leaf (thin, tall, door-width), swung inside the frame.
+	if (Full.Z > 200.0f && MinHorizontal < 15.0f
+		&& MaxHorizontal >= 100.0f && MaxHorizontal <= 170.0f)
+	{
+		return true;
+	}
+	// Broken east window: remaining upper glass pane. Its lower edge is
+	// below head height, so blocking it would seal the broken-window
+	// entry. Intact west glass is full height and still blocks.
+	if (MaxHorizontal >= 380.0f && MaxHorizontal <= 500.0f
+		&& MinHorizontal < 15.0f && Full.Z >= 60.0f && Full.Z <= 100.0f
+		&& CentreZ >= 150.0f && CentreZ <= 230.0f)
+	{
+		return true;
+	}
+	return false;
 }
 } // namespace
 
@@ -246,7 +388,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	}
 
 	// Batch 2: canopy lights, sign text, and set dressing props.
-	// All spawned at runtime, NoCollision, original fictional signage.
+	// All spawned at runtime with blocking collision, original fictional signage.
 	auto SpawnProp = [&](const TCHAR* MeshPath, const FVector& Loc, const FVector& Scale,
 		const FLinearColor& Color, const FRotator& Rot = FRotator::ZeroRotator)
 	{
@@ -258,7 +400,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		AActor* Prop = World->SpawnActor<AActor>(AActor::StaticClass(), Loc, Rot);
 		UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(Prop);
 		Comp->SetStaticMesh(Mesh);
-		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		EnableBlockingCollision(Comp, false);
 		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(BaseMaterial, this);
 		Mid->SetVectorParameterValue(TEXT("Color"), Color);
 		Comp->SetMaterial(0, Mid);
@@ -288,20 +430,24 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	}
 
 
-	// CC0 prop models (Poly Haven), NoCollision set dressing.
-	auto SpawnModel = [&](const TCHAR* MeshPath, const FVector& Loc, float Scale = 1.0f, float Yaw = 0.0f)
+	// CC0 prop models (Poly Haven): fence/barrels/shelf/car/lamp etc.
+	// block the capsule like the graybox they replaced.
+	auto SpawnModel = [&](const TCHAR* MeshPath, const FVector& Loc, float Scale = 1.0f, float Yaw = 0.0f,
+		const FVector2D& CollisionHalfExtentXY = FVector2D::ZeroVector)
 	{
 		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
 		if (!Mesh) { UE_LOG(LogNightmareArt, Warning, TEXT("PROP MISSING %s"), MeshPath); return; }
-		UE_LOG(LogNightmareArt, Display, TEXT("PROP %s bounds=%s"), MeshPath, *Mesh->GetBounds().BoxExtent.ToString());
+		UE_LOG(LogNightmareArt, Display, TEXT("PROP %s origin=%s bounds=%s"), MeshPath, *Mesh->GetBounds().Origin.ToString(), *Mesh->GetBounds().BoxExtent.ToString());
 		FVector SpawnLoc = Loc; SpawnLoc.Z -= (Mesh->GetBounds().Origin.Z - Mesh->GetBounds().BoxExtent.Z) * Scale;
 		AStaticMeshActor* Prop = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), SpawnLoc, FRotator(0, Yaw, 0));
 		if (!Prop) return;
 		Prop->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
 		Prop->GetStaticMeshComponent()->SetStaticMesh(Mesh);
 		Prop->GetStaticMeshComponent()->SetVisibility(true);
-		Prop->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		EnableBlockingCollision(Prop->GetStaticMeshComponent(), true);
 		Prop->SetActorScale3D(FVector(Scale));
+		// Bounds box is in local space; actor scale applies on top.
+		AddBoundsCollisionBox(Prop, Mesh->GetBounds(), CollisionHalfExtentXY);
 	};
 	SpawnModel(TEXT("/Game/Art/Props/Barrel_01/Barrel_01_1k/StaticMeshes/Barrel_01_1k.Barrel_01_1k"), FVector(-650, -650, 100));
 	SpawnModel(TEXT("/Game/Art/Props/Barrel_01/Barrel_01_1k/StaticMeshes/Barrel_01_1k.Barrel_01_1k"), FVector(-560, -620, 100), 1.0f, 70.0f);
@@ -316,9 +462,76 @@ void UNightmareArtSubsystem::ApplyArtPass()
 
 
 	SpawnModel(TEXT("/Game/Art/Props/covered_car/covered_car_1k/StaticMeshes/covered_car.covered_car"), FVector(-950, -950, 100), 1.0f, 35.0f);
-	SpawnModel(TEXT("/Game/Art/Props/street_lamp_01/street_lamp_01_1k/StaticMeshes/street_lamp_01_1k.street_lamp_01_1k"), FVector(-1050, -450, 100));
-	SpawnModel(TEXT("/Game/Art/Props/street_lamp_01/street_lamp_01_1k/StaticMeshes/street_lamp_01_1k.street_lamp_01_1k"), FVector(1050, -450, 100), 1.0f, 180.0f);
-	SpawnModel(TEXT("/Game/Art/Props/modular_chainlink_fence/modular_chainlink_fence_1k/StaticMeshes/modular_chainlink_fence.modular_chainlink_fence"), FVector(0, 1150, 100));
+	SpawnModel(TEXT("/Game/Art/Props/street_lamp_01/street_lamp_01_1k/StaticMeshes/street_lamp_01_1k.street_lamp_01_1k"), FVector(-1050, -450, 100), 1.0f, 0.0f, FVector2D(25.0f, 25.0f));
+	SpawnModel(TEXT("/Game/Art/Props/street_lamp_01/street_lamp_01_1k/StaticMeshes/street_lamp_01_1k.street_lamp_01_1k"), FVector(1050, -450, 100), 1.0f, 180.0f, FVector2D(25.0f, 25.0f));
+	// Chainlink fence L-shape behind store: back row + side row.
+	// Panel geometry comes from the imported mesh bounds, not a guessed
+	// 200cm step: width = 2*Extent.X (~93cm), and the mesh origin is
+	// offset from the panel centre, so each actor location compensates
+	// the rotated bounds origin. Spacing = panel width, bottom on the
+	// lot pad (Z=100), one yaw per row.
+	{
+		const TCHAR* FencePath = TEXT("/Game/Art/Props/modular_chainlink_fence/modular_chainlink_fence_1k/StaticMeshes/modular_chainlink_fence.modular_chainlink_fence");
+		UStaticMesh* FenceMesh = LoadObject<UStaticMesh>(nullptr, FencePath);
+		if (!FenceMesh)
+		{
+			UE_LOG(LogNightmareArt, Warning, TEXT("FENCE MISSING %s"), FencePath);
+		}
+		else
+		{
+			const FBoxSphereBounds B = FenceMesh->GetBounds();
+			const float PanelWidth = 2.0f * B.BoxExtent.X;
+			const float GroundZ = 100.0f;
+			const float BackY = 1150.0f;
+			const int32 BackCount = 17; // ~17*93cm spans the old +/-800 row
+			const int32 SideCount = 8;
+			UE_LOG(LogNightmareArt, Display,
+				TEXT("FENCE bounds origin=%s extent=%s panelWidth=%.2f height=%.2f back=%d side=%d"),
+				*B.Origin.ToString(), *B.BoxExtent.ToString(),
+				PanelWidth, 2.0f * B.BoxExtent.Z, BackCount, SideCount);
+			auto SpawnFencePanel = [&](const FVector& CentreXY, float Yaw, const TCHAR* Row, int32 Index)
+			{
+				const FVector RotatedOrigin = FRotator(0.0f, Yaw, 0.0f).RotateVector(
+					FVector(B.Origin.X, B.Origin.Y, 0.0f));
+				const FVector Loc(CentreXY.X - RotatedOrigin.X,
+					CentreXY.Y - RotatedOrigin.Y,
+					GroundZ - (B.Origin.Z - B.BoxExtent.Z));
+				AStaticMeshActor* Panel = World->SpawnActor<AStaticMeshActor>(
+					AStaticMeshActor::StaticClass(), Loc, FRotator(0.0f, Yaw, 0.0f));
+				if (!Panel) { return; }
+				UStaticMeshComponent* Comp = Panel->GetStaticMeshComponent();
+				Comp->SetMobility(EComponentMobility::Movable);
+				// Wire material is translucent and lacks the Nanite usage
+				// flag; Nanite rendering replaced it with the default
+				// opaque gray material (solid door-panel look).
+				Comp->SetForceDisableNanite(true);
+				Comp->SetStaticMesh(FenceMesh);
+				Comp->SetVisibility(true);
+				EnableBlockingCollision(Comp, true);
+				AddBoundsCollisionBox(Panel, FenceMesh->GetBounds());
+				Comp->MarkRenderStateDirty();
+				if (Index == 0)
+				{
+					UE_LOG(LogNightmareArt, Display,
+						TEXT("FENCE %s first centre=%s actor=%s worldOrigin=%s worldExtent=%s bottomZ=%.1f"),
+						Row, *CentreXY.ToString(), *Loc.ToString(),
+						*Comp->Bounds.Origin.ToString(), *Comp->Bounds.BoxExtent.ToString(),
+						Comp->Bounds.Origin.Z - Comp->Bounds.BoxExtent.Z);
+				}
+			};
+			for (int32 i = 0; i < BackCount; ++i)
+			{
+				const float X = (i - (BackCount - 1) * 0.5f) * PanelWidth;
+				SpawnFencePanel(FVector(X, BackY, 0.0f), 0.0f, TEXT("back"), i);
+			}
+			const float SideX = BackCount * 0.5f * PanelWidth;
+			for (int32 i = 0; i < SideCount; ++i)
+			{
+				const float Y = BackY - (i + 0.5f) * PanelWidth;
+				SpawnFencePanel(FVector(SideX, Y, 0.0f), 90.0f, TEXT("side"), i);
+			}
+		}
+	}
 	SpawnModel(TEXT("/Game/Art/Props/rollershutter_door/rollershutter_door_1k/StaticMeshes/rollershutter_door_graffiti.rollershutter_door_graffiti"), FVector(620, 120, 100), 1.0f, 180.0f);
 
 
@@ -368,6 +581,8 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		TArray<FAssetData> Assets;
 		AR.GetAssetsByPath(FName("/Game/Art/Props/bayou_station"), Assets, true);
 		int32 SpawnedStation = 0;
+		int32 BlockedStation = 0;
+		int32 PassThroughStation = 0;
 		for (const FAssetData& AD : Assets)
 		{
 			if (AD.AssetClassPath.GetAssetName() != FName("StaticMesh")) { continue; }
@@ -375,9 +590,34 @@ void UNightmareArtSubsystem::ApplyArtPass()
 			if (!Mesh) { continue; }
 			FActorSpawnParameters Params; Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 			AStaticMeshActor* A = World->SpawnActor<AStaticMeshActor>(FVector(0, 0, 100), FRotator(0, 0, 0), Params);
-			if (A) { A->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable); A->GetStaticMeshComponent()->SetStaticMesh(Mesh); A->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision); A->GetStaticMeshComponent()->SetVisibility(true); ++SpawnedStation; }
+			if (A)
+			{
+				UStaticMeshComponent* Comp = A->GetStaticMeshComponent();
+				Comp->SetMobility(EComponentMobility::Movable);
+				Comp->SetStaticMesh(Mesh);
+				Comp->SetVisibility(true);
+				if (IsStationPassThroughPart(Mesh))
+				{
+					// Door leaf / broken-window pane+shards / small
+					// fittings / road paint stay passable.
+					Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+					++PassThroughStation;
+					UE_LOG(LogNightmareArt, Display,
+						TEXT("ART STATION PASS-THROUGH %s extent=%s centreZ=%.0f"),
+						*Mesh->GetName(), *(Mesh->GetBounds().BoxExtent * 2.0f).ToCompactString(),
+						Mesh->GetBounds().Origin.Z);
+				}
+				else
+				{
+					EnableBlockingCollision(Comp, true);
+					AddBoundsCollisionBox(A, Mesh->GetBounds());
+					++BlockedStation;
+				}
+				++SpawnedStation;
+			}
 		}
-		UE_LOG(LogTemp, Log, TEXT("ART STATION spawned=%d assets=%d"), SpawnedStation, Assets.Num());
+		UE_LOG(LogTemp, Log, TEXT("ART STATION spawned=%d assets=%d blocked=%d passThrough=%d"),
+			SpawnedStation, Assets.Num(), BlockedStation, PassThroughStation);
 	}
 
 	// Canopy underside lights so the pump area reads at dusk.

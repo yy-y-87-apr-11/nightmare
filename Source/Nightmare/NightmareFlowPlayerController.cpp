@@ -10,6 +10,10 @@
 #include "NightmareFlowGameMode.h"
 #include "NightmareGameInstance.h"
 #include "NightmareMainMenuWidget.h"
+#include "NightmareMultiplayerMenuWidget.h"
+#include "NightmareGameState.h"
+#include "NightmareOnlineSessionSubsystem.h"
+#include "Engine/GameInstance.h"
 #include "NightmareMatchComponent.h"
 
 ANightmareFlowPlayerController::ANightmareFlowPlayerController()
@@ -40,12 +44,18 @@ void ANightmareFlowPlayerController::BeginPlay()
 
 	FailPopupState = NewObject<UNightmareFailPopupState>(this, TEXT("FailPopupState"));
 
-	if (ANightmareFlowGameMode* FlowGM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
+	if (IsLocalController())
 	{
-		if (FlowGM->GetFlowPhase() == ENightmareFlowPhase::MainMenu)
+		ENightmareFlowPhase Phase = ENightmareFlowPhase::MainMenu;
+		if (ANightmareFlowGameMode* FlowGM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
 		{
-			EnterMainMenuState();
+			Phase = FlowGM->GetFlowPhase();
 		}
+		else if (const ANightmareGameState* GS = GetWorld() ? GetWorld()->GetGameState<ANightmareGameState>() : nullptr)
+		{
+			Phase = GS->FlowPhase;
+		}
+		SyncUiToPhase(Phase);
 	}
 }
 
@@ -53,6 +63,16 @@ void ANightmareFlowPlayerController::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
+	if (IsLocalController() && !HasAuthority())
+	{
+		if (const ANightmareGameState* GS = GetWorld() ? GetWorld()->GetGameState<ANightmareGameState>() : nullptr)
+		{
+			if (!bHasSyncedPhase || GS->FlowPhase != LastSyncedPhase)
+			{
+				SyncUiToPhase(GS->FlowPhase);
+			}
+		}
+	}
 	if (!bFailPopupVisible)
 	{
 		TryDetectMatchFailed();
@@ -88,6 +108,8 @@ void ANightmareFlowPlayerController::EnsureMainMenuWidget()
 
 	MainMenuWidget->OnStartGameClicked.AddDynamic(this, &ANightmareFlowPlayerController::HandleStartGameClicked);
 	MainMenuWidget->OnQuitGameClicked.AddDynamic(this, &ANightmareFlowPlayerController::HandleQuitGameClicked);
+	MainMenuWidget->OnMultiplayerClicked.AddDynamic(this, &ANightmareFlowPlayerController::HandleMultiplayerClicked);
+	MainMenuWidget->OnCompanionCountChanged.AddDynamic(this, &ANightmareFlowPlayerController::HandleCompanionCountChanged);
 }
 
 void ANightmareFlowPlayerController::EnsureFailPopupWidget()
@@ -174,10 +196,14 @@ void ANightmareFlowPlayerController::ShowFailPopup()
 		return;
 	}
 
-	if (const ANightmareFlowGameMode* FlowGM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
 	{
+		ENightmareFlowPhase Phase = LastSyncedPhase;
+		if (const ANightmareFlowGameMode* FlowGM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
+		{
+			Phase = FlowGM->GetFlowPhase();
+		}
 		FailPopupWidget->SetTitleText(FText::FromString(
-			FlowGM->GetFlowPhase() == ENightmareFlowPhase::WonPopup ? TEXT("生存成功") : TEXT("體力歸零")));
+			Phase == ENightmareFlowPhase::WonPopup ? TEXT("生存成功") : TEXT("體力歸零")));
 	}
 	FailPopupState->Open();
 	FailPopupWidget->RefreshCountdown(FailPopupState->GetDisplayCountdownSeconds());
@@ -239,6 +265,10 @@ bool ANightmareFlowPlayerController::IsFailPopupVisible() const
 
 void ANightmareFlowPlayerController::TryDetectMatchFailed()
 {
+	if (!HasAuthority())
+	{
+		return; // Host authority: clients never decide fail/win locally.
+	}
 	const ANightmareFlowGameMode* FlowGM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr;
 	const ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(GetPawn());
 	const UNightmareMatchComponent* Match = DevChar ? DevChar->GetNightmareMatch() : nullptr;
@@ -260,13 +290,7 @@ void ANightmareFlowPlayerController::TryDetectMatchFailed()
 	}
 }
 
-void ANightmareFlowPlayerController::HandleStartGameClicked()
-{
-	if (ANightmareFlowGameMode* FlowGM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
-	{
-		FlowGM->StartGameplay(this);
-	}
-}
+void ANightmareFlowPlayerController::HandleStartGameClicked() { ServerRequestStartGameplay(); }
 
 void ANightmareFlowPlayerController::HandleQuitGameClicked()
 {
@@ -280,18 +304,129 @@ void ANightmareFlowPlayerController::HandleQuitGameClicked()
 	}
 }
 
-void ANightmareFlowPlayerController::HandleContinueClicked()
-{
-	if (ANightmareFlowGameMode* FlowGM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
-	{
-		FlowGM->RestartRound(this);
-	}
-}
+void ANightmareFlowPlayerController::HandleContinueClicked() { ServerRequestRestartRound(); }
 
 void ANightmareFlowPlayerController::HandleReturnToMenuClicked()
 {
-	if (ANightmareFlowGameMode* FlowGM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
+	if (!HasAuthority())
 	{
-		FlowGM->ReturnToMainMenu(this);
+		// Client leaves the room and returns to its own menu.
+		if (UGameInstance* GI = GetGameInstance())
+		{
+			if (UNightmareOnlineSessionSubsystem* Net = GI->GetSubsystem<UNightmareOnlineSessionSubsystem>())
+			{
+				Net->LeaveRoom();
+			}
+		}
+		ClientTravel(TEXT("/Game/Map/L_Dev"), ETravelType::TRAVEL_Absolute);
+		return;
+	}
+	ServerRequestReturnToMenu();
+}
+
+// --- Host-authority RPCs: only the host's own PC may drive flow. ---
+static bool IsHostPlayer(const APlayerController* PC)
+{
+	// Standalone/listen-server host PC is local on the authority; remote
+	// clients' PCs on the server are not local controllers.
+	return PC && PC->HasAuthority() && PC->IsLocalController();
+}
+void ANightmareFlowPlayerController::ServerRequestStartGameplay_Implementation()
+{
+	if (!IsHostPlayer(this)) { return; }
+	if (ANightmareFlowGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
+	{
+		GM->StartGameplay(this);
+	}
+}
+void ANightmareFlowPlayerController::ServerRequestRestartRound_Implementation()
+{
+	if (!IsHostPlayer(this)) { return; }
+	if (ANightmareFlowGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
+	{
+		GM->RestartRound(this);
+	}
+}
+void ANightmareFlowPlayerController::ServerRequestReturnToMenu_Implementation()
+{
+	if (!IsHostPlayer(this)) { return; }
+	if (ANightmareFlowGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
+	{
+		GM->ReturnToMainMenu(this);
+	}
+}
+void ANightmareFlowPlayerController::ClientSyncFlowPhase_Implementation(ENightmareFlowPhase Phase)
+{
+	SyncUiToPhase(Phase);
+}
+void ANightmareFlowPlayerController::ClientEnterSpectator_Implementation()
+{
+	bSpectating = true;
+	HideFailPopup();
+	if (MainMenuWidget) { MainMenuWidget->SetVisibility(ESlateVisibility::Collapsed); }
+	bMainMenuVisible = false;
+	SetUiInputMode(false);
+	if (GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(9101, 6.0f, FColor::Cyan,
+			TEXT("體力歸零：觀察者模式（WASD 飛行、Space 上升、Ctrl 下降）"));
+	}
+}
+void ANightmareFlowPlayerController::SyncUiToPhase(ENightmareFlowPhase Phase)
+{
+	LastSyncedPhase = Phase;
+	bHasSyncedPhase = true;
+	if (!IsLocalController()) { return; }
+	switch (Phase)
+	{
+	case ENightmareFlowPhase::MainMenu:
+		bSpectating = false;
+		HideFailPopup();
+		EnterMainMenuState();
+		break;
+	case ENightmareFlowPhase::Playing:
+		bSpectating = false;
+		HideFailPopup();
+		ExitMainMenuState();
+		if (MultiplayerWidget) { MultiplayerWidget->SetVisibility(ESlateVisibility::Collapsed); }
+		break;
+	case ENightmareFlowPhase::FailedPopup:
+	case ENightmareFlowPhase::WonPopup:
+		ShowFailPopup();
+		break;
+	}
+}
+void ANightmareFlowPlayerController::EnsureMultiplayerWidget()
+{
+	if (MultiplayerWidget) { return; }
+	MultiplayerWidget = CreateWidget<UNightmareMultiplayerMenuWidget>(this, UNightmareMultiplayerMenuWidget::StaticClass());
+	if (MultiplayerWidget)
+	{
+		MultiplayerWidget->OnBackClicked.AddDynamic(this, &ANightmareFlowPlayerController::HandleMultiplayerBackClicked);
+	}
+}
+void ANightmareFlowPlayerController::HandleMultiplayerClicked()
+{
+	EnsureMultiplayerWidget();
+	if (!MultiplayerWidget) { return; }
+	if (MainMenuWidget) { MainMenuWidget->SetVisibility(ESlateVisibility::Collapsed); }
+	if (!MultiplayerWidget->IsInViewport()) { MultiplayerWidget->AddToViewport(110); }
+	MultiplayerWidget->SetVisibility(ESlateVisibility::Visible);
+	MultiplayerWidget->RefreshRooms();
+	SetUiInputMode(true);
+}
+void ANightmareFlowPlayerController::HandleMultiplayerBackClicked()
+{
+	if (MultiplayerWidget) { MultiplayerWidget->SetVisibility(ESlateVisibility::Collapsed); }
+	EnterMainMenuState();
+}
+
+void ANightmareFlowPlayerController::HandleCompanionCountChanged(int32 Count)
+{
+	// Host setting: applies on the authority; team cap enforced at spawn
+	// (players + NPC <= 4, humans joining later despawn their slot's NPC).
+	if (ANightmareFlowGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
+	{
+		GM->SetCompanionCount(Count);
 	}
 }

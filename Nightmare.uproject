@@ -2,7 +2,7 @@
 	"FileVersion": 3,
 	"EngineAssociation": "5.8",
 	"Category": "",
-	"Description": "Nightmare — UE5 loop-engineering game project",
+	"Description": "Nightmare \u2014 UE5 loop-engineering game project",
 	"Modules": [
 		{
 			"Name": "Nightmare",
@@ -17,6 +17,22 @@
 		},
 		{
 			"Name": "EditorScriptingUtilities",
+			"Enabled": true
+		},
+		{
+			"Name": "OnlineSubsystem",
+			"Enabled": true
+		},
+		{
+			"Name": "OnlineSubsystemSteam",
+			"Enabled": true
+		},
+		{
+			"Name": "SteamSockets",
+			"Enabled": true
+		},
+		{
+			"Name": "SteamShared",
 			"Enabled": true
 		}
 	]
