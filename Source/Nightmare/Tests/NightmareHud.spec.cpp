@@ -80,6 +80,19 @@ void FNightmareHudSpec::Define()
 		});
 	});
 
+	Describe("gothic HUD palette", [this]()
+	{
+		It("stamina reads blood-red, selected frame aged brass", [this]()
+		{
+			const FLinearColor Head = UNightmareHudLayout::HeadFillColor();
+			TestTrue(TEXT("blood red dominant"), Head.R > Head.G * 3.0f && Head.R > Head.B * 3.0f);
+			const FLinearColor Frame = UNightmareHudLayout::InventoryFrameColor(true, true);
+			TestTrue(TEXT("brass warm"), Frame.R > Frame.G && Frame.G > Frame.B);
+			const FLinearColor Fill = UNightmareHudLayout::OccupiedInventoryFillColor(ENightmareItemEffectType::Stamina);
+			TestTrue(TEXT("fill muted dark"), Fill.R < 0.35f && Fill.G < 0.35f && Fill.B < 0.35f);
+		});
+	});
+
 	Describe("UNightmareHudLayout inventory slots", [this]()
 	{
 		It("marks empty slots unoccupied and occupied after pickup", [this]()

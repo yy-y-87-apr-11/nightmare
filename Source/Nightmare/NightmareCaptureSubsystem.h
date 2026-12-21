@@ -46,6 +46,9 @@ private:
 	bool bAnimRow = false;
 	bool bCompanionRow = false;
 	bool bCompanionRowSpawned = false;
+	bool bWeaponRow = false;
+	bool bWeaponFired = false;
+	bool bWeaponRolled = false;
 	// NIGHTMARE_CAPTURE_NOFOG=1: verification shots (e.g. fence top-down)
 	// where the gameplay fog density would hide the subject.
 	bool bNoFog = false;
@@ -55,6 +58,8 @@ private:
 	bool bHudShot = false;
 	bool bHudSetup = false;
 	bool bHudShotRequested = false;
+	bool bMenuShot = false;
+	bool bMenuShotRequested = false;
 	float HudShotAt = 0.0f;
 	bool bAnimRowSpawned = false;
 	bool bPickupRowSpawned = false;
@@ -64,6 +69,7 @@ private:
 	// NIGHTMARE_CAPTURE_DELAY: seconds before capture (default 5);
 	// varying it samples different locomotion-cycle phases.
 	float CaptureDelay = 5.0f;
+	float RollCaptureOffset = 0.33f; // seconds before capture to start roll
 	FString CapturePath;
 	FVector CaptureLocation = FVector(-2500.0f, -2500.0f, 1500.0f);
 	FRotator CaptureRotation = FRotator(-30.0f, 45.0f, 0.0f);

@@ -23,6 +23,7 @@
 #include "NightmareProjectileActor.h"
 #include "NightmareStaminaComponent.h"
 #include "NightmareSkeletalAnim.h"
+#include "NightmareWeaponComponent.h"
 
 ANightmareCompanionActor::ANightmareCompanionActor()
 {
@@ -89,6 +90,8 @@ ANightmareCompanionActor::ANightmareCompanionActor()
 			*(FString(Base) + TEXT("Human_shoes01.Human_shoes01")));
 		AnimIdle = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedIdle.survivor_suitedIdle")));
 		AnimWalk = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedWalk.survivor_suitedWalk")));
+		AnimAim = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedAim.survivor_suitedAim")));
+		AnimAimWalk = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedAimWalk.survivor_suitedAimWalk")));
 		if (BodyAsset && ClothingAsset && ShoesAsset && AnimIdle && AnimWalk)
 		{
 			bSkeletalVisual = true;
@@ -111,6 +114,7 @@ ANightmareCompanionActor::ANightmareCompanionActor()
 				Follower->SetVisibility(true);
 			}
 			ApplySlotTint();
+			Weapon = CreateDefaultSubobject<UNightmareWeaponComponent>(TEXT("NightmareWeapon"));
 		}
 		else
 		{
@@ -122,6 +126,10 @@ ANightmareCompanionActor::ANightmareCompanionActor()
 void ANightmareCompanionActor::BeginPlay()
 {
 	Super::BeginPlay();
+	if (bSkeletalVisual && Weapon)
+	{
+		Weapon->AttachToHand(GetMesh());
+	}
 	// Spawn Z comes from the leader (safe spawn Z=220, feet ~32cm over
 	// the lot pad). Snap the capsule onto the ground below so the
 	// companion starts grounded instead of hovering/falling in.
@@ -391,8 +399,16 @@ void ANightmareCompanionActor::TryShootAt(ANightmareEnemyActor* Enemy)
 	{
 		return;
 	}
-	const FVector Muzzle = GetActorLocation() + FVector(0.0f, 0.0f, 60.0f);
+	const FVector Muzzle = (Weapon && Weapon->IsAttached())
+		? Weapon->GetMuzzleLocation()
+		: GetActorLocation() + FVector(0.0f, 0.0f, 60.0f);
 	const FVector Direction = (Enemy->GetActorLocation() - Muzzle).GetSafeNormal();
+	// Face the target so the aim pose + rifle point at the enemy.
+	SetActorRotation(FRotator(0.0f, Direction.Rotation().Yaw, 0.0f));
+	if (Weapon)
+	{
+		Weapon->PlayFireFX(Direction);
+	}
 	if (Direction.IsNearlyZero())
 	{
 		return;
@@ -403,7 +419,7 @@ void ANightmareCompanionActor::TryShootAt(ANightmareEnemyActor* Enemy)
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	ANightmareProjectileActor* Projectile = World->SpawnActor<ANightmareProjectileActor>(
 		ANightmareProjectileActor::StaticClass(),
-		Muzzle + Direction * 80.0f,
+		Muzzle + Direction * 20.0f,
 		Direction.Rotation(),
 		Params);
 	if (!Projectile)
@@ -426,12 +442,12 @@ void ANightmareCompanionActor::UpdateSkeletalAnimation()
 		return;
 	}
 	const float Speed = GetVelocity().Size2D();
-	UAnimSequence* Clip = AnimIdle;
+	UAnimSequence* Clip = AnimAim ? AnimAim : AnimIdle;
 	float PlayRate = 1.0f;
 	if (Speed >= 20.0f)
 	{
 		// CMU mocap Walk clip at higher rate for run (same as player).
-		Clip = AnimWalk;
+		Clip = AnimAimWalk ? AnimAimWalk : AnimWalk;
 		PlayRate = FMath::Clamp(Speed / 220.0f, 0.6f, 2.2f);
 	}
 	UAnimSequence* Current = CurrentAnim;

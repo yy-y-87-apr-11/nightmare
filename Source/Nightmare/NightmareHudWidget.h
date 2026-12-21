@@ -26,6 +26,8 @@ public:
 	/** Transient pickup/use toast (bottom-center, fades out). */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|HUD")
 	void ShowToast(const FString& Text, const FLinearColor& Color);
+	/** Centre hitmarker flash when a projectile hits an enemy. */
+	void ShowHitmarker();
 
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
@@ -49,6 +51,11 @@ protected:
 	TArray<TObjectPtr<UTextBlock>> StatusGlyphTexts;
 	TArray<TObjectPtr<UTextBlock>> StatusCaptionTexts;
 
+	UPROPERTY()
+	TObjectPtr<UTextBlock> CrosshairText;
+	UPROPERTY()
+	TObjectPtr<UTextBlock> HitmarkerText;
+	float HitmarkerTimeRemaining = 0.0f;
 	UPROPERTY()
 	TObjectPtr<UBorder> ToastBackdrop;
 	UPROPERTY()

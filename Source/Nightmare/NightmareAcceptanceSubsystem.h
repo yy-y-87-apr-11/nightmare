@@ -34,6 +34,7 @@ private:
 		WaitPlaying,
 		WaitCompanionItem,
 		WaitCompanionJump,
+		WaitWeaponRoll,
 		DrainToFail1,
 		WaitPopup1,
 		CheckFrozen,
@@ -75,4 +76,7 @@ private:
 	int32 CompanionUsedBaseline = 0;
 	bool bCompanionJumpSetup = false;
 	int32 CompanionJumpBaseline = 0;
+	bool bWeaponRollSetup = false;
+	bool bRollTuckChecked = false;
+	FVector RollStartLocation = FVector::ZeroVector;
 };

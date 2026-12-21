@@ -15,6 +15,7 @@ class ANightmarePickupActor;
 class UNightmareStaminaComponent;
 class UNightmarePlayerEffectComponent;
 class UNightmareInventoryComponent;
+class UNightmareWeaponComponent;
 
 /**
  * Companion movement behaviour, decided every tick in strict priority
@@ -230,6 +231,9 @@ private:
 	UPROPERTY() TObjectPtr<USkeletalMeshComponent> ShoesMesh;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimIdle;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimWalk;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimAim;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimAimWalk;
+	UPROPERTY() TObjectPtr<UNightmareWeaponComponent> Weapon;
 	UPROPERTY() TObjectPtr<UAnimSequence> CurrentAnim;
 	bool bSkeletalVisual = false;
 	float ShootCooldown = 0.0f;

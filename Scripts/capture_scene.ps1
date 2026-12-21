@@ -18,7 +18,13 @@ param(
     [switch]$Companions,
     # HUD viewport screenshot: filled inventory + toast (UMG).
     [switch]$Hud,
-    [double]$Delay = 5.0
+    [switch]$Weapon,
+    [switch]$WeaponPose,
+    [switch]$Menu,
+    [int]$ResX = 0,
+    [int]$ResY = 0,
+    [double]$Delay = 5.0,
+    [double]$RollOffset = 0.33
 )
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -65,16 +71,35 @@ if ($Companions) {
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_COMPANIONS -ErrorAction SilentlyContinue
 }
+if ($WeaponPose) { $env:NIGHTMARE_CAPTURE_WEAPON_POSE = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_WEAPON_POSE -ErrorAction SilentlyContinue }
+if ($Weapon -or $WeaponPose) {
+    $env:NIGHTMARE_CAPTURE_WEAPON = "1"
+    if ($Loc -eq "-2500,-2500,1500") { $Loc = "100,-1250,300" }
+    if ($Rot -eq "-30,45,0") { $Rot = "-6,90,0" }
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_WEAPON -ErrorAction SilentlyContinue
+}
+if ($Menu) {
+    $env:NIGHTMARE_CAPTURE_MENU = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_MENU -ErrorAction SilentlyContinue
+}
 if ($Hud) {
     $env:NIGHTMARE_CAPTURE_HUD = "1"
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_HUD -ErrorAction SilentlyContinue
 }
 $env:NIGHTMARE_CAPTURE_DELAY = "$Delay"
+$env:NIGHTMARE_CAPTURE_ROLL_OFFSET = "$RollOffset"
 $env:NIGHTMARE_CAPTURE_PATH = $OutPath
 $env:NIGHTMARE_CAPTURE_LOC = $Loc
 $env:NIGHTMARE_CAPTURE_ROT = $Rot
-Write-Host "Launching capture: $OutPath loc=$Loc rot=$Rot"
+if ($ResX -gt 0 -and $ResY -gt 0) {
+    $Args += "-ResX=$ResX"
+    $Args += "-ResY=$ResY"
+    $Args += "-windowed"
+}
+Write-Host "Launching capture: $OutPath loc=$Loc rot=$Rot res=${ResX}x${ResY}"
 $Proc = Start-Process -FilePath $EditorExe -ArgumentList $Args -PassThru
 if (-not $Proc.WaitForExit($TimeoutSeconds * 1000)) {
     Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue
@@ -82,7 +107,7 @@ if (-not $Proc.WaitForExit($TimeoutSeconds * 1000)) {
     exit 1
 }
 if ((Test-Path $LogPath)) {
-    Select-String -Path $LogPath -Pattern "PICKUPCAP|ANIMCAP|COMPANIONCAP|HUDCAP|HUDTOAST|CAPTURE|FENCE|PICKUP visual" | ForEach-Object { Write-Host $_.Line }
+    Select-String -Path $LogPath -Pattern "PICKUPCAP|ANIMCAP|COMPANIONCAP|HUDCAP|HUDTOAST|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP" | ForEach-Object { Write-Host $_.Line }
 }
 if (Test-Path $OutPath) {
     $Item = Get-Item $OutPath

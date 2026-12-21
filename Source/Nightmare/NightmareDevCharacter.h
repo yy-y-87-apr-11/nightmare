@@ -24,6 +24,7 @@ class UStaticMeshComponent;
 class USkeletalMeshComponent;
 class UAnimSequence;
 class ANightmareProjectileActor;
+class UNightmareWeaponComponent;
 
 /**
  * Dev Character: components + Enhanced Input + P10 select/use + P11 jump + P13 fire projectile + C1 camera view.
@@ -82,6 +83,10 @@ public:
 	 * locomotion state machine below needs no restructuring. */
 	bool TryStartRoll(const FVector& Direction);
 	bool IsRolling() const;
+	float GetRollCooldownRemaining() const;
+	int32 GetRollsPerformed() const { return RollsPerformed; }
+	UNightmareWeaponComponent* GetWeapon() const { return Weapon; }
+	void NotifyProjectileHitEnemy();
 	static ELocomotionAnim SelectLocomotionAnim(float Speed2D, bool bAirborne);
 
 	/** True when the MakeHuman survivor skeletal visual is active (not the static fallback). */
@@ -150,6 +155,7 @@ protected:
 	void SelectSlot0();
 	void SelectSlot1();
 	void SelectSlot2();
+	void StartRoll();
 	void DrawDevStatusHud();
 	void EnsureStatusHudWidget();
 	void RefreshStatusHud();
@@ -263,6 +269,13 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UInputAction> ToggleViewAction;
 
+	UPROPERTY()
+	TObjectPtr<UInputAction> RollAction;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Weapon")
+	TObjectPtr<UNightmareWeaponComponent> Weapon;
+	float FireCooldownRemaining = 0.0f;
+
 	// Skeletal visual (MakeHuman survivor). Clips loaded in the constructor
 	// when present. The GLB imports as three skinned meshes sharing one
 	// 53-bone skeleton: body (GetMesh, leader) + clothing/shoes followers
@@ -274,11 +287,18 @@ protected:
 	TObjectPtr<USkeletalMeshComponent> SurvivorShoesMesh;
 	float AnimPreviewSpeed = -1.0f;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimIdle;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimAim;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimAimWalk;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimWalk;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimRun;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimAirborne;
-	UPROPERTY() TObjectPtr<UAnimSequence> AnimRoll; // reserved, no clip yet
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimRoll; // RollTuck tucked-ball clip
 	float RollUntilTime = -1.0f;
+	float RollStartTime = -1.0f;
+	float RollCooldownUntilTime = -1.0f;
+	int32 RollsPerformed = 0;
 	FVector RollDirection = FVector::ZeroVector;
+	FVector LastMoveInputDirection = FVector::ZeroVector;
+	void UpdateRollVisual();
 	UPROPERTY() TObjectPtr<UAnimSequence> CurrentAnim;
 };

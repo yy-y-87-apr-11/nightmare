@@ -7,6 +7,7 @@
 #include "DrawDebugHelpers.h"
 #include "Engine/StaticMesh.h"
 #include "NightmareEnemyActor.h"
+#include "NightmareDevCharacter.h"
 #include "UObject/ConstructorHelpers.h"
 
 ANightmareProjectileActor::ANightmareProjectileActor()
@@ -186,6 +187,10 @@ bool ANightmareProjectileActor::TryApplyHitToEnemy(ANightmareEnemyActor* Enemy)
 	if (!Enemy->TryTakeProjectileHit(Damage))
 	{
 		return false;
+	}
+	if (ANightmareDevCharacter* Shooter = Cast<ANightmareDevCharacter>(GetOwner()))
+	{
+		Shooter->NotifyProjectileHitEnemy();
 	}
 
 	Consume();

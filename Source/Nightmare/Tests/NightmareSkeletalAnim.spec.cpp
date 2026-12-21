@@ -6,6 +6,7 @@
 #include "Misc/AutomationTest.h"
 #include "NightmareDevCharacter.h"
 #include "NightmareEnemyActor.h"
+#include "NightmareWeaponComponent.h"
 
 BEGIN_DEFINE_SPEC(FNightmareSkeletalAnimSpec,
 	"Nightmare.SkeletalAnim",
@@ -32,6 +33,16 @@ void FNightmareSkeletalAnimSpec::Define()
 			using EAnim = ANightmareDevCharacter::ELocomotionAnim;
 			TestEqual(TEXT("airborne"), static_cast<uint8>(ANightmareDevCharacter::SelectLocomotionAnim(600.0f, true)),
 				static_cast<uint8>(EAnim::Airborne));
+		});
+	});
+
+	Describe("weapon recoil + roll", [this]()
+	{
+		It("recoil kicks back then recovers to zero", [this]()
+		{
+			TestTrue(TEXT("mid kick back"), UNightmareWeaponComponent::ComputeRecoilOffset(0.11f).X < -5.0f);
+			TestTrue(TEXT("recovered"), UNightmareWeaponComponent::ComputeRecoilOffset(0.3f).IsNearlyZero());
+			TestTrue(TEXT("before shot"), UNightmareWeaponComponent::ComputeRecoilOffset(-1.0f).IsNearlyZero());
 		});
 	});
 

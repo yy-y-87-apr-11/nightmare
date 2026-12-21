@@ -37,6 +37,7 @@
 #include "NightmareSkeletalAnim.h"
 #include "NightmareSpawnScheduler.h"
 #include "NightmareStaminaComponent.h"
+#include "NightmareWeaponComponent.h"
 #include "UObject/ConstructorHelpers.h"
 
 ANightmareDevCharacter::ANightmareDevCharacter()
@@ -124,7 +125,10 @@ ANightmareDevCharacter::ANightmareDevCharacter()
 			*(FString(Base) + TEXT("Human_shoes01.Human_shoes01")));
 		AnimIdle = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedIdle.survivor_suitedIdle")));
 		AnimWalk = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedWalk.survivor_suitedWalk")));
+		AnimAim = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedAim.survivor_suitedAim")));
+		AnimAimWalk = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedAimWalk.survivor_suitedAimWalk")));
 		AnimRun = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedRun.survivor_suitedRun")));
+		AnimRoll = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedRollTuck.survivor_suitedRollTuck")));
 		// No jump clip in the pack; airborne falls back to Idle.
 		AnimAirborne = nullptr;
 		if (BodyAsset && ClothingAsset && ShoesAsset && AnimIdle && AnimWalk && AnimRun)
@@ -174,6 +178,7 @@ ANightmareDevCharacter::ANightmareDevCharacter()
 	Inventory = CreateDefaultSubobject<UNightmareInventoryComponent>(TEXT("NightmareInventory"));
 	Match = CreateDefaultSubobject<UNightmareMatchComponent>(TEXT("NightmareMatch"));
 	PlayerEffects = CreateDefaultSubobject<UNightmarePlayerEffectComponent>(TEXT("NightmarePlayerEffects"));
+	Weapon = CreateDefaultSubobject<UNightmareWeaponComponent>(TEXT("NightmareWeapon"));
 
 	ApplyCameraView();
 }
@@ -223,20 +228,23 @@ void ANightmareDevCharacter::UpdateSkeletalAnimation()
 		Clip = AnimAirborne ? AnimAirborne : AnimIdle;
 		break;
 	case ELocomotionAnim::Walk:
-		Clip = AnimWalk;
+		Clip = AnimAimWalk ? AnimAimWalk : AnimWalk;
 		PlayRate = FMath::Clamp(Speed / 220.0f, 0.6f, 1.6f);
 		break;
 	case ELocomotionAnim::Run:
 		// Hand-keyed Run clip bends limbs implausibly; reuse the CMU
 		// mocap Walk clip at a higher rate for anatomically sane gait.
-		Clip = AnimWalk;
+		Clip = AnimAimWalk ? AnimAimWalk : AnimWalk;
 		PlayRate = FMath::Clamp(Speed / 300.0f, 1.4f, 2.2f);
 		break;
 	case ELocomotionAnim::Roll:
-		Clip = AnimRoll ? AnimRoll : AnimWalk;
-		PlayRate = 1.6f;
+		// Tucked-ball pose (knees to chest, arms hugging shins, chin
+		// tucked); clip is 2.5s, rate maps it onto the 0.65s roll.
+		Clip = AnimRoll ? AnimRoll : (AnimAimWalk ? AnimAimWalk : AnimWalk);
+		PlayRate = AnimRoll ? (2.5f / 0.65f) : 1.6f;
 		break;
 	default:
+		Clip = AnimAim ? AnimAim : AnimIdle;
 		break;
 	}
 	UAnimSequence* Current = CurrentAnim;
@@ -362,7 +370,7 @@ void ANightmareDevCharacter::SetTestModeHud(bool bEnabled)
 void ANightmareDevCharacter::EnsureInputAssets()
 {
 	if (MoveAction && LookAction && JumpAction && CollectAction && UseSelectedSlotAction && SelectSlot0Action
-		&& SelectSlot1Action && SelectSlot2Action && FireAction && ToggleViewAction && MappingContext)
+		&& SelectSlot1Action && SelectSlot2Action && FireAction && ToggleViewAction && RollAction && MappingContext)
 	{
 		return;
 	}
@@ -397,6 +405,9 @@ void ANightmareDevCharacter::EnsureInputAssets()
 	ToggleViewAction = NewObject<UInputAction>(this, TEXT("IA_DevToggleView"), RF_Transient);
 	ToggleViewAction->ValueType = EInputActionValueType::Boolean;
 
+	RollAction = NewObject<UInputAction>(this, TEXT("IA_DevRoll"), RF_Transient);
+	RollAction->ValueType = EInputActionValueType::Boolean;
+
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Dev"), RF_Transient);
 
 	auto AddAxis2DKey = [this](UInputAction* Action, const FKey& Key, bool bNegate, bool bSwizzleToY)
@@ -429,6 +440,8 @@ void ANightmareDevCharacter::EnsureInputAssets()
 	MappingContext->MapKey(SelectSlot2Action, EKeys::Three);
 	MappingContext->MapKey(FireAction, EKeys::LeftMouseButton);
 	MappingContext->MapKey(ToggleViewAction, EKeys::V);
+	MappingContext->MapKey(RollAction, EKeys::LeftShift);
+	MappingContext->MapKey(RollAction, EKeys::C);
 }
 
 void ANightmareDevCharacter::AddMappingContext()
@@ -460,6 +473,10 @@ void ANightmareDevCharacter::SyncProjectileDefaultsFromBaselines()
 void ANightmareDevCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+	if (bSkeletalVisual && Weapon)
+	{
+		Weapon->AttachToHand(GetMesh());
+	}
 	EnsureInputAssets();
 	ClampSelectedInventorySlot();
 	if (PlayerEffects)
@@ -511,6 +528,12 @@ void ANightmareDevCharacter::Tick(float DeltaSeconds)
 	}
 
 	ClampSelectedInventorySlot();
+	FireCooldownRemaining = FMath::Max(0.0f, FireCooldownRemaining - DeltaSeconds);
+	UpdateRollVisual();
+	if (Weapon && FollowCamera)
+	{
+		Weapon->SetAimDirection(FollowCamera->GetComponentRotation().Vector());
+	}
 	if (bSkeletalVisual)
 	{
 		UpdateSkeletalAnimation();
@@ -558,10 +581,11 @@ void ANightmareDevCharacter::StopJump() { StopJumping(); }
 
 void ANightmareDevCharacter::TryFireProjectile()
 {
-	if (!IsGameplaySimulationActive())
+	if (!IsGameplaySimulationActive() || FireCooldownRemaining > 0.0f || IsRolling())
 	{
 		return;
 	}
+	FireCooldownRemaining = 0.32f; // bolt-action cadence
 
 	UWorld* World = GetWorld();
 	if (!World || !FollowCamera || !ProjectileClass)
@@ -571,7 +595,16 @@ void ANightmareDevCharacter::TryFireProjectile()
 
 	const FRotator AimRot = FollowCamera->GetComponentRotation();
 	const FVector Direction = AimRot.Vector();
-	const FVector SpawnLoc = FollowCamera->GetComponentLocation() + Direction * ProjectileSpawnForwardOffset;
+	// Spawn at the rifle muzzle so tracer origin matches the held gun;
+	// fall back to camera-forward when the weapon asset is absent.
+	const FVector SpawnLoc = (Weapon && Weapon->IsAttached())
+		? Weapon->GetMuzzleLocation() + Direction * 20.0f
+		: FollowCamera->GetComponentLocation() + Direction * ProjectileSpawnForwardOffset;
+	if (Weapon)
+	{
+		Weapon->PlayFireFX(Direction);
+	}
+	AddControllerPitchInput(-0.55f); // recoil kick (look pitch sign: up)
 	if (!HasAuthority())
 	{
 		ServerFireProjectile(FVector_NetQuantizeNormal(Direction), FVector_NetQuantize(SpawnLoc));
@@ -722,6 +755,7 @@ void ANightmareDevCharacter::SetupPlayerInputComponent(UInputComponent* PlayerIn
 	EIC->BindAction(SelectSlot2Action, ETriggerEvent::Started, this, &ANightmareDevCharacter::SelectSlot2);
 	EIC->BindAction(FireAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::TryFireProjectile);
 	EIC->BindAction(ToggleViewAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::ToggleCameraView);
+	EIC->BindAction(RollAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::StartRoll);
 }
 
 void ANightmareDevCharacter::Move(const FInputActionValue& Value)
@@ -737,6 +771,11 @@ void ANightmareDevCharacter::Move(const FInputActionValue& Value)
 	const FVector Right = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
 	AddMovementInput(Forward, Axis.Y);
 	AddMovementInput(Right, Axis.X);
+	const FVector InputDir = Forward * Axis.Y + Right * Axis.X;
+	if (!InputDir.IsNearlyZero())
+	{
+		LastMoveInputDirection = InputDir.GetSafeNormal2D();
+	}
 }
 
 void ANightmareDevCharacter::Look(const FInputActionValue& Value)
@@ -874,24 +913,125 @@ void ANightmareDevCharacter::NotifyTouchItemApplied(const FNightmareItemDef& Def
 
 bool ANightmareDevCharacter::TryStartRoll(const FVector& Direction)
 {
-	// Reserved for future roll/dodge input binding. No clip yet, so
-	// this is intentionally inert until AnimRoll is provided.
-	if (!AnimRoll || Direction.IsNearlyZero() || IsRolling())
+	const float Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+	if (Direction.IsNearlyZero() || IsRolling() || Now < RollCooldownUntilTime
+		|| (!IsGameplaySimulationActive() && AnimPreviewSpeed < 0.0f))
 	{
 		return false;
 	}
-	RollDirection = Direction.GetSafeNormal2D();
-	RollUntilTime = GetWorld() ? GetWorld()->GetTimeSeconds() + 0.7f : -1.0f;
 	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
 	{
-		Movement->Velocity = RollDirection * 900.0f;
+		if (Movement->IsFalling())
+		{
+			return false;
+		}
 	}
+	RollDirection = Direction.GetSafeNormal2D();
+	RollStartTime = Now;
+	RollUntilTime = Now + 0.65f;
+	RollCooldownUntilTime = Now + 1.05f;
+	++RollsPerformed;
+	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	{
+		Movement->Velocity = RollDirection * 1100.0f;
+	}
+	// Face the roll direction so the procedural somersault reads forward.
+	SetActorRotation(FRotator(0.0f, RollDirection.Rotation().Yaw, 0.0f));
+	UE_LOG(LogTemp, Display, TEXT("ROLL start dir=%s count=%d"),
+		*RollDirection.ToCompactString(), RollsPerformed);
 	return true;
 }
 
 bool ANightmareDevCharacter::IsRolling() const
 {
 	return RollUntilTime > 0.0f && GetWorld() && GetWorld()->GetTimeSeconds() < RollUntilTime;
+}
+
+float ANightmareDevCharacter::GetRollCooldownRemaining() const
+{
+	if (!GetWorld())
+	{
+		return 0.0f;
+	}
+	return FMath::Max(0.0f, RollCooldownUntilTime - GetWorld()->GetTimeSeconds());
+}
+
+void ANightmareDevCharacter::StartRoll()
+{
+	FVector Direction = LastMoveInputDirection;
+	if (Direction.IsNearlyZero() && Controller)
+	{
+		Direction = FRotator(0.0f, Controller->GetControlRotation().Yaw, 0.0f).Vector();
+	}
+	TryStartRoll(Direction);
+}
+
+void ANightmareDevCharacter::UpdateRollVisual()
+{
+	if (!bSkeletalVisual || !GetMesh())
+	{
+		return;
+	}
+	USkeletalMeshComponent* BodyMesh = GetMesh();
+	const FQuat BaseYaw = FRotator(0.0f, -90.0f, 0.0f).Quaternion();
+	if (Weapon)
+	{
+		Weapon->SetRollAlpha(IsRolling()
+			? FMath::Clamp((GetWorld()->GetTimeSeconds() - RollStartTime) / 0.65f, 0.0f, 1.0f)
+			: -1.0f);
+	}
+	if (!IsRolling())
+	{
+		// Restore rest transform once the roll ends.
+		if (BodyMesh->GetRelativeRotation() != FRotator(0.0f, -90.0f, 0.0f))
+		{
+			BodyMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -88.0f));
+			BodyMesh->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+			for (USkeletalMeshComponent* Follower : {SurvivorClothingMesh, SurvivorShoesMesh})
+			{
+				if (Follower)
+				{
+					Follower->SetRelativeLocation(BodyMesh->GetRelativeLocation());
+					Follower->SetRelativeRotation(BodyMesh->GetRelativeRotation());
+				}
+			}
+		}
+		return;
+	}
+	const float Now = GetWorld()->GetTimeSeconds();
+	const float Alpha = FMath::Clamp((Now - RollStartTime) / 0.65f, 0.0f, 1.0f);
+	// Tucked-ball roll around the capsule centre: pitch in actor
+	// space (actor faces roll direction), mesh origin offset counter-
+	// rotated so the body centre stays at capsule centre. Limbs play
+	// the RollTuck clip (knees to chest, arms hugging shins, chin
+	// tucked, rounded back), not straight-limb somersault.
+	const FQuat RollQuat = FRotator(-360.0f * Alpha, 0.0f, 0.0f).Quaternion();
+	const FQuat RelQuat = RollQuat * BaseYaw;
+	const FVector CenterOffset = RollQuat.RotateVector(FVector(0.0f, 0.0f, 88.0f));
+	BodyMesh->SetRelativeLocation(-CenterOffset);
+	BodyMesh->SetRelativeRotation(RelQuat.Rotator());
+	for (USkeletalMeshComponent* Follower : {SurvivorClothingMesh, SurvivorShoesMesh})
+	{
+		if (Follower)
+		{
+			Follower->SetRelativeLocation(BodyMesh->GetRelativeLocation());
+			Follower->SetRelativeRotation(BodyMesh->GetRelativeRotation());
+		}
+	}
+	// Keep roll velocity through the roll (friction / MaxWalkSpeed
+	// clamp would kill it, especially at low frame rates).
+	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	{
+		Movement->Velocity = RollDirection * 1100.0f + FVector(0, 0, Movement->Velocity.Z);
+	}
+}
+
+void ANightmareDevCharacter::NotifyProjectileHitEnemy()
+{
+	if (StatusHudWidget)
+	{
+		StatusHudWidget->ShowHitmarker();
+	}
 }
 
 void ANightmareDevCharacter::ServerFireProjectile_Implementation(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation)

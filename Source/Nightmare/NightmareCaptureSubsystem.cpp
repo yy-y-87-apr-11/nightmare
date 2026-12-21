@@ -18,6 +18,7 @@
 #include "NightmarePickupActor.h"
 #include "NightmareItemPresentation.h"
 #include "NightmareCompanionActor.h"
+#include "NightmareWeaponComponent.h"
 #include "NightmareDevCharacter.h"
 #include "NightmareEnemyActor.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -41,8 +42,16 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	bPickupRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PICKUPS")) == TEXT("1");
 	bAnimRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_ANIM")) == TEXT("1");
 	bCompanionRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_COMPANIONS")) == TEXT("1");
+	bWeaponRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_WEAPON")) == TEXT("1");
+	if (bWeaponRow) { bAnimRow = true; }
 	bNoFog = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOFOG")) == TEXT("1");
 	bHudShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_HUD")) == TEXT("1");
+	bMenuShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_MENU")) == TEXT("1");
+	const FString RollOffsetText = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_ROLL_OFFSET"));
+	if (!RollOffsetText.IsEmpty())
+	{
+		RollCaptureOffset = FMath::Clamp(FCString::Atof(*RollOffsetText), 0.05f, 0.64f);
+	}
 	const FString DelayText = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_DELAY"));
 	if (!DelayText.IsEmpty())
 	{
@@ -97,6 +106,31 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 		return;
 	}
 	Elapsed += DeltaTime;
+	if (bMenuShot)
+	{
+		// Main-menu layout verification at arbitrary window sizes:
+		// viewport screenshot (UMG), no gameplay start.
+		if (!bMenuShotRequested && Elapsed >= 2.0f)
+		{
+			bMenuShotRequested = true;
+			if (GEngine && GEngine->GameViewport)
+			{
+				FScreenshotRequest::RequestScreenshot(CapturePath, true, false);
+				UE_LOG(LogNightmareCapture, Display, TEXT("MENUCAP screenshot requested %s"), *CapturePath);
+			}
+			CaptureDelay = Elapsed + 1.5f;
+		}
+		if (bMenuShotRequested && Elapsed >= CaptureDelay)
+		{
+			UE_LOG(LogNightmareCapture, Display, TEXT("CAPTURE DONE path=%s"), *CapturePath);
+			bActive = false;
+			if (GetWorld())
+			{
+				UKismetSystemLibrary::QuitGame(GetWorld(), nullptr, EQuitPreference::Quit, false);
+			}
+		}
+		return;
+	}
 	// Spawn the pickup row early so its textures stream in before the
 	// capture; spawning at capture time rendered can/spray white.
 	if (bPickupRow && !bPickupRowSpawned && Elapsed >= 0.5f && GetWorld())
@@ -191,6 +225,36 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 		}
 		return;
 	}
+	if (bWeaponRow && bAnimRowSpawned && GetWorld() && FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_WEAPON_POSE")) != TEXT("1"))
+	{
+		// Roll the run-preview player mid-roll at capture time and fire
+		// the walk-preview player's rifle just before the shot so the
+		// muzzle flash is in frame.
+		for (TActorIterator<ANightmareDevCharacter> It(GetWorld()); It; ++It)
+		{
+			if (FMath::Abs(It->GetActorLocation().Y + 850.0f) > 120.0f) { continue; }
+			if (!bWeaponRolled && Elapsed >= CaptureDelay - RollCaptureOffset
+				&& It->GetActorLocation().X > -300.0f && It->GetActorLocation().X < 0.0f)
+			{
+				bWeaponRolled = It->TryStartRoll(FVector(1, 0, 0));
+				UE_LOG(LogNightmareCapture, Display, TEXT("WEAPONCAP roll started=%d loc=%s"),
+					bWeaponRolled ? 1 : 0, *It->GetActorLocation().ToCompactString());
+			}
+			if (!bWeaponFired && Elapsed >= CaptureDelay - 0.04f
+				&& It->GetActorLocation().X < -300.0f)
+			{
+				if (UNightmareWeaponComponent* Weapon = It->GetWeapon())
+				{
+					Weapon->PlayFireFX(FVector(1, 0, 0));
+					bWeaponFired = true;
+					UE_LOG(LogNightmareCapture, Display,
+						TEXT("WEAPONCAP fire parts=%d muzzle=%s anim=%s"),
+						Weapon->GetPartCount(), *Weapon->GetMuzzleLocation().ToCompactString(),
+						*It->GetCurrentAnimName());
+				}
+			}
+		}
+	}
 	// Let the level, lighting and shader compilation settle first.
 	if (Elapsed < CaptureDelay)
 	{
@@ -270,7 +334,7 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 	CaptureComp->PostProcessSettings.bOverride_AutoExposureMethod = true;
 	CaptureComp->PostProcessSettings.AutoExposureMethod = AEM_Manual;
 	CaptureComp->PostProcessSettings.bOverride_AutoExposureBias = true;
-	CaptureComp->PostProcessSettings.AutoExposureBias = bPickupRow ? 1.6f : 6.0f;
+	CaptureComp->PostProcessSettings.AutoExposureBias = (bPickupRow || bWeaponRow) ? 1.6f : 6.0f;
 	if (bPickupRow || bNoFog)
 	{
 		// Verification shots: no vignette/grain hiding the subject.
@@ -489,6 +553,21 @@ void UNightmareCaptureSubsystem::SpawnAnimVerificationRow(UWorld* World)
 	// Hover Drag crawl floating at head height (right).
 	SpawnEnemy(140.0f, ENightmareEnemyLocomotionType::Walk, -1.0f, TEXT("enemy_walk_shamble"));
 	SpawnEnemy(420.0f, ENightmareEnemyLocomotionType::Hover, -1.0f, TEXT("enemy_hover_drag"));
+	if (bWeaponRow)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ANightmareCompanionActor* Companion = World->SpawnActor<ANightmareCompanionActor>(
+			ANightmareCompanionActor::StaticClass(),
+			FVector(700.0f, -850.0f, GroundZ + 90.0f), FRotator(0, 0, 0), Params);
+		if (Companion)
+		{
+			Companion->SetSlotIndex(1);
+			Companion->SetActorTickEnabled(false); // hold aim pose for capture
+			UE_LOG(LogNightmareCapture, Display, TEXT("WEAPONCAP companion spawned anim=%s"),
+				*Companion->GetCurrentAnimName());
+		}
+	}
 }
 
 void UNightmareCaptureSubsystem::SampleAnimBones(const TCHAR* Phase)

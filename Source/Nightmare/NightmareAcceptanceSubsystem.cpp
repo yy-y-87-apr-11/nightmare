@@ -15,6 +15,8 @@
 #include "NightmarePickupActor.h"
 #include "NightmareMatchComponent.h"
 #include "NightmareStaminaComponent.h"
+#include "NightmareWeaponComponent.h"
+#include "NightmareProjectileActor.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNightmareAcceptance, Log, All);
 
@@ -273,11 +275,54 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 		if (Companion->GetVelocity().Z > 250.0f)
 		{
 			Report(true, TEXT("companion jumps (airborne)"));
-			Advance(EStep::DrainToFail1);
+			Advance(EStep::WaitWeaponRoll);
 		}
 		else if (StepTime > 10.0f)
 		{
 			Report(false, TEXT("companion jumps (timeout)"));
+			Advance(EStep::WaitWeaponRoll);
+		}
+		break;
+	}
+
+	case EStep::WaitWeaponRoll:
+	{
+		ANightmareDevCharacter* Pawn = FlowPC ? Cast<ANightmareDevCharacter>(FlowPC->GetPawn()) : nullptr;
+		if (!Pawn)
+		{
+			Report(false, TEXT("weapon held + fire fx + roll (no pawn)"));
+			Advance(EStep::DrainToFail1);
+			break;
+		}
+		if (!bWeaponRollSetup)
+		{
+			bWeaponRollSetup = true;
+			UNightmareWeaponComponent* Weapon = Pawn->GetWeapon();
+			Report(Weapon && Weapon->IsAttached() && Weapon->GetPartCount() >= 5,
+				TEXT("rifle held in hand (parts attached)"));
+			const int32 ProjectilesBefore = CountActorsOfClass(ANightmareProjectileActor::StaticClass());
+			Pawn->TryFireProjectile();
+			Report(Weapon && Weapon->GetShotsVisualized() >= 1,
+				TEXT("fire shows muzzle fx + recoil"));
+			Report(CountActorsOfClass(ANightmareProjectileActor::StaticClass()) > ProjectilesBefore,
+				TEXT("fire spawns projectile from muzzle"));
+			RollStartLocation = Pawn->GetActorLocation();
+			Report(Pawn->TryStartRoll(FVector(1, 0, 0)) && Pawn->IsRolling(),
+				TEXT("roll starts (input state)"));
+		}
+		if (!bRollTuckChecked && StepTime >= 0.15f && Pawn->IsRolling())
+		{
+			bRollTuckChecked = true;
+			Report(Pawn->GetCurrentAnimName().Contains(TEXT("RollTuck")),
+				TEXT("roll plays tucked-ball clip"));
+		}
+		else if (StepTime >= 0.8f && !Pawn->IsRolling())
+		{
+			const float Rolled = FVector::Dist2D(Pawn->GetActorLocation(), RollStartLocation);
+			UE_LOG(LogNightmareAcceptance, Display, TEXT("ROLLCAP rolled=%.0fcm rolls=%d cooldown=%.2f"),
+				Rolled, Pawn->GetRollsPerformed(), Pawn->GetRollCooldownRemaining());
+			Report(Rolled > 250.0f, TEXT("roll displaces player"));
+			Report(!Pawn->TryStartRoll(FVector(1, 0, 0)), TEXT("roll cooldown blocks immediate re-roll"));
 			Advance(EStep::DrainToFail1);
 		}
 		break;

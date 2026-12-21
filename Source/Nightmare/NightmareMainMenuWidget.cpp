@@ -8,9 +8,16 @@
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/ScaleBox.h"
+#include "Components/SizeBox.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Components/TextBlock.h"
 #include "Components/Border.h"
 #include "Styling/SlateColor.h"
+#include "Styling/SlateBrush.h"
+#include "NightmareGothicFonts.h"
+#include "NightmareGothicOrnamentWidget.h"
 
 namespace NightmareMainMenuWidgetPrivate
 {
@@ -19,9 +26,11 @@ namespace NightmareMainMenuWidgetPrivate
 		UTextBlock* Text = Tree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), Name);
 		Text->SetText(FText::FromString(Label));
 		Text->SetColorAndOpacity(FSlateColor(Color));
-		FSlateFontInfo Font = Text->GetFont();
-		Font.Size = FontSize;
+		FSlateFontInfo Font = NightmareGothicFonts::ChineseFont(FontSize);
+		Font.LetterSpacing = 60;
 		Text->SetFont(Font);
+		Text->SetShadowOffset(FVector2D(2.0f, 2.0f));
+		Text->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.9f));
 		return Text;
 	}
 
@@ -34,8 +43,22 @@ namespace NightmareMainMenuWidgetPrivate
 			*FString::Printf(TEXT("%s_Label"), *Name.ToString()),
 			Label,
 			FontSize,
-			bEnabled ? FLinearColor::White : FLinearColor(0.35f, 0.35f, 0.35f, 1.0f));
+			bEnabled ? FLinearColor(0.85f,0.78f,0.62f,1.0f) : FLinearColor(0.35f,0.3f,0.25f,1.0f));
 		Button->AddChild(LabelText);
+		auto GothicBrush = [](const FLinearColor& Fill, const FLinearColor& Outline, float Width)
+		{
+			FSlateBrush Brush;
+			Brush.DrawAs = ESlateBrushDrawType::RoundedBox;
+			Brush.TintColor = FSlateColor(Fill);
+			Brush.OutlineSettings = FSlateBrushOutlineSettings(FVector4(2.0f,2.0f,2.0f,2.0f), FSlateColor(Outline), Width);
+			return Brush;
+		};
+		FButtonStyle Style = Button->GetStyle();
+		Style.Normal = GothicBrush(FLinearColor(0.02f,0.015f,0.02f,0.88f), FLinearColor(0.45f,0.34f,0.16f,1.0f), 1.0f);
+		Style.Hovered = GothicBrush(FLinearColor(0.10f,0.02f,0.02f,0.95f), FLinearColor(0.72f,0.55f,0.25f,1.0f), 1.5f);
+		Style.Pressed = GothicBrush(FLinearColor(0.22f,0.02f,0.02f,1.0f), FLinearColor(0.55f,0.05f,0.05f,1.0f), 1.5f);
+		Style.Disabled = GothicBrush(FLinearColor(0.01f,0.01f,0.01f,0.7f), FLinearColor(0.2f,0.16f,0.1f,1.0f), 1.0f);
+		Button->SetStyle(Style);
 		return Button;
 	}
 
@@ -60,47 +83,76 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 	UCanvasPanel* RootCanvas = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("RootCanvas"));
 	WidgetTree->RootWidget = RootCanvas;
 
-	UBorder* Background = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("Background"));
-	Background->SetBrushColor(FLinearColor::Black);
-	if (UCanvasPanelSlot* BgSlot = RootCanvas->AddChildToCanvas(Background))
+	UNightmareGothicOrnamentWidget* Backdrop = WidgetTree->ConstructWidget<UNightmareGothicOrnamentWidget>(
+		UNightmareGothicOrnamentWidget::StaticClass(), TEXT("GothicBackdrop"));
+	Backdrop->Mode = ENightmareGothicOrnamentMode::MenuBackdrop;
+	Backdrop->SetVisibility(ESlateVisibility::HitTestInvisible);
+	if (UCanvasPanelSlot* BgSlot = RootCanvas->AddChildToCanvas(Backdrop))
 	{
 		BgSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
 		BgSlot->SetOffsets(FMargin(0.0f));
 	}
 
-	TitleText = MakeMenuLabel(WidgetTree, TEXT("TitleText"), TEXT("NIGHTMARE"), 72, FLinearColor::White);
-	if (UCanvasPanelSlot* TitleSlot = RootCanvas->AddChildToCanvas(TitleText))
+	UScaleBox* ScaleBox = WidgetTree->ConstructWidget<UScaleBox>(UScaleBox::StaticClass(), TEXT("MenuScaleBox"));
+	ScaleBox->SetStretch(EStretch::ScaleToFit);
+	ScaleBox->SetStretchDirection(EStretchDirection::Both);
+	if (UCanvasPanelSlot* ScaleSlot = RootCanvas->AddChildToCanvas(ScaleBox))
 	{
-		AnchorCenter(TitleSlot, FVector2D(800.0f, 90.0f), 0.22f);
+		ScaleSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
+		ScaleSlot->SetOffsets(FMargin(0.0f));
 	}
+	UVerticalBox* MenuColumn = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("MenuColumn"));
+	ScaleBox->AddChild(MenuColumn);
+	auto AddSized = [this, MenuColumn](UWidget* Child, float Width, float Height, float TopPadding)
+	{
+		USizeBox* Box = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+		Box->SetWidthOverride(Width);
+		Box->SetHeightOverride(Height);
+		Box->AddChild(Child);
+		if (UVerticalBoxSlot* Slot = MenuColumn->AddChildToVerticalBox(Box))
+		{
+			Slot->SetPadding(FMargin(0.0f, TopPadding, 0.0f, 0.0f));
+			Slot->SetHorizontalAlignment(HAlign_Center);
+		}
+	};
 
+	TitleText = MakeMenuLabel(WidgetTree, TEXT("TitleText"), TEXT("Nightmare"), 96, FLinearColor(0.88f,0.8f,0.64f,1.0f));
+	{
+		FSlateFontInfo TitleFont = NightmareGothicFonts::TitleFont(84);
+		TitleFont.LetterSpacing = 20;
+		TitleText->SetFont(TitleFont);
+	}
+	TitleText->SetJustification(ETextJustify::Center);
+	AddSized(TitleText, 800.0f, 104.0f, 16.0f);
+
+	UTextBlock* Subtitle = MakeMenuLabel(WidgetTree, TEXT("Subtitle"), TEXT("SURVIVE THE NIGHT"), 20, FLinearColor(0.62f,0.47f,0.22f,1.0f));
+	{
+		FSlateFontInfo SubFont = NightmareGothicFonts::SerifFont(20);
+		SubFont.LetterSpacing = 420;
+		Subtitle->SetFont(SubFont);
+	}
+	Subtitle->SetJustification(ETextJustify::Center);
+	AddSized(Subtitle, 800.0f, 30.0f, 8.0f);
+
+	UNightmareGothicOrnamentWidget* Divider = WidgetTree->ConstructWidget<UNightmareGothicOrnamentWidget>(
+		UNightmareGothicOrnamentWidget::StaticClass(), TEXT("TitleDivider"));
+	Divider->Mode = ENightmareGothicOrnamentMode::Divider;
+	Divider->SetVisibility(ESlateVisibility::HitTestInvisible);
+	AddSized(Divider, 560.0f, 24.0f, 4.0f);
 	StartButton = MakeMenuButton(WidgetTree, TEXT("StartButton"), TEXT("開始遊戲"), true, 28);
 	StartButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleStartClicked);
-	if (UCanvasPanelSlot* StartSlot = RootCanvas->AddChildToCanvas(StartButton))
-	{
-		AnchorCenter(StartSlot, FVector2D(420.0f, 56.0f), 0.44f);
-	}
+	AddSized(StartButton, 400.0f, 50.0f, 14.0f);
 
 	MultiplayerButton = MakeMenuButton(WidgetTree, TEXT("MultiplayerButton"), TEXT("多人連線"), true, 28);
 	MultiplayerButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleMultiplayerClicked);
-	if (UCanvasPanelSlot* MultiSlot = RootCanvas->AddChildToCanvas(MultiplayerButton))
-	{
-		AnchorCenter(MultiSlot, FVector2D(420.0f, 56.0f), 0.52f);
-	}
+	AddSized(MultiplayerButton, 400.0f, 50.0f, 12.0f);
 
 	// NPC companion count row (team cap 4 incl. human players).
-	// A HorizontalBox owns the row layout: minus button, label and plus
-	// button each get their own slot, so the buttons can never be drawn
-	// over the label text (the old absolute canvas offsets overlapped
-	// because the label text is wider than its 520px slot).
 	UHorizontalBox* CompanionRow = WidgetTree->ConstructWidget<UHorizontalBox>(
 		UHorizontalBox::StaticClass(), TEXT("CompanionRow"));
-	if (UCanvasPanelSlot* RowSlot = RootCanvas->AddChildToCanvas(CompanionRow))
-	{
-		AnchorCenter(RowSlot, FVector2D(760.0f, 56.0f), 0.60f);
-	}
+	AddSized(CompanionRow, 640.0f, 50.0f, 14.0f);
 
-	UButton* MinusButton = MakeMenuButton(WidgetTree, TEXT("CompanionMinusButton"), TEXT("−"), true, 28);
+	UButton* MinusButton = MakeMenuButton(WidgetTree, TEXT("CompanionMinusButton"), TEXT("-"), true, 28);
 	MinusButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleCompanionMinusClicked);
 	if (UHorizontalBoxSlot* MinusSlot = CompanionRow->AddChildToHorizontalBox(MinusButton))
 	{
@@ -108,19 +160,17 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 		MinusSlot->SetVerticalAlignment(VAlign_Center);
 	}
 
-	CompanionLabel = MakeMenuLabel(WidgetTree, TEXT("CompanionLabel"), TEXT(""), 24, FLinearColor::White);
+	CompanionLabel = MakeMenuLabel(WidgetTree, TEXT("CompanionLabel"), TEXT(""), 20, FLinearColor(0.85f,0.78f,0.62f,1.0f));
 	CompanionLabel->SetJustification(ETextJustify::Center);
 	if (UHorizontalBoxSlot* LabelSlot = CompanionRow->AddChildToHorizontalBox(CompanionLabel))
 	{
-		// Fill the space between the two buttons; text stays centred in
-		// its own slot instead of overflowing under the buttons.
 		LabelSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 		LabelSlot->SetPadding(FMargin(16.0f, 0.0f));
 		LabelSlot->SetHorizontalAlignment(HAlign_Center);
 		LabelSlot->SetVerticalAlignment(VAlign_Center);
 	}
 
-	UButton* PlusButton = MakeMenuButton(WidgetTree, TEXT("CompanionPlusButton"), TEXT("＋"), true, 28);
+	UButton* PlusButton = MakeMenuButton(WidgetTree, TEXT("CompanionPlusButton"), TEXT("+"), true, 28);
 	PlusButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleCompanionPlusClicked);
 	if (UHorizontalBoxSlot* PlusSlot = CompanionRow->AddChildToHorizontalBox(PlusButton))
 	{
@@ -131,10 +181,7 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 
 	QuitButton = MakeMenuButton(WidgetTree, TEXT("QuitButton"), TEXT("結束遊戲"), true, 28);
 	QuitButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleQuitClicked);
-	if (UCanvasPanelSlot* QuitSlot = RootCanvas->AddChildToCanvas(QuitButton))
-	{
-		AnchorCenter(QuitSlot, FVector2D(420.0f, 56.0f), 0.68f);
-	}
+	AddSized(QuitButton, 400.0f, 50.0f, 12.0f);
 
 	return Super::RebuildWidget();
 }
@@ -159,7 +206,7 @@ void UNightmareMainMenuWidget::RefreshCompanionLabel()
 	if (CompanionLabel)
 	{
 		CompanionLabel->SetText(FText::FromString(FString::Printf(
-			TEXT("NPC 隊友：%d 人（隊伍上限 4 人，含真人玩家）"), CompanionCount)));
+			TEXT("NPC 隊友：%d 人（上限 4 人含真人）"), CompanionCount)));
 	}
 }
 void UNightmareMainMenuWidget::HandleCompanionMinusClicked()
