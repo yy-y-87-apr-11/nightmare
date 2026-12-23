@@ -224,13 +224,15 @@ void ANightmareCompanionActor::UpdateActionLabel(float DeltaSeconds)
 		{
 			if (const APlayerCameraManager* Cam = PC->PlayerCameraManager)
 			{
-				const FVector ToCamera = Cam->GetCameraLocation()
+				FVector ToCamera = Cam->GetCameraLocation()
 					- ActionLabel->GetComponentLocation();
+				ToCamera.Z = 0.0f; // yaw-only billboard
 				if (!ToCamera.IsNearlyZero())
 				{
-					// TextRender front faces -X (pickup-label verified).
+					// TextRender front faces +X (see pickup label fix,
+					// 2026-12-23; -ToCamera mirrored the text).
 					ActionLabel->SetWorldRotation(
-						FRotationMatrix::MakeFromX(-ToCamera).Rotator());
+						FRotationMatrix::MakeFromX(ToCamera).Rotator());
 				}
 			}
 		}

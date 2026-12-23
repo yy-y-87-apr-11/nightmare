@@ -71,6 +71,18 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
 	static FNightmareHudSnapshot BuildSnapshot(const FNightmareHudBuildInput& Input);
 
+	/** Continuous bar fill 0..1; 0 when Max <= 0 or Current <= 0. */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
+	static float StaminaRatio(float Current, float Max);
+
+	/** Bar colour by ratio: dried blood when low, bright blood when full. */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
+	static FLinearColor StaminaBarColorForRatio(float Ratio);
+
+	/** Countdown colour: parchment, brass under 60s, blood under 30s. */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
+	static FLinearColor CountdownColorForRemaining(float RemainingSeconds);
+
 	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
 	static int32 CountFilledStaminaBlocks(const TArray<FNightmareHudStaminaBlock>& Blocks);
 };

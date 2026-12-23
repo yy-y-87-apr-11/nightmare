@@ -8,10 +8,11 @@
 #include "NightmareHudWidget.generated.h"
 
 class UBorder;
+class UProgressBar;
 class UTextBlock;
 class UVerticalBox;
 
-/** In-game function bar: color-block stamina, inventory pips, status icons. Built in C++ (no .uasset). */
+/** In-game HUD: continuous stamina bar + numeric label, round countdown/phase, inventory, status icons, phase announcements. Built in C++ (no .uasset). */
 UCLASS()
 class NIGHTMARE_API UNightmareHudWidget : public UUserWidget
 {
@@ -29,12 +30,42 @@ public:
 	/** Centre hitmarker flash when a projectile hits an enemy. */
 	void ShowHitmarker();
 
+	/**
+	 * Phase-entry announcement: large centred title + phase/remaining
+	 * subtitle + pulsing screen-edge border, held for several seconds
+	 * to match the (long) round cue. Replaces the small bottom toast
+	 * for phase/surge events, which were easy to miss entirely.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|HUD")
+	void ShowAnnouncement(const FString& Title, const FString& Subtitle, const FLinearColor& Color);
+
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 
 	UPROPERTY()
-	TArray<TObjectPtr<UBorder>> StaminaBlockBorders;
+	TObjectPtr<UProgressBar> StaminaBar;
+	UPROPERTY()
+	TObjectPtr<UTextBlock> StaminaLabelText;
+	/** Top-centre round clock: countdown m:ss + phase name. */
+	UPROPERTY()
+	TObjectPtr<UBorder> RoundClockBackdrop;
+	UPROPERTY()
+	TObjectPtr<UTextBlock> CountdownText;
+	UPROPERTY()
+	TObjectPtr<UTextBlock> PhaseLabelText;
+	/** Phase announcement overlay + flashing screen edge. */
+	UPROPERTY()
+	TObjectPtr<UBorder> AnnouncementBackdrop;
+	UPROPERTY()
+	TObjectPtr<UTextBlock> AnnouncementTitleText;
+	UPROPERTY()
+	TObjectPtr<UTextBlock> AnnouncementSubtitleText;
+	UPROPERTY()
+	TObjectPtr<UBorder> AnnouncementEdgeBorder;
+	float AnnouncementTimeRemaining = 0.0f;
+	float AnnouncementDuration = 0.0f;
+	FLinearColor AnnouncementColor = FLinearColor::White;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UBorder>> InventoryFillBorders;
@@ -53,6 +84,11 @@ protected:
 
 	UPROPERTY()
 	TObjectPtr<UTextBlock> CrosshairText;
+	/** Bottom-right magazine counter. */
+	UPROPERTY()
+	TObjectPtr<UBorder> AmmoBackdrop;
+	UPROPERTY()
+	TObjectPtr<UTextBlock> AmmoText;
 	UPROPERTY()
 	TObjectPtr<UTextBlock> HitmarkerText;
 	float HitmarkerTimeRemaining = 0.0f;

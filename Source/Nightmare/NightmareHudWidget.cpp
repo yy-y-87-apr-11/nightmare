@@ -10,6 +10,7 @@
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
+#include "Components/ProgressBar.h"
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
@@ -102,7 +103,6 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 		WidgetTree = NewObject<UWidgetTree>(this, TEXT("WidgetTree"));
 	}
 
-	StaminaBlockBorders.Reset();
 	InventoryFillBorders.Reset();
 	InventoryFrameBorders.Reset();
 	InventoryLabelTexts.Reset();
@@ -159,46 +159,39 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 		AddRowChild(Ornament, RightDia, FMargin(6.0f, 0.0f, 0.0f, 0.0f), VAlign_Center);
 	}
 
-	UHorizontalBox* StaminaRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("StaminaRow"));
-	if (UVerticalBoxSlot* StaminaRowSlot = Cluster->AddChildToVerticalBox(StaminaRow))
+	// Continuous stamina (health) bar + numeric label. The old row of
+	// 10 coarse pips plus 4 permanently-empty reserved pips read as a
+	// broken bar in PIE: full stamina never looked full, and small
+	// drains (each pip = 100 stamina) were invisible for ~30s at a time.
+	StaminaLabelText = MakeHudText(WidgetTree, TEXT("StaminaLabel"), 15);
+	StaminaLabelText->SetJustification(ETextJustify::Left);
+	StaminaLabelText->SetText(FText::FromString(TEXT("體力")));
+	if (UVerticalBoxSlot* LabelSlot = Cluster->AddChildToVerticalBox(StaminaLabelText))
 	{
-		StaminaRowSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 8.0f));
+		LabelSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 3.0f));
 	}
-
-	const int32 TotalStaminaBlocks =
-		NightmareHudDefaults::ActiveStaminaBlocks + NightmareHudDefaults::ReservedStaminaBlocks;
-	for (int32 Index = 0; Index < TotalStaminaBlocks; ++Index)
 	{
-		const bool bReserved = Index >= NightmareHudDefaults::ActiveStaminaBlocks;
-		const bool bHead = (Index == 0);
-		const bool bTail = (Index == NightmareHudDefaults::ActiveStaminaBlocks - 1);
-		float Width = 16.0f;
-		float Height = 11.0f;
-		if (bReserved)
+		USizeBox* BarBox = MakeSizedBox(WidgetTree, TEXT("StaminaBarBox"), 220.0f, 18.0f);
+		StaminaBar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("StaminaBar"));
+		FProgressBarStyle BarStyle;
+		BarStyle.BackgroundImage = FSlateBrush();
+		BarStyle.BackgroundImage.DrawAs = ESlateBrushDrawType::RoundedBox;
+		BarStyle.BackgroundImage.TintColor = FSlateColor(FLinearColor(0.05f, 0.03f, 0.03f, 0.90f));
+		BarStyle.BackgroundImage.OutlineSettings = FSlateBrushOutlineSettings(
+			FVector4(2.0f, 2.0f, 2.0f, 2.0f), FSlateColor(GothicBrass()), 1.0f);
+		BarStyle.FillImage = FSlateBrush();
+		BarStyle.FillImage.DrawAs = ESlateBrushDrawType::RoundedBox;
+		BarStyle.FillImage.TintColor = FSlateColor(FLinearColor::White);
+		BarStyle.FillImage.OutlineSettings = FSlateBrushOutlineSettings(
+			FVector4(2.0f, 2.0f, 2.0f, 2.0f), FSlateColor(FLinearColor::Transparent), 0.0f);
+		StaminaBar->SetWidgetStyle(BarStyle);
+		StaminaBar->SetPercent(1.0f);
+		StaminaBar->SetFillColorAndOpacity(UNightmareHudLayout::HeadFillColor());
+		BarBox->AddChild(StaminaBar);
+		if (UVerticalBoxSlot* BarSlot = Cluster->AddChildToVerticalBox(BarBox))
 		{
-			Width = 10.0f;
-			Height = 7.0f;
+			BarSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 8.0f));
 		}
-		else if (bHead || bTail)
-		{
-			Width = 24.0f;
-			Height = 15.0f;
-		}
-
-		USizeBox* Box = MakeSizedBox(
-			WidgetTree,
-			*FString::Printf(TEXT("StaminaBox_%d"), Index),
-			Width,
-			Height);
-		UBorder* Block = MakeColorBorder(
-			WidgetTree,
-			*FString::Printf(TEXT("StaminaBlock_%d"), Index),
-			UNightmareHudLayout::ReservedBlockColor());
-		Box->AddChild(Block);
-		StaminaBlockBorders.Add(Block);
-
-		const float ExtraPad = (Index == NightmareHudDefaults::ActiveStaminaBlocks) ? 8.0f : 1.0f;
-		AddRowChild(StaminaRow, Box, FMargin(ExtraPad, 0.0f, 0.0f, 0.0f), VAlign_Bottom);
 	}
 
 	UHorizontalBox* InventoryRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("InventoryRow"));
@@ -245,17 +238,20 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 			UVerticalBox::StaticClass(), *FString::Printf(TEXT("InvStack_%d"), Index));
 		if (UOverlaySlot* StackSlot = Overlay->AddChildToOverlay(SlotStack))
 		{
-			StackSlot->SetPadding(FMargin(2.0f));
+			// Top-aligned with headroom: glyph+name+label line heights
+			// must fit the 64px slot or the short label spills into
+			// the selected-item row below (seen in HUD captures).
+			StackSlot->SetPadding(FMargin(2.0f, 3.0f, 2.0f, 2.0f));
 			StackSlot->SetHorizontalAlignment(HAlign_Fill);
-			StackSlot->SetVerticalAlignment(VAlign_Center);
+			StackSlot->SetVerticalAlignment(VAlign_Top);
 		}
-		UTextBlock* GlyphText = MakeHudText(WidgetTree, *FString::Printf(TEXT("InvGlyph_%d"), Index), 20);
+		UTextBlock* GlyphText = MakeHudText(WidgetTree, *FString::Printf(TEXT("InvGlyph_%d"), Index), 18);
 		SlotStack->AddChildToVerticalBox(GlyphText);
 		InventoryGlyphTexts.Add(GlyphText);
-		UTextBlock* NameText = MakeHudText(WidgetTree, *FString::Printf(TEXT("InvName_%d"), Index), 12);
+		UTextBlock* NameText = MakeHudText(WidgetTree, *FString::Printf(TEXT("InvName_%d"), Index), 11);
 		SlotStack->AddChildToVerticalBox(NameText);
 		InventoryNameTexts.Add(NameText);
-		UTextBlock* SlotLabel = MakeHudText(WidgetTree, *FString::Printf(TEXT("InvLabel_%d"), Index), 14);
+		UTextBlock* SlotLabel = MakeHudText(WidgetTree, *FString::Printf(TEXT("InvLabel_%d"), Index), 12);
 		SlotStack->AddChildToVerticalBox(SlotLabel);
 		InventoryLabelTexts.Add(SlotLabel);
 
@@ -285,12 +281,16 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 	SelectedItemText->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.9f));
 	{
 		FSlateFontInfo SelFont = SelectedItemText->GetFont();
-		SelFont.Size = 16;
+		SelFont.Size = 13;
 		SelectedItemText->SetFont(SelFont);
 	}
-	if (UVerticalBoxSlot* SelSlot = Cluster->AddChildToVerticalBox(SelectedItemText))
+	SelectedItemText->SetAutoWrapText(false);
+	SelectedItemText->SetVisibility(ESlateVisibility::Collapsed);
+	USizeBox* SelBox = MakeSizedBox(WidgetTree, TEXT("SelectedItemBox"), 220.0f, 22.0f);
+	SelBox->AddChild(SelectedItemText);
+	if (UVerticalBoxSlot* SelSlot = Cluster->AddChildToVerticalBox(SelBox))
 	{
-		SelSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 8.0f));
+		SelSlot->SetPadding(FMargin(0.0f, 2.0f, 0.0f, 8.0f));
 	}
 
 	UHorizontalBox* IconRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("IconRow"));
@@ -378,6 +378,30 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 		ToastStack->AddChildToVerticalBox(BottomRule);
 	}
 
+	// Top-centre round clock: countdown (300 - elapsed, m:ss) over the
+	// current phase name, so time pressure and phase are always legible
+	// without waiting for an announcement.
+	RoundClockBackdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("RoundClockBackdrop"));
+	ApplyGothicBrush(RoundClockBackdrop, GothicPanel(), GothicBrass(), 1.0f, 2.0f);
+	RoundClockBackdrop->SetPadding(FMargin(20.0f, 6.0f));
+	RoundClockBackdrop->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* ClockSlot = RootCanvas->AddChildToCanvas(RoundClockBackdrop))
+	{
+		ClockSlot->SetAnchors(FAnchors(0.5f, 0.0f, 0.5f, 0.0f));
+		ClockSlot->SetAlignment(FVector2D(0.5f, 0.0f));
+		ClockSlot->SetPosition(FVector2D(0.0f, 18.0f));
+		ClockSlot->SetAutoSize(true);
+	}
+	{
+		UVerticalBox* ClockStack = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("RoundClockStack"));
+		RoundClockBackdrop->AddChild(ClockStack);
+		CountdownText = MakeHudText(WidgetTree, TEXT("CountdownText"), 34);
+		ClockStack->AddChildToVerticalBox(CountdownText);
+		PhaseLabelText = MakeHudText(WidgetTree, TEXT("PhaseLabelText"), 15);
+		PhaseLabelText->SetColorAndOpacity(FSlateColor(GothicMuted()));
+		ClockStack->AddChildToVerticalBox(PhaseLabelText);
+	}
+
 	// Centre crosshair + hitmarker (shooting feedback).
 	CrosshairText = MakeHudText(WidgetTree, TEXT("Crosshair"), 20);
 	CrosshairText->SetText(FText::FromString(TEXT("+")));
@@ -400,25 +424,95 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 		HitSlot->SetAutoSize(true);
 	}
 
+	// Bottom-right magazine counter (reload module): always visible
+	// during play so empty/reloading state is never a surprise.
+	AmmoBackdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("AmmoBackdrop"));
+	ApplyGothicBrush(AmmoBackdrop, GothicPanel(), GothicBrass(), 1.0f, 2.0f);
+	AmmoBackdrop->SetPadding(FMargin(18.0f, 8.0f));
+	AmmoBackdrop->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* AmmoSlot = RootCanvas->AddChildToCanvas(AmmoBackdrop))
+	{
+		AmmoSlot->SetAnchors(FAnchors(1.0f, 1.0f, 1.0f, 1.0f));
+		AmmoSlot->SetAlignment(FVector2D(1.0f, 1.0f));
+		AmmoSlot->SetPosition(FVector2D(-28.0f, -28.0f));
+		AmmoSlot->SetAutoSize(true);
+	}
+	AmmoText = MakeHudText(WidgetTree, TEXT("AmmoText"), 26);
+	AmmoBackdrop->AddChild(AmmoText);
+
+	// Phase announcement: flashing screen edge + large centred title.
+	// Added last so it draws above the cluster, clock and toast.
+	AnnouncementEdgeBorder = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("AnnouncementEdge"));
+	ApplyGothicBrush(AnnouncementEdgeBorder, FLinearColor::Transparent, GothicBlood(), 6.0f, 2.0f);
+	AnnouncementEdgeBorder->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* EdgeSlot = RootCanvas->AddChildToCanvas(AnnouncementEdgeBorder))
+	{
+		EdgeSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
+		EdgeSlot->SetOffsets(FMargin(3.0f));
+	}
+	AnnouncementBackdrop = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("AnnouncementBackdrop"));
+	ApplyGothicBrush(AnnouncementBackdrop, GothicPanel(), GothicBlood(), 1.5f, 2.0f);
+	AnnouncementBackdrop->SetPadding(FMargin(42.0f, 16.0f));
+	AnnouncementBackdrop->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* AnnSlot = RootCanvas->AddChildToCanvas(AnnouncementBackdrop))
+	{
+		AnnSlot->SetAnchors(FAnchors(0.5f, 0.30f, 0.5f, 0.30f));
+		AnnSlot->SetAlignment(FVector2D(0.5f, 0.5f));
+		AnnSlot->SetAutoSize(true);
+	}
+	{
+		UVerticalBox* AnnStack = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("AnnouncementStack"));
+		AnnouncementBackdrop->AddChild(AnnStack);
+		AnnouncementTitleText = MakeHudText(WidgetTree, TEXT("AnnouncementTitle"), 46);
+		AnnStack->AddChildToVerticalBox(AnnouncementTitleText);
+		AnnouncementSubtitleText = MakeHudText(WidgetTree, TEXT("AnnouncementSubtitle"), 20);
+		AnnouncementSubtitleText->SetColorAndOpacity(FSlateColor(GothicParchment()));
+		if (UVerticalBoxSlot* SubSlot = AnnStack->AddChildToVerticalBox(AnnouncementSubtitleText))
+		{
+			SubSlot->SetPadding(FMargin(0.0f, 6.0f, 0.0f, 0.0f));
+		}
+	}
+
 	return Super::RebuildWidget();
 }
 
 void UNightmareHudWidget::ApplySnapshot(const FNightmareHudSnapshot& Snapshot)
 {
-	for (int32 Index = 0; Index < StaminaBlockBorders.Num(); ++Index)
+	if (StaminaBar)
 	{
-		if (!StaminaBlockBorders[Index])
-		{
-			continue;
-		}
-		if (Snapshot.StaminaBlocks.IsValidIndex(Index))
-		{
-			StaminaBlockBorders[Index]->SetBrushColor(Snapshot.StaminaBlocks[Index].Color);
-		}
-		else
-		{
-			StaminaBlockBorders[Index]->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
-		}
+		StaminaBar->SetPercent(Snapshot.StaminaRatio);
+		StaminaBar->SetFillColorAndOpacity(Snapshot.StaminaBarColor);
+	}
+	if (StaminaLabelText)
+	{
+		StaminaLabelText->SetText(FText::FromString(Snapshot.StaminaText));
+		StaminaLabelText->SetColorAndOpacity(FSlateColor(Snapshot.StaminaRatio <= 0.25f
+			? FLinearColor(0.95f, 0.30f, 0.22f, 1.0f)
+			: FLinearColor(0.84f, 0.78f, 0.62f, 1.0f)));
+	}
+	if (RoundClockBackdrop)
+	{
+		RoundClockBackdrop->SetVisibility(Snapshot.bShowRoundClock
+			? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	if (CountdownText)
+	{
+		CountdownText->SetText(FText::FromString(Snapshot.CountdownText));
+		CountdownText->SetColorAndOpacity(FSlateColor(Snapshot.CountdownColor));
+	}
+	if (PhaseLabelText)
+	{
+		PhaseLabelText->SetText(FText::FromString(Snapshot.PhaseText));
+	}
+	if (AmmoBackdrop)
+	{
+		AmmoBackdrop->SetVisibility(Snapshot.AmmoText.IsEmpty()
+			? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
+	}
+	if (AmmoText)
+	{
+		AmmoText->SetText(FText::FromString(Snapshot.AmmoText));
+		AmmoText->SetColorAndOpacity(FSlateColor(Snapshot.AmmoColor));
 	}
 
 	for (int32 Index = 0; Index < InventoryFillBorders.Num(); ++Index)
@@ -551,9 +645,41 @@ void UNightmareHudWidget::ShowHitmarker()
 	}
 }
 
+void UNightmareHudWidget::ShowAnnouncement(
+	const FString& Title, const FString& Subtitle, const FLinearColor& Color)
+{
+	if (!AnnouncementBackdrop || !AnnouncementTitleText || Title.IsEmpty())
+	{
+		return;
+	}
+	AnnouncementColor = Color;
+	AnnouncementTitleText->SetText(FText::FromString(Title));
+	AnnouncementTitleText->SetColorAndOpacity(FSlateColor(Color));
+	if (AnnouncementSubtitleText)
+	{
+		AnnouncementSubtitleText->SetText(FText::FromString(Subtitle));
+		AnnouncementSubtitleText->SetVisibility(Subtitle.IsEmpty()
+			? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
+	}
+	NightmareHudWidgetPrivate::ApplyGothicBrush(AnnouncementBackdrop,
+		NightmareHudWidgetPrivate::GothicPanel(), Color, 1.5f, 2.0f);
+	AnnouncementBackdrop->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+	AnnouncementBackdrop->SetRenderOpacity(0.0f); // NativeTick fades in
+	if (AnnouncementEdgeBorder)
+	{
+		AnnouncementEdgeBorder->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+	}
+	// Held ~4.5s to match the long round cue; the old 2.8s bottom toast
+	// was gone before the cue finished and easy to miss in combat.
+	AnnouncementDuration = 4.5f;
+	AnnouncementTimeRemaining = AnnouncementDuration;
+}
+
 void UNightmareHudWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	// Each transient ticks independently (the old toast early-return
+	// would have starved the announcement whenever no toast was up).
 	if (HitmarkerTimeRemaining > 0.0f)
 	{
 		HitmarkerTimeRemaining -= InDeltaTime;
@@ -562,17 +688,50 @@ void UNightmareHudWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaT
 			HitmarkerText->SetVisibility(ESlateVisibility::Collapsed);
 		}
 	}
-	if (ToastTimeRemaining <= 0.0f || !ToastBackdrop)
+	if (ToastTimeRemaining > 0.0f && ToastBackdrop)
 	{
-		return;
+		ToastTimeRemaining -= InDeltaTime;
+		if (ToastTimeRemaining <= 0.0f)
+		{
+			ToastBackdrop->SetVisibility(ESlateVisibility::Collapsed);
+		}
+		else if (ToastTimeRemaining < 0.6f)
+		{
+			ToastBackdrop->SetRenderOpacity(ToastTimeRemaining / 0.6f);
+		}
 	}
-	ToastTimeRemaining -= InDeltaTime;
-	if (ToastTimeRemaining <= 0.0f)
+	if (AnnouncementTimeRemaining > 0.0f && AnnouncementBackdrop)
 	{
-		ToastBackdrop->SetVisibility(ESlateVisibility::Collapsed);
-	}
-	else if (ToastTimeRemaining < 0.6f)
-	{
-		ToastBackdrop->SetRenderOpacity(ToastTimeRemaining / 0.6f);
+		AnnouncementTimeRemaining -= InDeltaTime;
+		if (AnnouncementTimeRemaining <= 0.0f)
+		{
+			AnnouncementBackdrop->SetVisibility(ESlateVisibility::Collapsed);
+			if (AnnouncementEdgeBorder)
+			{
+				AnnouncementEdgeBorder->SetVisibility(ESlateVisibility::Collapsed);
+			}
+		}
+		else
+		{
+			const float Elapsed = AnnouncementDuration - AnnouncementTimeRemaining;
+			const float FadeIn = FMath::Clamp(Elapsed / 0.25f, 0.0f, 1.0f);
+			const float FadeOut = FMath::Clamp(AnnouncementTimeRemaining / 0.8f, 0.0f, 1.0f);
+			const float Opacity = FMath::Min(FadeIn, FadeOut);
+			// Re-assert visibility: a widget rebuild mid-announcement
+			// recreates the backdrop collapsed.
+			AnnouncementBackdrop->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+			AnnouncementBackdrop->SetRenderOpacity(Opacity);
+			if (AnnouncementEdgeBorder)
+			{
+				AnnouncementEdgeBorder->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+				// Pulsing edge flash: alpha oscillates so the phase entry
+				// registers peripherally even while looking at enemies.
+				const float Pulse = 0.45f + 0.50f * (0.5f + 0.5f * FMath::Sin(Elapsed * 6.0f));
+				FLinearColor EdgeColor = AnnouncementColor;
+				EdgeColor.A = Opacity * Pulse;
+				NightmareHudWidgetPrivate::ApplyGothicBrush(AnnouncementEdgeBorder,
+					FLinearColor::Transparent, EdgeColor, 6.0f, 2.0f);
+			}
+		}
 	}
 }

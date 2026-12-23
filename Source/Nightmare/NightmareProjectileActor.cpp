@@ -5,7 +5,9 @@
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "DrawDebugHelpers.h"
+#include "EngineUtils.h"
 #include "Engine/StaticMesh.h"
+#include "GameFramework/Pawn.h"
 #include "NightmareEnemyActor.h"
 #include "NightmareDevCharacter.h"
 #include "UObject/ConstructorHelpers.h"
@@ -56,6 +58,45 @@ float ANightmareProjectileActor::ComputeDefaultSpeed(float WalkSpeed)
 float ANightmareProjectileActor::ComputeDefaultDamage(float PlayerMaxStamina)
 {
 	return FMath::Max(0.0f, PlayerMaxStamina) / 20.0f;
+}
+
+FVector ANightmareProjectileActor::ComputeConvergedAimDirection(
+	const FVector& SpawnLocation,
+	const FVector& CameraDirection,
+	const FVector& AimPoint,
+	bool bHasAimPoint)
+{
+	const FVector CamDir = CameraDirection.GetSafeNormal();
+	if (CamDir.IsNearlyZero())
+	{
+		return FVector(1.0f, 0.0f, 0.0f);
+	}
+	if (!bHasAimPoint)
+	{
+		return CamDir;
+	}
+	const FVector ToAim = AimPoint - SpawnLocation;
+	const float Distance = static_cast<float>(ToAim.Size());
+	if (Distance < 60.0f)
+	{
+		return CamDir; // Point-blank: parallel ray already connects.
+	}
+	const FVector Converged = ToAim / Distance;
+	// Reject aim points that would bend the shot implausibly far off
+	// the crosshair ray (cos 35deg ~ 0.82): those come from geometry
+	// between the camera and the muzzle, not from the target.
+	if (FVector::DotProduct(Converged, CamDir) < 0.82f)
+	{
+		return CamDir;
+	}
+	return Converged;
+}
+
+float ANightmareProjectileActor::ComputeSweepRadius(const FVector& InHalfExtents)
+{
+	const float HalfWidth = FMath::Max(
+		static_cast<float>(InHalfExtents.Y), static_cast<float>(InHalfExtents.Z));
+	return FMath::Clamp(HalfWidth * 2.0f, 14.0f, 24.0f);
 }
 
 void ANightmareProjectileActor::ApplyVisualFromHalfExtents()
@@ -146,20 +187,90 @@ FVector ANightmareProjectileActor::TickFlight(float DeltaSeconds)
 	}
 
 	const FVector Before = GetActorLocation();
+	const FVector Target = Before + Delta;
 
 	// Specs use NewObject without a World — keep teleport so TickFlight math stays deterministic.
-	if (GetWorld())
+	if (UWorld* World = GetWorld())
 	{
-		FHitResult Hit;
-		AddActorWorldOffset(Delta, true, &Hit);
-		if (Hit.bBlockingHit)
+		// Swept-sphere flight collision. The old path relied on
+		// AddActorWorldOffset(sweep=true) plus overlap events, but the
+		// HitBox only *overlaps* WorldDynamic/WorldStatic, so the sweep
+		// never produced a blocking hit (TryResolveSweepHit was dead
+		// code) and overlaps only test the destination: at 6000cm/s a
+		// 30fps step is 200cm, wider than projectile length (80) +
+		// enemy capsule diameter (80), so shots tunnelled through
+		// enemies on frame hitches. Sweep a sphere along the whole
+		// step on the Visibility channel instead — enemy capsules and
+		// level geometry block Visibility, while touch spheres,
+		// pickups and other projectiles ignore it. Pawns are skipped
+		// so friendly bodies never eat the shot (the projectile has
+		// always ignored ECC_Pawn).
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(NightmareProjectileSweep), false, this);
+		if (AActor* OwnerActor = GetOwner())
 		{
-			TryResolveSweepHit(Hit);
+			Params.AddIgnoredActor(OwnerActor);
 		}
+		if (APawn* InstigatorPawn = GetInstigator())
+		{
+			Params.AddIgnoredActor(InstigatorPawn);
+		}
+		// Ignore every pawn up front: a multi-sweep stops at the first
+		// blocking hit, so a friendly body in front would otherwise
+		// hide an enemy behind them within the same step.
+		for (TActorIterator<APawn> It(World); It; ++It)
+		{
+			if (APawn* PawnActor = *It)
+			{
+				Params.AddIgnoredActor(PawnActor);
+			}
+		}
+		TArray<FHitResult> Hits;
+		World->SweepMultiByChannel(
+			Hits, Before, Target, FQuat::Identity, ECC_Visibility,
+			FCollisionShape::MakeSphere(ComputeSweepRadius(HalfExtents)), Params);
+
+		const FHitResult* BestHit = nullptr;
+		for (const FHitResult& Hit : Hits)
+		{
+			if (!Hit.bBlockingHit)
+			{
+				continue;
+			}
+			AActor* HitActor = Hit.GetActor();
+			if (!HitActor || HitActor == GetOwner() || HitActor == GetInstigator()
+				|| HitActor->IsA<APawn>())
+			{
+				continue;
+			}
+			if (const ANightmareEnemyActor* Enemy = Cast<ANightmareEnemyActor>(HitActor))
+			{
+				if (Enemy->IsDespawned() || Enemy->IsGameplayFrozen())
+				{
+					continue; // Pass through frozen/despawned enemies.
+				}
+			}
+			if (!BestHit || Hit.Time < BestHit->Time)
+			{
+				BestHit = &Hit;
+			}
+		}
+
+		if (BestHit)
+		{
+			const FHitResult Hit = *BestHit;
+			const FVector Displacement = Hit.Location - Before;
+			SetActorLocation(Hit.Location, false, nullptr, ETeleportType::TeleportPhysics);
+			TryResolveSweepHit(Hit);
+			return Displacement;
+		}
+
+		// No blocking hit along the step. Plain move; destination
+		// overlaps still fire as a point-blank backup.
+		SetActorLocation(Target, false, nullptr, ETeleportType::TeleportPhysics);
 
 #if ENABLE_DRAW_DEBUG
 		DrawDebugLine(
-			GetWorld(),
+			World,
 			Before,
 			GetActorLocation(),
 			FColor::Yellow,
@@ -171,7 +282,7 @@ FVector ANightmareProjectileActor::TickFlight(float DeltaSeconds)
 	}
 	else
 	{
-		SetActorLocation(Before + Delta, false, nullptr, ETeleportType::TeleportPhysics);
+		SetActorLocation(Target, false, nullptr, ETeleportType::TeleportPhysics);
 	}
 
 	return GetActorLocation() - Before;

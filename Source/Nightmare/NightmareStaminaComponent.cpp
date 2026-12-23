@@ -11,6 +11,7 @@ UNightmareStaminaComponent::UNightmareStaminaComponent()
 	MaxStamina = 1000.0f;
 	CurrentStamina = 1000.0f;
 	StaminaDrainPerSecond = 5.0f;
+	DrainMultiplier = 1.0f;
 	bIsDepleted = false;
 }
 
@@ -38,9 +39,18 @@ void UNightmareStaminaComponent::SetStaminaDrainPerSecond(float NewDrainPerSecon
 	StaminaDrainPerSecond = FMath::Max(0.0f, NewDrainPerSecond);
 }
 
+void UNightmareStaminaComponent::SetDrainMultiplier(float NewMultiplier)
+{
+	DrainMultiplier = FMath::Max(0.0f, NewMultiplier);
+}
+
 float UNightmareStaminaComponent::ApplyDelta(float Delta)
 {
-	if (bIsDepleted && Delta <= 0.0f)
+	// Depletion latches: reaching 0 ends the round for this pawn, so a
+	// heal landing later in the same frame (pickup / companion item)
+	// must not revive it before the GameMode sees the depleted state.
+	// Only ResetStamina (new round / respawn) clears the latch.
+	if (bIsDepleted)
 	{
 		CurrentStamina = 0.0f;
 		return CurrentStamina;
@@ -53,12 +63,12 @@ float UNightmareStaminaComponent::ApplyDelta(float Delta)
 
 void UNightmareStaminaComponent::TickStamina(float DeltaSeconds)
 {
-	if (DeltaSeconds <= 0.0f || StaminaDrainPerSecond <= 0.0f || bIsDepleted)
+	if (DeltaSeconds <= 0.0f || StaminaDrainPerSecond <= 0.0f || DrainMultiplier <= 0.0f || bIsDepleted)
 	{
 		return;
 	}
 
-	ApplyDelta(-StaminaDrainPerSecond * DeltaSeconds);
+	ApplyDelta(-StaminaDrainPerSecond * DrainMultiplier * DeltaSeconds);
 }
 
 void UNightmareStaminaComponent::RefreshDepletedState()

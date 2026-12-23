@@ -35,6 +35,16 @@ namespace NightmareSkeletalAnim
 		float PlayRate, UAnimSequence*& Current);
 
 	/**
+	 * Pose Comp at an exact clip position (paused single-node scrub),
+	 * starting Anim first if it is not already Current. Used for the
+	 * jump clip, whose phase is driven by vertical velocity / landing
+	 * time rather than free-running playback, so a long fall holds
+	 * the touchdown-reach pose instead of looping back to takeoff.
+	 */
+	bool ScrubClip(USkeletalMeshComponent* Comp, UAnimSequence* Anim,
+		float Position, UAnimSequence*& Current);
+
+	/**
 	 * Multiply-tint every material slot via a dynamic instance. Tries the
 	 * parameter names used by the glTF/Interchange material and by
 	 * BasicShapeMaterial; unknown names are ignored by the MID.

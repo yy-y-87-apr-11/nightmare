@@ -80,3 +80,10 @@ Tools/uv/cache/
 Tools/uv/python/
 Tools/uv/bin/*.tmp
 
+
+# Fab / marketplace assets: local agent clone only, never commit
+# (Fab Standard License prohibits standalone redistribution)
+Content/WesterTown/
+Content/StonePineForest/
+Content/Advanced_AI_SpawnSystem/
+Content/sA_Megapack_v1/

@@ -1,0 +1,247 @@
+// =====================================================================
+// Nightmare - Gothic Ornament BATCH ZScript (ZBrush 2022, Windows)
+// One motif per launch, NO dialogs: build relief base from primitives,
+// DynaMesh fuse, subdivide + polish/inflate (scriptable sculpt detail),
+// ZRemesher lowpoly, UV, project, bake normal+height, export OBJ/ZTL,
+// write done marker, close ZBrush without saving.
+//
+// Runner: Scripts/run_zbrush_gothic.ps1 -Motif <Name>
+//   generates GothicBatchRun.txt from this template (placeholders
+//   __MOTIF_NAME__ / __MOTIF_INDEX__), launches ZBrush.exe with it as
+//   the argument, waits for batch_done_<Motif>.txt, kills only its own
+//   spawned process on timeout.
+//
+// STATUS: NOT yet run successfully. 2026-12-22 probe as nightmare-agent
+// (SSH session 0): ZBrush startup cannot write
+//   D:\DDD\ZBrush 2022/VMEM//ZBrushData2022/ZBrushScratchDiskPath
+// (VMEM folder does not exist; install folder is read-only for the
+// agent account by design). After dismissing the file-error dialogs
+// ZBrush crashed (exit 0xC0000409) before any script ran. Unblock:
+// user creates that VMEM\ZBrushData2022 folder and grants
+// nightmare-agent Modify on ONLY that folder, then re-run the probe.
+// See README.md "Batch mode" for exact steps. Hand-sculpt detail via
+// GothicOrnament.txt buttons remains the quality path; this batch
+// produces the fused relief base + bakes when startup is unblocked.
+//
+// Outputs only: D:/DDD/agent/nightmare/ThirdParty/ZBrushGothic/Exports/
+// Stage log batch_stage_<Motif>.txt is overwritten at each stage so a
+// hung/killed run still shows where it stopped.
+// =====================================================================
+
+[VarDef, gOutDir, "D:/DDD/agent/nightmare/ThirdParty/ZBrushGothic/Exports/"]
+[VarDef, gMotifName, "__MOTIF_NAME__"]
+[VarDef, gMotifIndex, __MOTIF_INDEX__]
+[VarDef, gStageText, ""]
+
+[RoutineDef, Stage,
+	[VarSet, gStageText, [StrMerge, "stage=", sStageName, " motif=", gMotifName, " subtools=", [SubToolGetCount], " tools=", [ToolGetCount]]]
+	[MemCreate, NightmareGothicStage, 256, 32]
+	[MemWriteString, NightmareGothicStage, gStageText, 0]
+	[MemSaveToFile, NightmareGothicStage, [StrMerge, gOutDir, "batch_stage_", gMotifName, ".txt"], 1]
+	[MemDelete, NightmareGothicStage]
+, sStageName]
+
+[RoutineDef, SetSwitchOn,
+	[If, [IExists, sOnPath],
+		[If, [IGet, sOnPath] == 0, [IPress, sOnPath]]
+	]
+, sOnPath]
+
+[RoutineDef, SetSwitchOff,
+	[If, [IExists, sOffPath],
+		[If, [IGet, sOffPath] == 1, [IUnPress, sOffPath]]
+	]
+, sOffPath]
+
+[RoutineDef, GuardSet,
+	[If, [IExists, gSetPath], [ISet, gSetPath, gSetValue]]
+, gSetPath, gSetValue]
+
+[RoutineDef, GuardPress,
+	[If, [IExists, gPressPath], [IPress, gPressPath]]
+, gPressPath]
+
+// ---- Transform the active subtool -----------------------------------
+// Sizes/positions are absolute Geometry slider values (ZBrush units).
+// Rotation uses Deformation > Rotate; modifier 1=X, 2=Y, 4=Z.
+// The slider is reset to 0 first so repeated parts do not inherit a
+// stale slider value. Verify sign/axis on the first part (README).
+[RoutineDef, PlaceActive,
+	[ISet, Tool:Geometry:X Size, pSizeX]
+	[ISet, Tool:Geometry:Y Size, pSizeY]
+	[ISet, Tool:Geometry:Z Size, pSizeZ]
+	[If, pRotDeg != 0,
+		[IModSet, Tool:Deformation:Rotate, pRotAxis]
+		[ISet, Tool:Deformation:Rotate, 0]
+		[ISet, Tool:Deformation:Rotate, pRotDeg]
+	]
+	[ISet, Tool:Geometry:X Position, pPosX]
+	[ISet, Tool:Geometry:Y Position, pPosY]
+	[ISet, Tool:Geometry:Z Position, pPosZ]
+, pPosX, pPosY, pPosZ, pSizeX, pSizeY, pSizeZ, pRotAxis, pRotDeg]
+
+// ---- Append a primitive and place it --------------------------------
+// Append opens a popup; the primitive is picked by name (PopUp:<name>).
+// If the popup stays open on first run, click the named primitive by
+// hand and note its exact popup name for the README fix list.
+[RoutineDef, AppendPlace,
+	[IPress, Tool:SubTool:Append]
+	[IPress, [StrMerge, "PopUp:", aPrimName]]
+	[SubToolSelect, [SubToolGetCount] - 1]
+	[RoutineCall, PlaceActive, aPosX, aPosY, aPosZ, aSizeX, aSizeY, aSizeZ, aRotAxis, aRotDeg]
+, aPrimName, aPosX, aPosY, aPosZ, aSizeX, aSizeY, aSizeZ, aRotAxis, aRotDeg]
+
+// ---- Motif geometry (same primitives as GothicOrnament.txt) --------
+[RoutineDef, BuildMotif,
+	[If, gMotifIndex == 1,
+	[RoutineCall, AppendPlace, "Cube3D", 0, 0, 0, 1.6, 2.4, 0.12, 4, 0]
+		// pillars
+		[RoutineCall, AppendPlace, "Cube3D", -0.62, -0.25, 0.12, 0.18, 1.7, 0.18, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", 0.62, -0.25, 0.12, 0.18, 1.7, 0.18, 4, 0]
+		// slanted arch bars meeting at the apex
+		[RoutineCall, AppendPlace, "Cube3D", -0.33, 0.78, 0.12, 0.18, 1.15, 0.18, 4, -38]
+		[RoutineCall, AppendPlace, "Cube3D", 0.33, 0.78, 0.12, 0.18, 1.15, 0.18, 4, 38]
+		// inner trim (thinner, raised)
+		[RoutineCall, AppendPlace, "Cube3D", -0.45, -0.3, 0.2, 0.09, 1.5, 0.1, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", 0.45, -0.3, 0.2, 0.09, 1.5, 0.1, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", -0.24, 0.66, 0.2, 0.09, 0.95, 0.1, 4, -38]
+		[RoutineCall, AppendPlace, "Cube3D", 0.24, 0.66, 0.2, 0.09, 0.95, 0.1, 4, 38]
+		// sill, keystone diamond, finial spike
+		[RoutineCall, AppendPlace, "Cube3D", 0, -1.12, 0.12, 1.5, 0.16, 0.2, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", 0, 1.14, 0.14, 0.26, 0.26, 0.22, 4, 45]
+		[RoutineCall, AppendPlace, "Cone3D", 0, 1.42, 0.12, 0.18, 0.42, 0.18, 4, 0]
+	]
+	[If, gMotifIndex == 2,
+	[RoutineCall, AppendPlace, "Cube3D", 0, 0, 0, 2.2, 2.2, 0.12, 4, 0]
+		// outer + inner rings (torus facing viewer)
+		// hub: cylinder axis Y, rotate X 90 so the cap faces viewer
+		[RoutineCall, AppendPlace, "Cylinder3D", 0, 0, 0.16, 0.45, 0.22, 0.45, 1, 90]
+		// 8 spokes, hardcoded polar positions (no trig in ZScript)
+		[RoutineCall, AppendPlace, "Cube3D", 0, 0.42, 0.14, 0.09, 0.78, 0.14, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", 0.3, 0.3, 0.14, 0.09, 0.78, 0.14, 4, -45]
+		[RoutineCall, AppendPlace, "Cube3D", 0.42, 0, 0.14, 0.09, 0.78, 0.14, 4, -90]
+		[RoutineCall, AppendPlace, "Cube3D", 0.3, -0.3, 0.14, 0.09, 0.78, 0.14, 4, -135]
+		[RoutineCall, AppendPlace, "Cube3D", 0, -0.42, 0.14, 0.09, 0.78, 0.14, 4, 180]
+		[RoutineCall, AppendPlace, "Cube3D", -0.3, -0.3, 0.14, 0.09, 0.78, 0.14, 4, 135]
+		[RoutineCall, AppendPlace, "Cube3D", -0.42, 0, 0.14, 0.09, 0.78, 0.14, 4, 90]
+		[RoutineCall, AppendPlace, "Cube3D", -0.3, 0.3, 0.14, 0.09, 0.78, 0.14, 4, 45]
+		// 8 petal bosses on the outer ring
+		[RoutineCall, AppendPlace, "Sphere3D", 0, 0.72, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.51, 0.51, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.72, 0, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.51, -0.51, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0, -0.72, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", -0.51, -0.51, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", -0.72, 0, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", -0.51, 0.51, 0.2, 0.17, 0.17, 0.17, 4, 0]
+	]
+	[If, gMotifIndex == 3,
+	[RoutineCall, AppendPlace, "Cube3D", 0, 0, 0, 2.4, 1.2, 0.12, 4, 0]
+		// stem segments along a shallow S-curve (cylinder axis Y, rotated)
+		[RoutineCall, AppendPlace, "Cylinder3D", -0.95, -0.12, 0.14, 0.1, 0.55, 0.1, 4, 65]
+		[RoutineCall, AppendPlace, "Cylinder3D", -0.62, 0.05, 0.14, 0.1, 0.55, 0.1, 4, 80]
+		[RoutineCall, AppendPlace, "Cylinder3D", -0.28, 0.14, 0.14, 0.1, 0.55, 0.1, 4, 95]
+		[RoutineCall, AppendPlace, "Cylinder3D", 0.06, 0.08, 0.14, 0.1, 0.55, 0.1, 4, 105]
+		[RoutineCall, AppendPlace, "Cylinder3D", 0.4, -0.04, 0.14, 0.1, 0.55, 0.1, 4, 95]
+		[RoutineCall, AppendPlace, "Cylinder3D", 0.74, -0.12, 0.14, 0.1, 0.55, 0.1, 4, 80]
+		[RoutineCall, AppendPlace, "Cylinder3D", 1.02, -0.05, 0.14, 0.1, 0.45, 0.1, 4, 60]
+		// thorns alternating up/down
+		[RoutineCall, AppendPlace, "Cone3D", -0.78, 0.12, 0.18, 0.12, 0.32, 0.12, 4, -35]
+		[RoutineCall, AppendPlace, "Cone3D", -0.45, -0.1, 0.18, 0.12, 0.32, 0.12, 4, 145]
+		[RoutineCall, AppendPlace, "Cone3D", -0.1, 0.3, 0.18, 0.12, 0.34, 0.12, 4, -20]
+		[RoutineCall, AppendPlace, "Cone3D", 0.24, -0.16, 0.18, 0.12, 0.32, 0.12, 4, 160]
+		[RoutineCall, AppendPlace, "Cone3D", 0.58, 0.1, 0.18, 0.12, 0.32, 0.12, 4, -40]
+		[RoutineCall, AppendPlace, "Cone3D", 0.9, -0.24, 0.18, 0.12, 0.3, 0.12, 4, 150]
+		// leaves (flattened spheres)
+		[RoutineCall, AppendPlace, "Sphere3D", -0.6, 0.3, 0.16, 0.34, 0.15, 0.09, 4, 35]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.05, -0.3, 0.16, 0.34, 0.15, 0.09, 4, -30]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.72, 0.28, 0.16, 0.3, 0.14, 0.09, 4, 40]
+		// berry cluster
+		[RoutineCall, AppendPlace, "Sphere3D", -0.18, -0.28, 0.2, 0.13, 0.13, 0.13, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", -0.05, -0.36, 0.2, 0.11, 0.11, 0.11, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.88, 0.18, 0.2, 0.12, 0.12, 0.12, 4, 0]
+	]
+	[If, gMotifIndex == 4,
+	[RoutineCall, AppendPlace, "Cube3D", 0, 0, 0, 1.4, 2.0, 0.12, 4, 0]
+		// halo ring behind the drop
+		// main drop: sphere body + cone tip (fused later by DynaMesh)
+		[RoutineCall, AppendPlace, "Sphere3D", 0, -0.28, 0.16, 0.64, 0.86, 0.32, 4, 0]
+		[RoutineCall, AppendPlace, "Cone3D", 0, 0.42, 0.16, 0.5, 0.85, 0.28, 4, 180]
+		// raised inner drop (highlight mass, sculpt into a sheen ridge)
+		[RoutineCall, AppendPlace, "Sphere3D", -0.13, -0.3, 0.3, 0.3, 0.5, 0.16, 4, 0]
+		// side drips
+		[RoutineCall, AppendPlace, "Sphere3D", -0.48, -0.55, 0.14, 0.2, 0.34, 0.16, 4, 0]
+		[RoutineCall, AppendPlace, "Cone3D", -0.48, -0.28, 0.14, 0.16, 0.34, 0.14, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.48, -0.68, 0.14, 0.18, 0.3, 0.16, 4, 0]
+		[RoutineCall, AppendPlace, "Cone3D", 0.48, -0.44, 0.14, 0.14, 0.3, 0.14, 4, 0]
+		// splatter at the base (flattened spheres)
+		[RoutineCall, AppendPlace, "Sphere3D", -0.3, -0.88, 0.12, 0.22, 0.1, 0.1, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.05, -0.92, 0.12, 0.3, 0.12, 0.1, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.38, -0.86, 0.12, 0.18, 0.09, 0.1, 4, 0]
+	]
+	[If, gMotifIndex == 5,
+	[RoutineCall, AppendPlace, "Cube3D", 0, 0, 0, 1.8, 1.8, 0.12, 4, 0]
+		// horizontal + vertical arms meeting at top-left corner boss
+		[RoutineCall, AppendPlace, "Cube3D", 0.18, 0.72, 0.12, 1.55, 0.17, 0.18, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", -0.72, -0.18, 0.12, 0.17, 1.55, 0.18, 4, 0]
+		// inner trim arms (thinner, raised)
+		[RoutineCall, AppendPlace, "Cube3D", 0.22, 0.52, 0.2, 1.35, 0.08, 0.1, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", -0.52, -0.22, 0.2, 0.08, 1.35, 0.1, 4, 0]
+		// corner rose boss: ring + hub
+		[RoutineCall, AppendPlace, "Sphere3D", -0.72, 0.72, 0.24, 0.24, 0.24, 0.18, 4, 0]
+		// thorns along both arms pointing inward
+		[RoutineCall, AppendPlace, "Cone3D", -0.25, 0.5, 0.18, 0.11, 0.3, 0.11, 4, 160]
+		[RoutineCall, AppendPlace, "Cone3D", 0.35, 0.5, 0.18, 0.11, 0.3, 0.11, 4, 170]
+		[RoutineCall, AppendPlace, "Cone3D", -0.5, 0.1, 0.18, 0.11, 0.3, 0.11, 4, -70]
+		[RoutineCall, AppendPlace, "Cone3D", -0.5, -0.5, 0.18, 0.11, 0.3, 0.11, 4, -80]
+		// arm end finials + hanging blood drop at corner
+		[RoutineCall, AppendPlace, "Cone3D", 1.02, 0.72, 0.14, 0.16, 0.36, 0.16, 4, -90]
+		[RoutineCall, AppendPlace, "Cone3D", -0.72, -1.02, 0.14, 0.16, 0.36, 0.16, 4, 180]
+		[RoutineCall, AppendPlace, "Sphere3D", -0.72, 0.28, 0.2, 0.2, 0.3, 0.16, 4, 0]
+		[RoutineCall, AppendPlace, "Cone3D", -0.72, 0.52, 0.2, 0.15, 0.3, 0.14, 4, 0]
+	]
+]
+
+[If, 1,
+	[RoutineCall, Stage, "start"]
+	// Seed (2026-12-22 verified need): Append popup hangs without canvas
+	// Edit mode. Select Cube3D, draw it, enter Edit (same as interactive
+	// seed), then append backplate+parts and delete seed subtool 0.
+	[RoutineCall, Stage, "seed-draw"]
+	[IPress, Tool:Cube3D]
+	[CanvasClick, 512, 384, 512, 484]
+	[IPress, Transform:Edit]
+	[RoutineCall, Stage, "seed-append"]
+	[RoutineCall, BuildMotif]
+	[RoutineCall, Stage, "seed-delete-original"]
+	[SubToolSelect, 0]
+	[IKeyPress, '3', [IPress, Tool:SubTool:Delete]]
+	[RoutineCall, Stage, "merge"]
+	[IPress, Tool:SubTool:MergeVisible]
+	[ToolSelect, [ToolGetCount] - 1]
+	[RoutineCall, Stage, "dynamesh"]
+	[RoutineCall, GuardSet, "Tool:Geometry:Resolution", 96]
+	[RoutineCall, SetSwitchOn, "Tool:Geometry:DynaMesh"]
+[RoutineCall, SetSwitchOff, "Tool:Geometry:DynaMesh"]
+	// Scriptable sculpt detail: soften primitive intersections, slight
+	// inflation so relief reads under UI lighting. Guarded: paths that
+	// do not exist in this build are skipped, never dialog-blocked.
+	[RoutineCall, Stage, "sculpt-polish"]
+	[RoutineCall, GuardSet, "Tool:Deformation:Polish", 18]
+	[RoutineCall, GuardSet, "Tool:Deformation:Inflate", 4]
+[RoutineCall, GuardPress, "Tool:Geometry:Polish By Features"]
+	// Bake maps are rendered orthographically from this ZBrush mesh by
+	// Scripts/render_gothic_maps.py (planar front projection for UI
+	// sprites; PUV/ZRemesher bake hung in batch and scrambles silhouette).
+	// Export low OBJ + normal (FlipG for UE) + height.
+	[RoutineCall, Stage, "export-obj"]
+	[RoutineCall, SetSwitchOff, "Tool:Export:Grp"]
+	[FileNameSetNext, [StrMerge, gOutDir, gMotifName, "_Low.obj"]]
+	[IPress, Tool:Export]
+	[RoutineCall, Stage, "done"]
+	[MemCreate, NightmareGothicDone, 256, 32]
+	[MemWriteString, NightmareGothicDone, [StrMerge, "GOTHIC_BATCH_DONE motif=", gMotifName, " version=", [ZBrushInfo, 0]], 0]
+	[MemSaveToFile, NightmareGothicDone, [StrMerge, gOutDir, "batch_done_", gMotifName, ".txt"], 1]
+	[MemDelete, NightmareGothicDone]
+	[IKeyPress, 78, [IPress, Close]]
+]

@@ -1,0 +1,200 @@
+// =====================================================================
+// Nightmare - Terrain BATCH ZScript (ZBrush 2022, Windows)
+// One motif per launch, NO dialogs: build ground-detail mass from
+// primitives, DynaMesh fuse, polish/inflate (scriptable sculpt
+// detail, NOT hand sculpting), export OBJ, write done marker, close
+// ZBrush without saving.
+//
+// Runner: Scripts/run_zbrush_terrain.ps1 -Motif <Name>
+//   generates TerrainBatchRun.txt from this template (placeholders
+//   __MOTIF_NAME__ / __MOTIF_INDEX__), launches ZBrush.exe with it as
+//   the argument, waits for batch_done_<Motif>.txt, kills only its own
+//   spawned process on timeout.
+//
+// STATUS: run successfully 2026-12-23 as nightmare-agent for
+// RockCluster / RubbleSlab / MesaSilhouette (VMEM\ZBrushData2022
+// Modify granted by user). GravelCluster (4) and CrackedEarthSlab (5)
+// added 2026-12-23 for the floor-art batch.
+//
+// Outputs only: D:/DDD/agent/nightmare/ThirdParty/ZBrushTerrain/Exports/
+// Stage log batch_stage_<Motif>.txt is overwritten at each stage so a
+// hung/killed run still shows where it stopped.
+// =====================================================================
+
+[VarDef, gOutDir, "D:/DDD/agent/nightmare/ThirdParty/ZBrushTerrain/Exports/"]
+[VarDef, gMotifName, "__MOTIF_NAME__"]
+[VarDef, gMotifIndex, __MOTIF_INDEX__]
+[VarDef, gStageText, ""]
+
+[RoutineDef, Stage,
+	[VarSet, gStageText, [StrMerge, "stage=", sStageName, " motif=", gMotifName, " subtools=", [SubToolGetCount], " tools=", [ToolGetCount]]]
+	[MemCreate, NightmareTerrainStage, 256, 32]
+	[MemWriteString, NightmareTerrainStage, gStageText, 0]
+	[MemSaveToFile, NightmareTerrainStage, [StrMerge, gOutDir, "batch_stage_", gMotifName, ".txt"], 1]
+	[MemDelete, NightmareTerrainStage]
+, sStageName]
+
+[RoutineDef, SetSwitchOn,
+	[If, [IExists, sOnPath],
+		[If, [IGet, sOnPath] == 0, [IPress, sOnPath]]
+	]
+, sOnPath]
+
+[RoutineDef, SetSwitchOff,
+	[If, [IExists, sOffPath],
+		[If, [IGet, sOffPath] == 1, [IUnPress, sOffPath]]
+	]
+, sOffPath]
+
+[RoutineDef, GuardSet,
+	[If, [IExists, gSetPath], [ISet, gSetPath, gSetValue]]
+, gSetPath, gSetValue]
+
+[RoutineDef, GuardPress,
+	[If, [IExists, gPressPath], [IPress, gPressPath]]
+, gPressPath]
+
+// ---- Transform the active subtool -----------------------------------
+// Sizes/positions are absolute Geometry slider values (ZBrush units).
+// Y WARNING (verified 2026-12-23 by OBJ preview): ZBrush export
+// negates Y, so SMALLER design Y ends up HIGHER in the OBJ/UE.
+// Detail that must sit on top of a base needs lower design Y than
+// the base. Motifs 1-3 predate this finding (their detail chunks
+// sit under the base slab/mass in UE); motifs 4-5 follow it.
+// Rotation uses Deformation > Rotate; modifier 1=X, 2=Y, 4=Z.
+// The slider is reset to 0 first so repeated parts do not inherit a
+// stale slider value. Verify sign/axis on the first part (README).
+[RoutineDef, PlaceActive,
+	[ISet, Tool:Geometry:X Size, pSizeX]
+	[ISet, Tool:Geometry:Y Size, pSizeY]
+	[ISet, Tool:Geometry:Z Size, pSizeZ]
+	[If, pRotDeg != 0,
+		[IModSet, Tool:Deformation:Rotate, pRotAxis]
+		[ISet, Tool:Deformation:Rotate, 0]
+		[ISet, Tool:Deformation:Rotate, pRotDeg]
+	]
+	[ISet, Tool:Geometry:X Position, pPosX]
+	[ISet, Tool:Geometry:Y Position, pPosY]
+	[ISet, Tool:Geometry:Z Position, pPosZ]
+, pPosX, pPosY, pPosZ, pSizeX, pSizeY, pSizeZ, pRotAxis, pRotDeg]
+
+// ---- Append a primitive and place it --------------------------------
+// Append opens a popup; the primitive is picked by name (PopUp:<name>).
+// If the popup stays open on first run, click the named primitive by
+// hand and note its exact popup name for the README fix list.
+[RoutineDef, AppendPlace,
+	[IPress, Tool:SubTool:Append]
+	[IPress, [StrMerge, "PopUp:", aPrimName]]
+	[SubToolSelect, [SubToolGetCount] - 1]
+	[RoutineCall, PlaceActive, aPosX, aPosY, aPosZ, aSizeX, aSizeY, aSizeZ, aRotAxis, aRotDeg]
+, aPrimName, aPosX, aPosY, aPosZ, aSizeX, aSizeY, aSizeZ, aRotAxis, aRotDeg]
+
+// ---- Motif geometry (same primitives as GothicOrnament.txt) --------
+[RoutineDef, BuildMotif,
+	[If, gMotifIndex == 1,
+	// RockCluster: irregular fused boulders, no hand-drawn lines;
+	// DynaMesh + polish/inflate sculpt the intersections.
+	[RoutineCall, AppendPlace, "Sphere3D", 0, -0.35, 0, 1.7, 1.1, 1.3, 4, 12]
+	[RoutineCall, AppendPlace, "Sphere3D", -0.75, -0.55, 0.25, 1.0, 0.75, 0.9, 4, -18]
+	[RoutineCall, AppendPlace, "Sphere3D", 0.8, -0.6, -0.2, 0.9, 0.65, 1.0, 4, 24]
+	[RoutineCall, AppendPlace, "Cone3D", 0.25, 0.25, 0.1, 0.85, 1.15, 0.8, 4, -10]
+	[RoutineCall, AppendPlace, "Cube3D", -0.35, 0.05, -0.35, 0.8, 0.7, 0.7, 4, 28]
+	]
+	[If, gMotifIndex == 2,
+	// RubbleSlab: broken ground slab with rubble chunks on top.
+	[RoutineCall, AppendPlace, "Cube3D", 0, -0.55, 0, 2.4, 0.35, 1.7, 4, 3]
+	[RoutineCall, AppendPlace, "Sphere3D", -0.8, -0.25, 0.4, 0.65, 0.45, 0.55, 4, 15]
+	[RoutineCall, AppendPlace, "Sphere3D", 0.55, -0.28, -0.35, 0.8, 0.5, 0.65, 4, -20]
+	[RoutineCall, AppendPlace, "Cube3D", 0.1, -0.22, 0.55, 0.55, 0.4, 0.5, 4, 32]
+	[RoutineCall, AppendPlace, "Cone3D", -0.25, -0.18, -0.55, 0.45, 0.55, 0.45, 4, -14]
+	]
+	[If, gMotifIndex == 3,
+	// MesaSilhouette: flat-top distant mesa mass for fog skyline.
+	[RoutineCall, AppendPlace, "Cube3D", 0, -0.2, 0, 2.8, 1.15, 1.5, 4, 2]
+	[RoutineCall, AppendPlace, "Cube3D", -0.9, 0.45, 0.1, 1.3, 0.55, 1.2, 4, -4]
+	[RoutineCall, AppendPlace, "Sphere3D", 1.15, -0.55, -0.2, 1.1, 0.8, 1.1, 4, 18]
+	[RoutineCall, AppendPlace, "Sphere3D", -1.35, -0.6, 0.25, 0.95, 0.7, 0.95, 4, -22]
+	]
+	[If, gMotifIndex == 4,
+	// GravelCluster: low wide gravel pile. Flattened mound base with
+	// angular chunks/pebbles half-sunk into its top (design Y lower
+	// than the mound = higher after export, see Y WARNING above);
+	// every piece overlaps the base so DynaMesh fuses one scatterable
+	// cluster (~2.2 x 0.8 x 1.6 units, sink into ground when placing).
+	[RoutineCall, AppendPlace, "Sphere3D", 0, 0.62, 0, 2.1, 0.5, 1.5, 4, -8]
+	[RoutineCall, AppendPlace, "Cube3D", -0.85, 0.42, 0.35, 0.48, 0.34, 0.42, 2, 28]
+	[RoutineCall, AppendPlace, "Cube3D", -0.45, 0.36, -0.3, 0.42, 0.32, 0.38, 2, -35]
+	[RoutineCall, AppendPlace, "Cube3D", -0.05, 0.33, 0.28, 0.5, 0.36, 0.4, 2, 50]
+	[RoutineCall, AppendPlace, "Cube3D", 0.38, 0.37, -0.38, 0.44, 0.34, 0.44, 2, 20]
+	[RoutineCall, AppendPlace, "Cube3D", 0.78, 0.43, 0.22, 0.48, 0.32, 0.38, 2, -48]
+	[RoutineCall, AppendPlace, "Cube3D", 0.15, 0.3, -0.02, 0.4, 0.34, 0.36, 4, -55]
+	[RoutineCall, AppendPlace, "Cube3D", 0.55, 0.38, 0.02, 0.36, 0.3, 0.34, 2, 65]
+	[RoutineCall, AppendPlace, "Cube3D", -0.6, 0.4, 0.05, 0.38, 0.3, 0.36, 2, -15]
+	[RoutineCall, AppendPlace, "Sphere3D", -0.25, 0.4, 0.55, 0.36, 0.28, 0.34, 4, 12]
+	[RoutineCall, AppendPlace, "Sphere3D", 0.6, 0.42, 0.55, 0.34, 0.26, 0.32, 4, -20]
+	[RoutineCall, AppendPlace, "Sphere3D", -0.95, 0.48, -0.15, 0.38, 0.28, 0.36, 4, 26]
+	[RoutineCall, AppendPlace, "Cone3D", 0.95, 0.45, -0.35, 0.38, 0.46, 0.36, 4, 16]
+	[RoutineCall, AppendPlace, "Cone3D", -0.15, 0.35, -0.58, 0.34, 0.42, 0.34, 4, -24]
+	]
+	[If, gMotifIndex == 5,
+	// CrackedEarthSlab: flat earth plates with ~0.1-unit gaps between
+	// them (the cracks), per-plate yaw/height offset, small shards
+	// wedged in the crack lines on top (lower design Y, see Y
+	// WARNING). Plates may stay separate DynaMesh islands in one OBJ
+	// or bridge at corners - cracks read either way (~2.7 x 0.45 x
+	// 1.7 units, sink into ground when placing).
+	[RoutineCall, AppendPlace, "Cube3D", -0.92, 0.55, 0.46, 0.86, 0.24, 0.72, 2, 10]
+	[RoutineCall, AppendPlace, "Cube3D", 0, 0.52, 0.48, 0.78, 0.26, 0.72, 2, -13]
+	[RoutineCall, AppendPlace, "Cube3D", 0.92, 0.56, 0.42, 0.76, 0.22, 0.78, 2, 7]
+	[RoutineCall, AppendPlace, "Cube3D", -0.8, 0.53, -0.42, 0.96, 0.25, 0.76, 2, -8]
+	[RoutineCall, AppendPlace, "Cube3D", 0.2, 0.5, -0.4, 0.82, 0.28, 0.75, 2, 15]
+	[RoutineCall, AppendPlace, "Cube3D", 1.02, 0.57, -0.42, 0.54, 0.2, 0.7, 2, -18]
+	[RoutineCall, AppendPlace, "Cube3D", -1.15, 0.58, -0.05, 0.42, 0.18, 0.4, 2, 22]
+	[RoutineCall, AppendPlace, "Cube3D", 0.65, 0.58, 0.78, 0.44, 0.18, 0.36, 2, -25]
+	[RoutineCall, AppendPlace, "Cube3D", -0.44, 0.44, 0.02, 0.3, 0.18, 0.26, 2, 30]
+	[RoutineCall, AppendPlace, "Cube3D", 0.48, 0.45, -0.02, 0.26, 0.16, 0.3, 2, -35]
+	[RoutineCall, AppendPlace, "Cone3D", 0.02, 0.42, 0.02, 0.24, 0.3, 0.24, 4, -14]
+	]
+]
+
+[If, 1,
+	[RoutineCall, Stage, "start"]
+	// Seed (2026-12-22 verified need): Append popup hangs without canvas
+	// Edit mode. Select Cube3D, draw it, enter Edit (same as interactive
+	// seed), then append motif parts and delete seed subtool 0.
+	[RoutineCall, Stage, "seed-draw"]
+	[IPress, Tool:Cube3D]
+	[CanvasClick, 512, 384, 512, 484]
+	[IPress, Transform:Edit]
+	[RoutineCall, Stage, "seed-append"]
+	[RoutineCall, BuildMotif]
+	[RoutineCall, Stage, "seed-delete-original"]
+	[SubToolSelect, 0]
+	[IKeyPress, '3', [IPress, Tool:SubTool:Delete]]
+	[RoutineCall, Stage, "merge"]
+	[IPress, Tool:SubTool:MergeVisible]
+	[ToolSelect, [ToolGetCount] - 1]
+	[RoutineCall, Stage, "dynamesh"]
+	[RoutineCall, GuardSet, "Tool:Geometry:Resolution", 96]
+	[RoutineCall, SetSwitchOn, "Tool:Geometry:DynaMesh"]
+[RoutineCall, SetSwitchOff, "Tool:Geometry:DynaMesh"]
+	// Scriptable sculpt detail: soften primitive intersections, slight
+	// inflation so the mass reads as worn rock/earth. Guarded: paths
+	// that do not exist in this build are skipped, never dialog-blocked.
+	[RoutineCall, Stage, "sculpt-polish"]
+	[RoutineCall, GuardSet, "Tool:Deformation:Polish", 18]
+	[RoutineCall, GuardSet, "Tool:Deformation:Inflate", 4]
+[RoutineCall, GuardPress, "Tool:Geometry:Polish By Features"]
+	// No bake here: UE import assigns the rock/concrete material.
+	// Export the DynaMesh OBJ only.
+	[RoutineCall, Stage, "export-obj"]
+	[RoutineCall, SetSwitchOff, "Tool:Export:Grp"]
+	[FileNameSetNext, [StrMerge, gOutDir, gMotifName, "_Low.obj"]]
+	[IPress, Tool:Export]
+	[RoutineCall, Stage, "done"]
+	[MemCreate, NightmareTerrainDone, 256, 32]
+	[MemWriteString, NightmareTerrainDone, [StrMerge, "TERRAIN_BATCH_DONE motif=", gMotifName, " version=", [ZBrushInfo, 0]], 0]
+	[MemSaveToFile, NightmareTerrainDone, [StrMerge, gOutDir, "batch_done_", gMotifName, ".txt"], 1]
+	[MemDelete, NightmareTerrainDone]
+	[IKeyPress, 78, [IPress, Close]]
+]

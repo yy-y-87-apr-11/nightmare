@@ -342,6 +342,36 @@ TArray<FString> UNightmareHudLayout::BuildTestLines(const FNightmareHudBuildInpu
 	return Lines;
 }
 
+float UNightmareHudLayout::StaminaRatio(float Current, float Max)
+{
+	if (Max <= 0.0f || Current <= 0.0f)
+	{
+		return 0.0f;
+	}
+	return FMath::Clamp(Current / Max, 0.0f, 1.0f);
+}
+
+FLinearColor UNightmareHudLayout::StaminaBarColorForRatio(float Ratio)
+{
+	const float T = FMath::Clamp(Ratio, 0.0f, 1.0f);
+	// Low stamina must stay unmistakably red (not fade to black, which
+	// read as an empty/broken bar): lerp dried -> bright blood.
+	return FLinearColor::LerpUsingHSV(TailFillColor(), HeadFillColor(), T);
+}
+
+FLinearColor UNightmareHudLayout::CountdownColorForRemaining(float RemainingSeconds)
+{
+	if (RemainingSeconds <= 30.0f)
+	{
+		return FLinearColor(0.92f, 0.22f, 0.16f, 1.0f); // blood: final stretch
+	}
+	if (RemainingSeconds <= 60.0f)
+	{
+		return FLinearColor(0.90f, 0.68f, 0.30f, 1.0f); // brass warning
+	}
+	return FLinearColor(0.84f, 0.78f, 0.62f, 1.0f); // parchment
+}
+
 FNightmareHudSnapshot UNightmareHudLayout::BuildSnapshot(const FNightmareHudBuildInput& Input)
 {
 	FNightmareHudSnapshot Snapshot;
@@ -351,6 +381,20 @@ FNightmareHudSnapshot UNightmareHudLayout::BuildSnapshot(const FNightmareHudBuil
 		Input.StaminaMax,
 		Input.StaminaActiveBlocks,
 		Input.StaminaReservedBlocks);
+	Snapshot.StaminaRatio = StaminaRatio(Input.StaminaCurrent, Input.StaminaMax);
+	Snapshot.StaminaBarColor = StaminaBarColorForRatio(Snapshot.StaminaRatio);
+	Snapshot.StaminaText = FString::Printf(TEXT("體力 %d / %d"),
+		FMath::CeilToInt(FMath::Clamp(Input.StaminaCurrent, 0.0f, FMath::Max(0.0f, Input.StaminaMax))),
+		FMath::RoundToInt(FMath::Max(0.0f, Input.StaminaMax)));
+	// Round clock: duration falls back to the 300s round when the caller
+	// has no GameState yet, so the label never shows a bogus 0:00 start.
+	const float RoundDuration = Input.RoundDurationSeconds > 0.0f
+		? Input.RoundDurationSeconds : NightmareRound::SurviveDurationSeconds;
+	Snapshot.bShowRoundClock = Input.bRoundClockActive;
+	Snapshot.CountdownText = NightmareRound::FormatCountdown(Input.RoundElapsedSeconds, RoundDuration);
+	Snapshot.PhaseText = NightmareRound::PhaseDisplayName(Input.RoundPhase);
+	Snapshot.CountdownColor = CountdownColorForRemaining(
+		NightmareRound::RemainingSeconds(Input.RoundElapsedSeconds, RoundDuration));
 	Snapshot.InventorySlots = BuildInventorySlots(
 		Input.InventoryOccupied,
 		Input.InventoryDefs,
@@ -360,8 +404,30 @@ FNightmareHudSnapshot UNightmareHudLayout::BuildSnapshot(const FNightmareHudBuil
 	{
 		const FNightmareHudInventorySlot& Sel = Snapshot.InventorySlots[Input.SelectedInventorySlot];
 		Snapshot.SelectedItemLabel = FString::Printf(
-			TEXT("[%d] %s %s  F 使用"), Input.SelectedInventorySlot + 1, *Sel.ItemName, *Sel.Label);
+			TEXT("[%d] %s %s F使用"), Input.SelectedInventorySlot + 1, *Sel.ItemName, *Sel.Label);
 		Snapshot.SelectedItemColor = Sel.LabelColor;
+	}
+	if (Input.MagazineCapacity > 0)
+	{
+		if (Input.bReloading)
+		{
+			Snapshot.AmmoText = TEXT("換彈匣中…");
+			Snapshot.AmmoColor = FLinearColor(0.95f, 0.75f, 0.30f, 1.0f);
+		}
+		else if (Input.AmmoInMagazine <= 0)
+		{
+			Snapshot.AmmoText = TEXT("彈匣 0 / ") + FString::FromInt(Input.MagazineCapacity)
+				+ TEXT("　右鍵換彈匣");
+			Snapshot.AmmoColor = FLinearColor(0.95f, 0.30f, 0.22f, 1.0f);
+		}
+		else
+		{
+			Snapshot.AmmoText = FString::Printf(TEXT("彈匣 %d / %d"),
+				Input.AmmoInMagazine, Input.MagazineCapacity);
+			Snapshot.AmmoColor = Input.AmmoInMagazine <= 2
+				? FLinearColor(0.95f, 0.75f, 0.30f, 1.0f)
+				: FLinearColor(0.84f, 0.78f, 0.62f, 1.0f);
+		}
 	}
 	Snapshot.StatusIcons = BuildStatusIcons(Input);
 	Snapshot.TestLines = BuildTestLines(Input);

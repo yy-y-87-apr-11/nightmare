@@ -12,9 +12,16 @@ enum class ENightmareGothicOrnamentMode : uint8
 	Divider
 };
 
-// Original procedural gothic ornament (pointed arches, rose window,
-// thorn vines, candles, blood drips, rune ticks). No external art;
-// atmosphere only, no copied game assets/icons.
+// Original gothic ornament (pointed arches, rose window, thorn vines,
+// candles, blood drips, rune ticks). Draws ZBrush-baked relief sprites
+// (/Game/UI/Gothic/T_Gothic_*_Relief) when imported, procedural line
+// art otherwise. Atmosphere only, no copied game assets/icons.
+// MenuBackdrop additionally animates procedurally (drifting fog bands,
+// candle flicker, slow rose-tracery rotation, rising dust motes and a
+// breathing moonlight halo behind the rose window) so the menu does
+// not sit on a frozen backdrop; that motion is original procedural
+// drawing in NativePaint, NOT new ZBrush work. HudFrame/Divider stay
+// static (NativeTick returns immediately for them).
 UCLASS()
 class NIGHTMARE_API UNightmareGothicOrnamentWidget : public UUserWidget
 {
@@ -24,7 +31,13 @@ public:
 	ENightmareGothicOrnamentMode Mode = ENightmareGothicOrnamentMode::MenuBackdrop;
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
+	// MenuBackdrop only: throttled repaint driver for the animated
+	// backdrop (30 Hz is plenty for fog/flicker and keeps the Slate
+	// repaint cost off the frame budget). Other modes return at once.
+	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 	virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry,
 		const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
 		int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
+private:
+	float RepaintAccumulator = 0.0f;
 };

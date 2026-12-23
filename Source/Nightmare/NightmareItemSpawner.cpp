@@ -2,17 +2,29 @@
 
 #include "NightmareItemSpawner.h"
 
+#include "EngineUtils.h"
 #include "NightmareItemRoller.h"
 #include "NightmarePickupActor.h"
+#include "NightmareSceneLayout.h"
 #include "NightmareSpawnScheduler.h"
 
 ANightmareItemSpawner::ANightmareItemSpawner()
 {
 	PrimaryActorTick.bCanEverTick = true;
-	SpawnRadius = 1200.0f;
-	HoverHeight = 120.0f;
-	MaxAlivePickups = 12;
-	InitialSpawnCount = 3;
+	// Spawn intervals are seconds long and the scheduler accumulates
+	// DeltaSeconds, so 10 Hz ticking loses nothing but the per-frame
+	// dispatch + alive-count scan.
+	PrimaryActorTick.TickInterval = 0.1f;
+	// Placement is zoned/dispersed (NightmareSceneLayout::
+	// RollItemSpawnLocation); SpawnRadius/HoverHeight remain as
+	// legacy actor properties. Doubled twice on 2026-12-23 PIE
+	// ("still not enough to pick up"): cap 10->20->40, opening
+	// 3->6->12, interval halved each time below.
+	SpawnRadius = NightmareSceneLayout::ItemSpawnRadius;
+	HoverHeight = 110.0f;
+	MaxAlivePickups = 40;
+	ItemStream.Initialize(20261223);
+	InitialSpawnCount = 12;
 	bSpawningEnabled = true;
 }
 
@@ -21,7 +33,7 @@ void ANightmareItemSpawner::EnsureHelpers()
 	if (!Scheduler)
 	{
 		Scheduler = NewObject<UNightmareSpawnScheduler>(this, TEXT("SpawnScheduler"));
-		Scheduler->SetIntervalRange(3.0f, 8.0f);
+		Scheduler->SetIntervalRange(0.75f, 2.0f);
 		Scheduler->SetRandomSeed(42);
 		Scheduler->ResetScheduler();
 	}
@@ -36,6 +48,33 @@ void ANightmareItemSpawner::BeginPlay()
 {
 	Super::BeginPlay();
 	EnsureHelpers();
+	// Adopt level-placed pickups into spawner management and relocate
+	// them through the dispersed sampler: three legacy pickups sat
+	// clustered at the boardwalk centre outside the alive cap and
+	// separation contract (found in capture verification 2026-12-23,
+	// part of the PIE "items clustered" report).
+	if (UWorld* World = GetWorld())
+	{
+		TArray<ANightmarePickupActor*> Placed;
+		for (TActorIterator<ANightmarePickupActor> It(World); It; ++It)
+		{
+			if (!AlivePickups.Contains(*It))
+			{
+				Placed.Add(*It);
+			}
+		}
+		for (ANightmarePickupActor* Pickup : Placed)
+		{
+			Pickup->SetActorLocation(RollSpawnLocation());
+			AlivePickups.Add(Pickup);
+		}
+		if (Placed.Num() > 0)
+		{
+			UE_LOG(LogTemp, Display,
+				TEXT("ITEMSPAWN adopted level-placed pickups=%d relocated dispersed"),
+				Placed.Num());
+		}
+	}
 	SpawnInitialPickups();
 }
 
@@ -74,12 +113,27 @@ void ANightmareItemSpawner::PruneAliveList()
 	}
 }
 
-FVector ANightmareItemSpawner::RollSpawnLocation() const
+FVector ANightmareItemSpawner::RollSpawnLocation()
 {
-	const FVector Origin = GetActorLocation();
-	const float Angle = FMath::FRandRange(0.0f, 2.0f * PI);
-	const float Dist = FMath::FRandRange(SpawnRadius * 0.25f, SpawnRadius);
-	return Origin + FVector(FMath::Cos(Angle) * Dist, FMath::Sin(Angle) * Dist, HoverHeight);
+	// Dispersed zoned placement with minimum separation from live
+	// pickups (2026-12-23 PIE: items clustered in one disc).
+	TArray<FVector2D> Existing;
+	int32 IndoorAlive = 0;
+	for (const TObjectPtr<ANightmarePickupActor>& Pickup : AlivePickups)
+	{
+		if (Pickup && !Pickup->IsCollected() && IsValid(Pickup))
+		{
+			const FVector Loc = Pickup->GetActorLocation();
+			Existing.Add(FVector2D(Loc.X, Loc.Y));
+			if (NightmareSceneLayout::IsInsideBuildingFootprint(
+					FVector2D(Loc.X, Loc.Y)))
+			{
+				++IndoorAlive;
+			}
+		}
+	}
+	return NightmareSceneLayout::RollItemSpawnLocation(
+		ItemStream, Existing, IndoorAlive, Existing.Num());
 }
 
 ANightmarePickupActor* ANightmareItemSpawner::SpawnOnePickupAt(const FVector& WorldLocation, const FNightmareItemDef& Def)
@@ -144,6 +198,19 @@ int32 ANightmareItemSpawner::GetAlivePickupCount() const
 	return Count;
 }
 
+TArray<FVector> ANightmareItemSpawner::GetAlivePickupLocations() const
+{
+	TArray<FVector> Locations;
+	for (const TObjectPtr<ANightmarePickupActor>& Pickup : AlivePickups)
+	{
+		if (Pickup && !Pickup->IsCollected() && IsValid(Pickup))
+		{
+			Locations.Add(Pickup->GetActorLocation());
+		}
+	}
+	return Locations;
+}
+
 int32 ANightmareItemSpawner::SpawnInitialPickups()
 {
 	if (!bSpawningEnabled || InitialSpawnCount <= 0 || GetAlivePickupCount() > 0)
@@ -180,8 +247,9 @@ void ANightmareItemSpawner::Tick(float DeltaSeconds)
 		SpawnRolledPickups(Events);
 	}
 	// Guarantee respawn: keep at least InitialSpawnCount alive.
-	if (GetAlivePickupCount() < InitialSpawnCount)
+	const int32 AliveCount = GetAlivePickupCount();
+	if (AliveCount < InitialSpawnCount)
 	{
-		SpawnRolledPickups(InitialSpawnCount - GetAlivePickupCount());
+		SpawnRolledPickups(InitialSpawnCount - AliveCount);
 	}
 }

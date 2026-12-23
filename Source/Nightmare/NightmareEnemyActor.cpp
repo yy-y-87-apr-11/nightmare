@@ -20,8 +20,10 @@
 #include "Net/UnrealNetwork.h"
 #include "NightmareDevCharacter.h"
 #include "NightmareEnemyHealthComponent.h"
+#include "NightmareGameState.h"
 #include "NightmareEnemyRoller.h"
 #include "NightmareItemEffectApply.h"
+#include "NightmareSfxSubsystem.h"
 #include "NightmareSkeletalAnim.h"
 #include "NightmareStaminaComponent.h"
 #include "UObject/ConstructorHelpers.h"
@@ -457,6 +459,10 @@ bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, 
 
 	AttackAnimTime = 1.2f;
 	Stamina->ApplyDelta(-Stats.AttackPower);
+	if (KnockbackCharacter && KnockbackCharacter->IsLocallyControlled())
+	{
+		UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::PlayerHurt);
+	}
 
 	if (KnockbackCharacter && Stats.AttackPower > 0.0f)
 	{
@@ -489,6 +495,8 @@ bool ANightmareEnemyActor::TryTakeProjectileHit(float DamageAmount)
 
 	EnemyHealth->ApplyDamage(DamageAmount);
 	HitReactionTime = 0.35f;
+	UNightmareSfxSubsystem::PlaySfxAtLocation(
+		this, ENightmareSfx::EnemyHit, GetActorLocation());
 
 	if (GEngine && IsDebugTextEnabled())
 	{
@@ -504,6 +512,13 @@ bool ANightmareEnemyActor::TryTakeProjectileHit(float DamageAmount)
 
 	if (EnemyHealth->IsDepleted())
 	{
+		if (UWorld* World = GetWorld())
+		{
+			if (ANightmareGameState* GS = World->GetGameState<ANightmareGameState>())
+			{
+				GS->RecordRoundKill();
+			}
+		}
 		Despawn();
 	}
 
@@ -819,6 +834,8 @@ void ANightmareEnemyActor::UpdateSkeletalAnimation(float DeltaSeconds)
 	{
 		AttackAnimTime = 1.2f;
 		AttackCooldown = 1.8f;
+		UNightmareSfxSubsystem::PlaySfxAtLocation(
+			this, ENightmareSfx::EnemyGrowl, GetActorLocation());
 		UAnimSequence* Current = CurrentAnim;
 		NightmareSkeletalAnim::PlayOnce(CharacterMesh, AnimAttack, 1.15f, Current);
 		CurrentAnim = Current;

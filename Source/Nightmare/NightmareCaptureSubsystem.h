@@ -49,9 +49,12 @@ private:
 	bool bWeaponRow = false;
 	bool bWeaponFired = false;
 	bool bWeaponRolled = false;
+	bool bJumpStarted = false;
 	// NIGHTMARE_CAPTURE_NOFOG=1: verification shots (e.g. fence top-down)
 	// where the gameplay fog density would hide the subject.
 	bool bNoFog = false;
+	bool bWorkLightsSpawned = false;
+	bool bCaptureSunSpawned = false;
 	// NIGHTMARE_CAPTURE_HUD=1: start gameplay, fill inventory
 	// (beneficial/harmful/neutral), show pickup toast, viewport
 	// screenshot (SceneCapture cannot see UMG HUD).
@@ -60,6 +63,45 @@ private:
 	bool bHudShotRequested = false;
 	bool bMenuShot = false;
 	bool bMenuShotRequested = false;
+	// NIGHTMARE_CAPTURE_SETTLEMENT=1: settlement modal viewport shot
+	// with sample stats (layout proof for the gothic panel).
+	bool bSettlementShot = false;
+	bool bSettlementSetup = false;
+	// NIGHTMARE_CAPTURE_FOGVIEW=1 / LABELVIEW=1: start gameplay and
+	// take a viewport screenshot from the player camera itself
+	// (spawn facing the facades for fog; south of the pickup row
+	// facing north for labels). Label billboards aim at the player
+	// camera, so a SceneCapture from another side cannot judge
+	// mirroring (2026-12-23); the viewport shot is the proof.
+	bool bFogView = false;
+	bool bLabelView = false;
+	bool bViewSetup = false;
+	bool bViewShotRequested = false;
+	float ViewQuitAt = 0.0f;
+	// NIGHTMARE_CAPTURE_DISPERSED=1: start gameplay, fill the item
+	// spawner to its alive cap, log every alive pickup location +
+	// pairwise minimum + indoor count (DISPERSEDCAP), freeze the
+	// world actors, then SceneCapture (pair with NOFOG overview).
+	bool bDispersed = false;
+	bool bDispersedSetup = false;
+	// NIGHTMARE_CAPTURE_STRAFE=1: start gameplay, hold control yaw
+	// north (90) while feeding east movement input; log FACECAP
+	// (actor yaw vs velocity direction vs displacement) and take a
+	// viewport screenshot. Proves body faces mouse/aim, not WASD.
+	bool bStrafeShot = false;
+	bool bStrafeSetup = false;
+	bool bStrafeShotRequested = false;
+	float StrafeQuitAt = 0.0f;
+	FVector StrafeStartLoc = FVector::ZeroVector;
+	// NIGHTMARE_CAPTURE_PERF=1: start gameplay and sample frame
+	// DeltaTime for two 6s phases (spawn facing facades, backyard
+	// facing south) after warmup; log PERFCAP avg/p50/p95/max ms.
+	// Pair with -ResX/-ResY to profile at a known resolution.
+	bool bPerfShot = false;
+	bool bPerfSetup = false;
+	int32 PerfPhase = 0;
+	float PerfPhaseStart = 0.0f;
+	TArray<float> PerfSamplesMs;
 	float HudShotAt = 0.0f;
 	bool bAnimRowSpawned = false;
 	bool bPickupRowSpawned = false;

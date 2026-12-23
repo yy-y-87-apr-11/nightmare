@@ -7,10 +7,18 @@
 #include "NightmareArtSubsystem.generated.h"
 
 /**
- * L4D2-inspired original art pass, batch 1: runtime palette materials for
- * the GS_* gas-station graybox plus dusk lighting tweaks. Applied at world
- * start so PIE, standalone and SceneCapture all see the same look without
- * editing level assets. See docs/L4D2_STYLE_ART_PLAN.md.
+ * Western-town scene pass. At world start it retires the legacy
+ * modern station graybox (hidden, collision stripped) and builds the
+ * playable space from NightmareSceneLayout: two enterable timber
+ * buildings at native scale (Fab blueprints from the local-only
+ * Content/WesterTown/ folder, procedural fallback when absent), a
+ * dirt street and boardwalk, a fenced backyard strip behind the
+ * buildings (water tower, well, woodpile, laundry, vegetable garden,
+ * stable shed), dense rocks / cactus / scrub, and a split-rail fence
+ * with an invisible boundary wall. Dusk lighting, fog and grade
+ * included.
+ * Applied at runtime so PIE, standalone and SceneCapture all see the
+ * same scene without editing level assets.
  */
 UCLASS()
 class NIGHTMARE_API UNightmareArtSubsystem : public UGameInstanceSubsystem, public FTickableGameObject

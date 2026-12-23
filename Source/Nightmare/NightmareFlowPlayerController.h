@@ -6,6 +6,7 @@
 #include "GameFramework/PlayerController.h"
 #include "NightmareFlowTypes.h"
 #include "NightmareItemTypes.h"
+#include "NightmareSfxSubsystem.h"
 #include "NightmareFlowPlayerController.generated.h"
 
 class UNightmareMainMenuWidget;
@@ -63,6 +64,11 @@ public:
 	UFUNCTION(Server, Reliable) void ServerRequestReturnToMenu();
 	UFUNCTION(Client, Reliable) void ClientSyncFlowPhase(ENightmareFlowPhase Phase);
 	UFUNCTION(Client, Reliable) void ClientEnterSpectator();
+	/** Round phase / horde surge announcement: large HUD announcement
+	 *  (title + phase/remaining subtitle + edge flash) + round cue. */
+	UFUNCTION(Client, Reliable) void ClientShowRoundAnnouncement(
+		const FString& Text, const FString& Subtitle, FLinearColor Color,
+		ENightmareRoundCue Cue, bool bPlayCue);
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow") bool IsSpectating() const { return bSpectating; }
 
 protected:

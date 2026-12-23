@@ -2,18 +2,24 @@
 
 #include "NightmareAcceptanceSubsystem.h"
 
+#include "Camera/PlayerCameraManager.h"
 #include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "NightmareAmmoComponent.h"
 #include "NightmareDevCharacter.h"
 #include "NightmareCompanionActor.h"
 #include "NightmareEnemyActor.h"
+#include "NightmareEnemyHealthComponent.h"
+#include "NightmareEnemyTypes.h"
 #include "NightmareFlowGameMode.h"
+#include "NightmareGameState.h"
+#include "NightmareHudLayout.h"
 #include "NightmareFlowPlayerController.h"
 #include "NightmarePickupActor.h"
-#include "NightmareMatchComponent.h"
 #include "NightmareStaminaComponent.h"
 #include "NightmareWeaponComponent.h"
 #include "NightmareProjectileActor.h"
@@ -169,6 +175,16 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 			Report(CountActorsOfClass(ANightmareEnemyActor::StaticClass()) >= 1, TEXT("opening enemies spawned"));
 			Report(CountActorsOfClass(ANightmarePickupActor::StaticClass()) >= 1, TEXT("opening pickups spawned"));
 			Report(CountActorsOfClass(ANightmareCompanionActor::StaticClass()) == 1, TEXT("one AI companion spawned (default)"));
+			if (ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(FlowPC->GetPawn()))
+			{
+				const FNightmareHudSnapshot Snap =
+					UNightmareHudLayout::BuildSnapshot(DevChar->BuildHudInput());
+				Report(Snap.StaminaRatio > 0.9f && Snap.StaminaText.Contains(TEXT("/ 1000")),
+					TEXT("HUD stamina bar near full with numeric label at round start"));
+				Report(Snap.bShowRoundClock && Snap.PhaseText == TEXT("探索")
+					&& (Snap.CountdownText == TEXT("5:00") || Snap.CountdownText.StartsWith(TEXT("4:5"))),
+					TEXT("HUD countdown starts at 5:00 in exploration phase"));
+			}
 			TakeShot(TEXT("acceptance_02_playing"));
 			Advance(EStep::WaitCompanionItem);
 		}
@@ -300,29 +316,196 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 			UNightmareWeaponComponent* Weapon = Pawn->GetWeapon();
 			Report(Weapon && Weapon->IsAttached() && Weapon->GetPartCount() >= 5,
 				TEXT("rifle held in hand (parts attached)"));
+			// Deterministic Hover-hit check: place a Hover enemy square
+			// on the crosshair ray (camera centre) and fire once; its
+			// health must drop. This is the 2026-12-22 "centred shots
+			// miss Hover enemies" defect (muzzle ray parallel to the
+			// offset camera ray). Freeze companions so only the
+			// player's shot can damage the target during the window.
+			if (UWorld* World = GetWorld())
+			{
+				for (TActorIterator<ANightmareCompanionActor> It(World); It; ++It)
+				{
+					It->SetGameplayFrozen(true);
+				}
+				if (FlowPC && FlowPC->PlayerCameraManager)
+				{
+					const FVector CamLoc = FlowPC->PlayerCameraManager->GetCameraLocation();
+					const FVector CamDir = FlowPC->PlayerCameraManager->GetCameraRotation().Vector();
+					FActorSpawnParameters TargetParams;
+					TargetParams.SpawnCollisionHandlingOverride =
+						ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+					if (ANightmareEnemyActor* Target = World->SpawnActor<ANightmareEnemyActor>(
+							ANightmareEnemyActor::StaticClass(),
+							CamLoc + CamDir * 700.0f, FRotator::ZeroRotator, TargetParams))
+					{
+						Target->SetLocomotionType(ENightmareEnemyLocomotionType::Hover);
+						// Drift slowly away along the ray so it cannot
+						// touch-despawn on the player before the check.
+						Target->SetMoveMode(ENightmareEnemyMoveMode::Wander);
+						Target->SetWanderDirection(CamDir);
+						Target->SetWanderSpeedScale(0.1f);
+						Target->SetTimeUntilRetarget(10.0f);
+						HoverTarget = Target;
+					HoverTargetLocation = Target->GetActorLocation();
+						HoverTargetHealthBaseline = Target->GetEnemyHealth()
+							? Target->GetEnemyHealth()->GetCurrentHealth() : 0.0f;
+					}
+				}
+			}
 			const int32 ProjectilesBefore = CountActorsOfClass(ANightmareProjectileActor::StaticClass());
 			Pawn->TryFireProjectile();
 			Report(Weapon && Weapon->GetShotsVisualized() >= 1,
 				TEXT("fire shows muzzle fx + recoil"));
 			Report(CountActorsOfClass(ANightmareProjectileActor::StaticClass()) > ProjectilesBefore,
 				TEXT("fire spawns projectile from muzzle"));
+			// Magazine module: the shot consumed one round; draining
+			// the rest blocks firing until a right-click reload.
+			{
+				UNightmareAmmoComponent* Ammo = Pawn->GetAmmo();
+				Report(Ammo && Ammo->GetAmmoInMagazine() == Ammo->MagazineCapacity - 1,
+					TEXT("fire consumes one magazine round"));
+				if (Ammo)
+				{
+					while (Ammo->TryConsumeRound()) {}
+					const int32 EmptyProjectiles = CountActorsOfClass(ANightmareProjectileActor::StaticClass());
+					Pawn->TryFireProjectile();
+					Report(Ammo->IsEmpty()
+						&& CountActorsOfClass(ANightmareProjectileActor::StaticClass()) == EmptyProjectiles,
+						TEXT("empty magazine cannot fire"));
+					Pawn->TryReload();
+					Report(Ammo->IsReloading(), TEXT("right-click reload starts"));
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("AMMOCAP capacity=%d reloading=%d"),
+						Ammo->MagazineCapacity, Ammo->IsReloading() ? 1 : 0);
+				}
+			}
+			// Roll starts after the hover-hit check below so the roll
+			// cannot carry the player into the target first.
+		}
+		// Wait for the hit (or a generous deadline): a loading stall
+		// can jump StepTime past 0.5 before the projectile has flown.
+		// Pin the target on the crosshair ray: hover height-snapping
+		// and wander drift otherwise move it off the ray between
+		// placement and projectile arrival at low frame rates.
+		if (ANightmareEnemyActor* PinTarget = HoverTarget.Get())
+		{
+			PinTarget->SetActorLocation(HoverTargetLocation);
+		}
+		ANightmareEnemyActor* HoverCheckTarget = HoverTarget.Get();
+		const float HoverHealthNow = (HoverCheckTarget && HoverCheckTarget->GetEnemyHealth())
+			? HoverCheckTarget->GetEnemyHealth()->GetCurrentHealth() : HoverTargetHealthBaseline;
+		if (!bHoverHitChecked && StepTime >= 0.5f
+			&& (HoverHealthNow < HoverTargetHealthBaseline || StepTime >= 2.5f))
+		{
+			bHoverHitChecked = true;
+			ANightmareEnemyActor* Target = HoverCheckTarget;
+			const float HealthNow = HoverHealthNow;
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("HOVERHIT baseline=%.0f now=%.0f target=%d"),
+				HoverTargetHealthBaseline, HealthNow, Target ? 1 : 0);
+			Report(Target && HealthNow < HoverTargetHealthBaseline,
+				TEXT("crosshair shot hits hover enemy"));
+			if (UWorld* World = GetWorld())
+			{
+				for (TActorIterator<ANightmareCompanionActor> It(World); It; ++It)
+				{
+					It->SetGameplayFrozen(false);
+				}
+			}
 			RollStartLocation = Pawn->GetActorLocation();
+			RollStartStepTime = StepTime;
 			Report(Pawn->TryStartRoll(FVector(1, 0, 0)) && Pawn->IsRolling(),
 				TEXT("roll starts (input state)"));
 		}
-		if (!bRollTuckChecked && StepTime >= 0.15f && Pawn->IsRolling())
+		// Relative to roll start, not step start: a loading stall can
+		// jump StepTime past both thresholds in one tick, checking the
+		// clip before the character tick has switched animation.
+		if (!bRollTuckChecked && RollStartStepTime >= 0.0f
+			&& StepTime >= RollStartStepTime + 0.25f && Pawn->IsRolling())
 		{
 			bRollTuckChecked = true;
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("ROLLANIM anim=%s"), *Pawn->GetCurrentAnimName());
 			Report(Pawn->GetCurrentAnimName().Contains(TEXT("RollTuck")),
 				TEXT("roll plays tucked-ball clip"));
 		}
-		else if (StepTime >= 0.8f && !Pawn->IsRolling())
+		else if (RollStartStepTime >= 0.0f
+			&& StepTime >= RollStartStepTime + 0.9f && !Pawn->IsRolling())
 		{
 			const float Rolled = FVector::Dist2D(Pawn->GetActorLocation(), RollStartLocation);
 			UE_LOG(LogNightmareAcceptance, Display, TEXT("ROLLCAP rolled=%.0fcm rolls=%d cooldown=%.2f"),
 				Rolled, Pawn->GetRollsPerformed(), Pawn->GetRollCooldownRemaining());
 			Report(Rolled > 250.0f, TEXT("roll displaces player"));
 			Report(!Pawn->TryStartRoll(FVector(1, 0, 0)), TEXT("roll cooldown blocks immediate re-roll"));
+			Advance(EStep::WaitPlayerJump);
+		}
+		break;
+	}
+
+	case EStep::WaitPlayerJump:
+	{
+		// Deterministic player-jump check: airborne must play the
+		// procedural Jump clip scrubbed by vertical velocity (the PIE
+		// stiff/T-pose defect), then the landing-absorption tail.
+		ANightmareDevCharacter* Pawn = FlowPC ? Cast<ANightmareDevCharacter>(FlowPC->GetPawn()) : nullptr;
+		if (!Pawn)
+		{
+			Report(false, TEXT("airborne plays jump clip (no pawn)"));
+			Advance(EStep::DrainToFail1);
+			break;
+		}
+		const bool bAirborne = Pawn->GetCharacterMovement()
+			&& Pawn->GetCharacterMovement()->IsFalling();
+		if (!bPlayerJumpWasAirborne)
+		{
+			Pawn->Jump(); // retries until grounded takeoff
+		}
+		if (bAirborne)
+		{
+			bPlayerJumpWasAirborne = true;
+			// Check once past the extension phase so the scrubbed
+			// position must have advanced off the crouch-push key.
+			// Subsystem tick can precede the character anim tick on
+			// the first airborne frame; keep sampling until the clip
+			// switches or the fall is well advanced.
+			if (!bJumpAirborneChecked && Pawn->GetVelocity().Z < 250.0f
+				&& (Pawn->GetCurrentAnimName().Contains(TEXT("Jump"))
+					|| Pawn->GetVelocity().Z < -200.0f))
+			{
+				bJumpAirborneChecked = true;
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("JUMPCAP anim=%s pos=%.2f vz=%.0f"),
+					*Pawn->GetCurrentAnimName(), Pawn->GetJumpClipPosition(),
+					Pawn->GetVelocity().Z);
+				Report(Pawn->GetCurrentAnimName().Contains(TEXT("Jump")),
+					TEXT("airborne plays jump clip (not idle/T)"));
+				Report(Pawn->GetJumpClipPosition() > 0.03f
+					&& Pawn->GetJumpClipPosition() <= ANightmareDevCharacter::JumpClipTouchdownTime,
+					TEXT("jump clip phase follows vertical velocity"));
+				TakeShot(TEXT("acceptance_02b_player_jump"));
+			}
+		}
+		else if (bPlayerJumpWasAirborne && !bJumpLandingChecked && Pawn->IsLanding())
+		{
+			bJumpLandingChecked = true;
+			Report(Pawn->GetCurrentAnimName().Contains(TEXT("Jump")),
+				TEXT("landing plays absorption tail"));
+		}
+		if (bJumpAirborneChecked && bJumpLandingChecked && !Pawn->IsLanding())
+		{
+			Advance(EStep::DrainToFail1);
+		}
+		else if (StepTime > 8.0f)
+		{
+			if (!bJumpAirborneChecked)
+			{
+				Report(false, TEXT("airborne plays jump clip (timeout)"));
+			}
+			if (!bJumpLandingChecked)
+			{
+				Report(false, TEXT("landing plays absorption tail (timeout)"));
+			}
 			Advance(EStep::DrainToFail1);
 		}
 		break;
@@ -343,6 +526,13 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 		if (FlowGM && FlowPC && FlowGM->GetFlowPhase() == ENightmareFlowPhase::FailedPopup && FlowPC->IsFailPopupVisible())
 		{
 			Report(true, TEXT("U5 fail popup shows on stamina zero"));
+			if (ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(FlowPC->GetPawn()))
+			{
+				UNightmareStaminaComponent* Stamina = DevChar->GetNightmareStamina();
+				Report(Stamina && Stamina->IsDepleted() && Stamina->GetCurrentStamina() <= 0.0f
+					&& Stamina->ApplyDelta(500.0f) <= 0.0f,
+					TEXT("stamina zero latches (heal cannot revive after death)"));
+			}
 			TakeShot(TEXT("acceptance_03_fail_popup"));
 			if (Step == EStep::WaitPopup1)
 			{
@@ -471,12 +661,16 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 	case EStep::WaitPlaying4:
 		if (FlowGM && FlowPC && FlowGM->GetFlowPhase() == ENightmareFlowPhase::Playing)
 		{
+			// Win is settled by the authoritative round clock reaching
+			// 300s, not the per-pawn match clock: jump to 298.5s and
+			// let the normal tick cross the line (~1.5s).
+			FlowGM->DebugSetRoundElapsedSeconds(298.5f);
 			if (ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(FlowPC->GetPawn()))
 			{
-				if (UNightmareMatchComponent* Match = DevChar->GetNightmareMatch())
-				{
-					Match->SetSurviveDurationSeconds(2.0f);
-				}
+				const FNightmareHudSnapshot Snap =
+					UNightmareHudLayout::BuildSnapshot(DevChar->BuildHudInput());
+				Report(Snap.CountdownText == TEXT("0:02") && Snap.PhaseText == TEXT("最後防線"),
+					TEXT("HUD countdown 0:02 in last-stand phase before time-up win"));
 			}
 			Advance(EStep::WaitWonPopup);
 		}
@@ -490,12 +684,18 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 	case EStep::WaitWonPopup:
 		if (FlowGM && FlowPC && FlowGM->GetFlowPhase() == ENightmareFlowPhase::WonPopup && FlowPC->IsFailPopupVisible())
 		{
-			Report(true, TEXT("won popup shows on survive duration"));
+			Report(true, TEXT("won popup shows when round clock reaches 300s"));
+			if (const ANightmareGameState* GS = GetWorld()->GetGameState<ANightmareGameState>())
+			{
+				Report(GS->bSettlementFinal && GS->ElapsedSeconds >= 300.0f - 0.01f,
+					TEXT("settlement final with replicated clock frozen at 300s"));
+			}
+			TakeShot(TEXT("acceptance_05_won_popup"));
 			Advance(EStep::Done);
 		}
 		else if (bTimedOut)
 		{
-			Report(false, TEXT("won popup shows on survive duration (timeout)"));
+			Report(false, TEXT("won popup shows when round clock reaches 300s (timeout)"));
 			Finish();
 		}
 		break;

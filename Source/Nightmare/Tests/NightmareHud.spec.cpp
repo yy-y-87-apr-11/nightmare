@@ -93,6 +93,55 @@ void FNightmareHudSpec::Define()
 		});
 	});
 
+	Describe("continuous stamina bar and round clock snapshot", [this]()
+	{
+		It("maps stamina to a continuous ratio and numeric label", [this]()
+		{
+			TestEqual(TEXT("full"), UNightmareHudLayout::StaminaRatio(1000.0f, 1000.0f), 1.0f);
+			TestEqual(TEXT("half"), UNightmareHudLayout::StaminaRatio(500.0f, 1000.0f), 0.5f);
+			TestEqual(TEXT("zero"), UNightmareHudLayout::StaminaRatio(0.0f, 1000.0f), 0.0f);
+			TestEqual(TEXT("over max clamps"), UNightmareHudLayout::StaminaRatio(1200.0f, 1000.0f), 1.0f);
+			TestEqual(TEXT("no max is empty"), UNightmareHudLayout::StaminaRatio(10.0f, 0.0f), 0.0f);
+			// A 37-stamina drain must move the bar (invisible with 10 pips).
+			TestTrue(TEXT("small drain moves ratio"),
+				UNightmareHudLayout::StaminaRatio(963.0f, 1000.0f) < 1.0f);
+
+			FNightmareHudBuildInput Input;
+			Input.StaminaCurrent = 823.2f;
+			Input.StaminaMax = 1000.0f;
+			const FNightmareHudSnapshot Snap = UNightmareHudLayout::BuildSnapshot(Input);
+			TestTrue(TEXT("ratio in snapshot"), FMath::IsNearlyEqual(Snap.StaminaRatio, 0.8232f, 0.001f));
+			TestTrue(TEXT("numeric label"), Snap.StaminaText == TEXT("體力 824 / 1000"));
+			TestTrue(TEXT("bar stays red-dominant"), Snap.StaminaBarColor.R > Snap.StaminaBarColor.G * 2.0f);
+		});
+
+		It("shows countdown and phase only while the round clock is active", [this]()
+		{
+			FNightmareHudBuildInput Input;
+			Input.RoundElapsedSeconds = 150.0f;
+			Input.RoundDurationSeconds = 300.0f;
+			Input.RoundPhase = ENightmareRoundPhase::Frenzy;
+			Input.bRoundClockActive = true;
+			const FNightmareHudSnapshot Snap = UNightmareHudLayout::BuildSnapshot(Input);
+			TestTrue(TEXT("clock shown"), Snap.bShowRoundClock);
+			TestTrue(TEXT("countdown 2:30"), Snap.CountdownText == TEXT("2:30"));
+			TestTrue(TEXT("phase frenzy"), Snap.PhaseText == TEXT("狂潮"));
+
+			Input.bRoundClockActive = false;
+			TestFalse(TEXT("clock hidden in menu"),
+				UNightmareHudLayout::BuildSnapshot(Input).bShowRoundClock);
+		});
+
+		It("warns by colour in the final minute", [this]()
+		{
+			const FLinearColor Calm = UNightmareHudLayout::CountdownColorForRemaining(120.0f);
+			const FLinearColor Warn = UNightmareHudLayout::CountdownColorForRemaining(45.0f);
+			const FLinearColor Final = UNightmareHudLayout::CountdownColorForRemaining(10.0f);
+			TestFalse(TEXT("warn differs"), Calm.Equals(Warn, 0.05f));
+			TestTrue(TEXT("final is blood red"), Final.R > Final.G * 2.0f);
+		});
+	});
+
 	Describe("UNightmareHudLayout inventory slots", [this]()
 	{
 		It("marks empty slots unoccupied and occupied after pickup", [this]()

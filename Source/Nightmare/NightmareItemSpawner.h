@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Math/RandomStream.h"
 #include "NightmareItemTypes.h"
 #include "NightmareItemSpawner.generated.h"
 
@@ -39,8 +40,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Spawn")
 	int32 GetAlivePickupCount() const;
 
+	/** World locations of this spawner's live pickups (capture/log
+	 * verification of dispersed placement; level-placed pickups are
+	 * not part of this list). */
+	TArray<FVector> GetAlivePickupLocations() const;
+
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Spawn")
 	int32 GetInitialSpawnCount() const { return InitialSpawnCount; }
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Spawn")
+	int32 GetMaxAlivePickups() const { return MaxAlivePickups; }
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Spawn")
 	ANightmarePickupActor* SpawnOnePickupAt(const FVector& WorldLocation, const FNightmareItemDef& Def);
@@ -88,5 +97,8 @@ protected:
 
 	void EnsureHelpers();
 	void PruneAliveList();
-	FVector RollSpawnLocation() const;
+	FVector RollSpawnLocation();
+
+	/** Deterministic placement stream (dispersed zoned sampler). */
+	FRandomStream ItemStream;
 };

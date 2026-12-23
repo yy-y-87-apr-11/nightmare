@@ -10,6 +10,7 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Camera/PlayerCameraManager.h"
+#include "NightmareGameState.h"
 #include "NightmareItemPresentation.h"
 #include "GameFramework/Character.h"
 #include "NightmareDevCharacter.h"
@@ -25,6 +26,12 @@
 ANightmarePickupActor::ANightmarePickupActor()
 {
 	PrimaryActorTick.bCanEverTick = true;
+	// Tick only spins the mesh and billboards the label; 30 Hz is
+	// indistinguishable for both and halves the per-pickup transform
+	// updates (up to 10 live pickups, each dirtying render state).
+	// DeltaSeconds accumulates over the interval, so spin speed is
+	// unchanged.
+	PrimaryActorTick.TickInterval = 1.0f / 30.0f;
 	bReplicates = true;
 	SetReplicateMovement(true);
 
@@ -109,12 +116,24 @@ void ANightmarePickupActor::Tick(float DeltaSeconds)
 			{
 				if (const APlayerCameraManager* Cam = PC->PlayerCameraManager)
 				{
-					const FVector ToCamera = Cam->GetCameraLocation() - EffectLabel->GetComponentLocation();
+					FVector ToCamera = Cam->GetCameraLocation() - EffectLabel->GetComponentLocation();
+					// Beyond ~35m the label is unreadable (fog closes
+					// in around 10m); skip the rotation write so far
+					// pickups stop dirtying their transform.
+					if (ToCamera.SizeSquared() > 3500.0f * 3500.0f)
+					{
+						return;
+					}
+					ToCamera.Z = 0.0f; // yaw-only billboard, no forward tilt
 					if (!ToCamera.IsNearlyZero())
 					{
-						// TextRender front faces -X of the component
-						// (capture-verified: MakeFromX(ToCamera) mirrored).
-						EffectLabel->SetWorldRotation(FRotationMatrix::MakeFromX(-ToCamera).Rotator());
+						// TextRender front faces +X of the component
+						// (same convention as the readable facade signs
+						// in NightmareArtSubsystem::SpawnSignText). The
+						// old -ToCamera mirrored the text for the player;
+						// its "capture-verified" check used the capture
+						// camera, not the player camera (2026-12-23).
+						EffectLabel->SetWorldRotation(FRotationMatrix::MakeFromX(ToCamera).Rotator());
 					}
 				}
 			}
@@ -284,7 +303,21 @@ void ANightmarePickupActor::RefreshVisual()
 
 void ANightmarePickupActor::MarkCollectedAndHide()
 {
+	if (bCollected)
+	{
+		return;
+	}
 	bCollected = true;
+	// Nothing left to spin or billboard; stop ticking entirely
+	// instead of early-outing every interval until respawn cleanup.
+	SetActorTickEnabled(false);
+	if (UWorld* World = GetWorld())
+	{
+		if (ANightmareGameState* GS = World->GetGameState<ANightmareGameState>())
+		{
+			GS->RecordRoundPickup();
+		}
+	}
 	if (GrayboxMesh)
 	{
 		GrayboxMesh->SetVisibility(false);

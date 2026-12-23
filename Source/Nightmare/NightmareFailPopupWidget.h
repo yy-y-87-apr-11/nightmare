@@ -12,7 +12,17 @@ class UTextBlock;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FNightmareFailContinueSignature);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FNightmareFailReturnToMenuSignature);
 
-/** U5–U8: stamina-depleted modal with 10s countdown. */
+/**
+ * Settlement modal (win/lose) with 10s auto-return countdown.
+ * Title text is structured, one field per line:
+ *   line 1: outcome headline
+ *   line 2: subtitle
+ *   line 3+: settlement stats (grade / score / kills / pickups)
+ * Each field renders in its own centred block inside a gothic panel,
+ * so long stats can never overflow the panel or collide with the
+ * countdown (2026-12-23 PIE: stats ran off-panel, countdown digit
+ * overlapped the grade line, buttons fell outside the panel).
+ */
 UCLASS()
 class NIGHTMARE_API UNightmareFailPopupWidget : public UUserWidget
 {
@@ -40,13 +50,23 @@ protected:
 	UFUNCTION()
 	void HandleReturnToMenuClicked();
 
+private:
+	void ApplyPendingTitle();
+
 	UPROPERTY()
 	TObjectPtr<UTextBlock> TitleTextBlock;
+
+	UPROPERTY()
+	TObjectPtr<UTextBlock> SubtitleTextBlock;
+
+	UPROPERTY()
+	TObjectPtr<UTextBlock> StatsTextBlock;
 
 	UPROPERTY()
 	TObjectPtr<UTextBlock> CountdownText;
 
 	FText PendingTitle;
+	int32 PendingCountdownSeconds = 10;
 
 	UPROPERTY()
 	TObjectPtr<UButton> ContinueButton;

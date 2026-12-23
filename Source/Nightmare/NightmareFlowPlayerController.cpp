@@ -15,6 +15,8 @@
 #include "NightmareOnlineSessionSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "NightmareMatchComponent.h"
+#include "NightmareStaminaComponent.h"
+#include "NightmareRoundTypes.h"
 
 ANightmareFlowPlayerController::ANightmareFlowPlayerController()
 {
@@ -202,8 +204,25 @@ void ANightmareFlowPlayerController::ShowFailPopup()
 		{
 			Phase = FlowGM->GetFlowPhase();
 		}
-		FailPopupWidget->SetTitleText(FText::FromString(
-			Phase == ENightmareFlowPhase::WonPopup ? TEXT("生存成功") : TEXT("體力歸零")));
+		// Outcome must be unmistakable: time-up win vs stamina-zero loss.
+		// Structured settlement lines: headline / subtitle / stats.
+		FString Title = Phase == ENightmareFlowPhase::WonPopup
+			? TEXT("生存成功！\n時間到 — 你撐滿了 300 秒")
+			: TEXT("生存失敗\n體力歸零");
+		// Settlement grade/stats snapshot (replicated; set by the GameMode
+		// before the popup phase sync on the host).
+		if (const ANightmareGameState* GS = GetWorld() ? GetWorld()->GetGameState<ANightmareGameState>() : nullptr)
+		{
+			if (GS->bSettlementFinal)
+			{
+				Title += FString::Printf(
+					TEXT("\n評級 %s（%.0f 分）\n擊殺 %d　撿物 %d　存活隊友 %d/%d"),
+					NightmareRound::GradeName(GS->SettlementGrade), GS->SettlementScore,
+					GS->RoundKills, GS->RoundPickupsCollected,
+					GS->SettlementAliveTeammates, GS->SettlementTotalTeammates);
+			}
+		}
+		FailPopupWidget->SetTitleText(FText::FromString(Title));
 	}
 	FailPopupState->Open();
 	FailPopupWidget->RefreshCountdown(FailPopupState->GetDisplayCountdownSeconds());
@@ -227,7 +246,7 @@ void ANightmareFlowPlayerController::ShowWonPopup()
 	EnsureFailPopupWidget();
 	if (FailPopupWidget)
 	{
-		FailPopupWidget->SetTitleText(FText::FromString(TEXT("生存成功")));
+		FailPopupWidget->SetTitleText(FText::FromString(TEXT("生存成功！\n時間到 — 你撐滿了 300 秒")));
 	}
 	ShowFailPopup();
 }
@@ -272,18 +291,32 @@ void ANightmareFlowPlayerController::TryDetectMatchFailed()
 	const ANightmareFlowGameMode* FlowGM = GetWorld() ? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr;
 	const ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(GetPawn());
 	const UNightmareMatchComponent* Match = DevChar ? DevChar->GetNightmareMatch() : nullptr;
-	if (!FlowGM || !Match)
+	const UNightmareStaminaComponent* Stamina = DevChar ? DevChar->GetNightmareStamina() : nullptr;
+	if (!FlowGM || !DevChar)
 	{
 		return;
 	}
+	// Depleted stamina is the death fact itself; do not wait for the
+	// per-pawn MatchComponent to notice it on its own tick. The
+	// GameMode tick performs the same check for every human (and the
+	// 300s win), so this is a same-frame fast path, not the only path.
+	const bool bDepleted = Stamina && (Stamina->IsDepleted() || Stamina->GetCurrentStamina() <= 0.0f);
+	const ENightmareMatchState MatchState = Match ? Match->GetMatchState() : ENightmareMatchState::Playing;
 
 	if (ANightmareFlowGameMode* MutableGM = GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>())
 	{
-		if (ShouldEnterFailPopup(FlowGM->GetFlowPhase(), Match->GetMatchState()))
+		if (FlowGM->GetFlowPhase() == ENightmareFlowPhase::Playing
+			&& (bDepleted || ShouldEnterFailPopup(FlowGM->GetFlowPhase(), MatchState)))
 		{
-			MutableGM->EnterFailedPopupPhase(this);
+			// Single-human rounds end here; in multiplayer the GameMode
+			// tick eliminates only this player, so defer to it there.
+			if (MutableGM->GetHumanPlayerCount() <= 1)
+			{
+				MutableGM->EnterFailedPopupPhase(this);
+			}
 		}
-		else if (ShouldEnterWonPopup(FlowGM->GetFlowPhase(), Match->GetMatchState()))
+		else if (ShouldEnterWonPopup(FlowGM->GetFlowPhase(), MatchState)
+			&& MutableGM->GetRoundElapsedSeconds() >= NightmareRound::SurviveDurationSeconds)
 		{
 			MutableGM->EnterWonPopupPhase(this);
 		}
@@ -358,6 +391,33 @@ void ANightmareFlowPlayerController::ServerRequestReturnToMenu_Implementation()
 void ANightmareFlowPlayerController::ClientSyncFlowPhase_Implementation(ENightmareFlowPhase Phase)
 {
 	SyncUiToPhase(Phase);
+}
+void ANightmareFlowPlayerController::ClientShowRoundAnnouncement_Implementation(
+	const FString& Text, const FString& Subtitle, FLinearColor Color,
+	ENightmareRoundCue Cue, bool bPlayCue)
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+	if (!Text.IsEmpty())
+	{
+		if (ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(GetPawn()))
+		{
+			DevChar->ShowHudAnnouncement(Text, Subtitle, Color);
+		}
+		else if (GEngine)
+		{
+			// Spectator / pawnless: still surface the phase entry.
+			GEngine->AddOnScreenDebugMessage(9102, 4.5f, Color.ToFColor(true),
+				Subtitle.IsEmpty() ? Text : FString::Printf(TEXT("%s\n%s"), *Text, *Subtitle));
+		}
+	}
+	if (bPlayCue)
+	{
+		UNightmareSfxSubsystem::PlayRoundCue(this, Cue);
+	}
+	UE_LOG(LogTemp, Display, TEXT("ROUND announcement title=%s subtitle=%s cue=%d"), *Text, *Subtitle, bPlayCue ? 1 : 0);
 }
 void ANightmareFlowPlayerController::ClientEnterSpectator_Implementation()
 {

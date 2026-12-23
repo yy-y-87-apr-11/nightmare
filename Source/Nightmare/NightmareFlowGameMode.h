@@ -5,10 +5,14 @@
 #include "CoreMinimal.h"
 #include "NightmareDevGameMode.h"
 #include "NightmareFlowTypes.h"
+#include "NightmareRoundTypes.h"
+#include "NightmareSfxSubsystem.h"
 #include "NightmareFlowGameMode.generated.h"
 
 class ANightmareFlowPlayerController;
 class ANightmareCompanionActor;
+class AExponentialHeightFog;
+class APostProcessVolume;
 
 /** Extends dev GameMode with U1–U8 menu / fail-popup flow on the same dev map. */
 UCLASS(Blueprintable)
@@ -53,6 +57,21 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow")
 	bool IsGameplayActive() const { return FlowPhase == ENightmareFlowPhase::Playing; }
 
+	/** 300s round clock (authority; replicated via GameState). */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Round")
+	float GetRoundElapsedSeconds() const { return RoundElapsedSeconds; }
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Round")
+	ENightmareRoundPhase GetRoundPhase() const { return RoundPhase; }
+
+	/**
+	 * Acceptance/debug only: jump the round clock (authority, Playing).
+	 * Phase and surge schedule are fast-forwarded silently so the win
+	 * path can be exercised without waiting 300s or burst-spawning
+	 * every skipped wave; the next TickRound/Check settles normally.
+	 */
+	void DebugSetRoundElapsedSeconds(float NewElapsedSeconds);
+
 	/** L4D2 team: slot 0 local player, slots 1..3 AI companions. */
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Companion")
 	int32 GetAliveCompanionCount() const;
@@ -73,6 +92,26 @@ public:
 
 protected:
 	void SetFlowPhase(ENightmareFlowPhase NewPhase);
+	/** Resets clock/phase/stats and applies Exploration tuning. Call after
+	 *  pawns+companions exist, before initial spawns. */
+	void ResetRoundState();
+	void TickRound(float DeltaSeconds);
+	void ApplyRoundTuning(const FNightmareRoundTuning& Tuning, bool bForceVisuals);
+	void ApplyRoundVisuals(const FNightmareRoundTuning& Tuning);
+	void RestoreRoundVisuals();
+	void FireRoundCue(ENightmareRoundPhase Phase);
+	void TriggerRoundEvent();
+	/** Fire one scheduled horde surge (burst + log; mid-phase surges
+	 *  also toast/cue, phase-aligned ones ride the phase announcement). */
+	void TriggerSurgeEvent(int32 SurgeIndex);
+	/** Large announcement (title + phase/remaining subtitle) + round
+	 *  cue to every player's screen. */
+	void BroadcastRoundAnnouncement(
+		const FString& Text, const FLinearColor& Color,
+		ENightmareRoundCue Cue, bool bPlayCue);
+	void FinalizeSettlement(bool bWon);
+	int32 CountAliveTeammates() const;
+	int32 CountTotalTeammates() const;
 	void CheckEliminationAndWin();
 	void SetSpawnersActive(bool bActive);
 	void ResetSpawnerSessions();
@@ -88,4 +127,25 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Flow")
 	ENightmareFlowPhase FlowPhase;
+
+	// --- 300s round state (authority only; GameState replicates it) ---
+	float RoundElapsedSeconds = 0.0f;
+	ENightmareRoundPhase RoundPhase = ENightmareRoundPhase::Exploration;
+	bool bRoundEventFired = false;
+	bool bFinishedCueFired = false;
+	/** Next horde surge to fire (index into NightmareRound surges). */
+	int32 NextSurgeIndex = 0;
+	int32 RoundTotalTeammates = 0;
+	float RoundVisualSyncTimer = 0.0f;
+
+	// Art-pass baselines captured once at first round start so the curve
+	// scales the verified look instead of replacing it.
+	bool bFogBaselineCaptured = false;
+	bool bPostBaselineCaptured = false;
+	TWeakObjectPtr<AExponentialHeightFog> RoundFogActor;
+	TWeakObjectPtr<APostProcessVolume> RoundPostProcessVolume;
+	float BaselineFogDensity = 0.0f;
+	float BaselineVignetteIntensity = 0.0f;
+	float BaselineSceneFringeIntensity = 0.0f;
+	float BaselineFilmGrainIntensity = 0.0f;
 };

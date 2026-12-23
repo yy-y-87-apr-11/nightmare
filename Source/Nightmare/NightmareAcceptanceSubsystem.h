@@ -8,6 +8,7 @@
 
 class ANightmareFlowGameMode;
 class ANightmareFlowPlayerController;
+class ANightmareEnemyActor;
 
 /**
  * Headless acceptance harness (route 1): drives the U1-U8 flow without a
@@ -35,6 +36,7 @@ private:
 		WaitCompanionItem,
 		WaitCompanionJump,
 		WaitWeaponRoll,
+		WaitPlayerJump,
 		DrainToFail1,
 		WaitPopup1,
 		CheckFrozen,
@@ -78,5 +80,13 @@ private:
 	int32 CompanionJumpBaseline = 0;
 	bool bWeaponRollSetup = false;
 	bool bRollTuckChecked = false;
+	bool bPlayerJumpWasAirborne = false;
+	bool bJumpAirborneChecked = false;
+	bool bJumpLandingChecked = false;
+	bool bHoverHitChecked = false;
+	TWeakObjectPtr<ANightmareEnemyActor> HoverTarget;
+	float HoverTargetHealthBaseline = 0.0f;
+	FVector HoverTargetLocation = FVector::ZeroVector;
 	FVector RollStartLocation = FVector::ZeroVector;
+	float RollStartStepTime = -1.0f;
 };

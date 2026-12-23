@@ -34,6 +34,34 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Projectile")
 	static float ComputeDefaultDamage(float PlayerMaxStamina);
 
+	/**
+	 * Crosshair convergence (pure, unit-tested). The third-person camera
+	 * sits ~70cm right / 55cm above the pawn while the muzzle is only
+	 * ~16cm right, so firing parallel to the camera ray misses a
+	 * centre-crosshair target by ~54cm laterally — more than the enemy
+	 * capsule radius (40) plus the projectile half-width (8), which is
+	 * why aimed shots at Hover enemies sailed past. Converge the
+	 * muzzle ray onto the camera ray's aim point instead. Falls back to
+	 * the camera direction when there is no aim point, the point is
+	 * point-blank (<60cm from the muzzle), or it would bend the shot
+	 * more than ~35 degrees off the camera ray (aim point behind the
+	 * muzzle plane, e.g. a wall between camera and gun).
+	 */
+	static FVector ComputeConvergedAimDirection(
+		const FVector& SpawnLocation,
+		const FVector& CameraDirection,
+		const FVector& AimPoint,
+		bool bHasAimPoint);
+
+	/**
+	 * Radius of the swept sphere used for flight collision (pure,
+	 * unit-tested). Twice the visual half-width, clamped to 14..24cm:
+	 * a modest aim assist so a crosshair-on-target shot connects even
+	 * with a few cm of convergence/parallax error, without turning the
+	 * tracer into a beach ball.
+	 */
+	static float ComputeSweepRadius(const FVector& InHalfExtents);
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Projectile")
 	void ConfigureProjectile(
 		const FVector& InDirection,

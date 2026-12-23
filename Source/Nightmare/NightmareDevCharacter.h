@@ -25,6 +25,7 @@ class USkeletalMeshComponent;
 class UAnimSequence;
 class ANightmareProjectileActor;
 class UNightmareWeaponComponent;
+class UNightmareAmmoComponent;
 
 /**
  * Dev Character: components + Enhanced Input + P10 select/use + P11 jump + P13 fire projectile + C1 camera view.
@@ -50,6 +51,8 @@ public:
 
 	/** HUD toast for pickup/use feedback (local player only). */
 	void ShowHudToast(const FString& Text, const FLinearColor& Color);
+	/** Large phase-entry announcement on this pawn's HUD (local only). */
+	void ShowHudAnnouncement(const FString& Title, const FString& Subtitle, const FLinearColor& Color);
 	/** TouchInstant item applied to this pawn: toast name + effect. */
 	void NotifyTouchItemApplied(const FNightmareItemDef& Def);
 	UNightmareInventoryComponent* GetInventory() const { return Inventory; }
@@ -67,6 +70,9 @@ public:
 	UNightmareMatchComponent* GetNightmareMatch() const { return Match; }
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
+	UNightmareStaminaComponent* GetNightmareStamina() const { return Stamina; }
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
 	UNightmarePlayerEffectComponent* GetPlayerEffects() const { return PlayerEffects; }
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
@@ -75,19 +81,55 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
 	static float ComputeLookPitchInput(float MouseY, bool bInvertY);
 
-	/** Skeletal locomotion clip selection (pure, unit-tested). */
-	enum class ELocomotionAnim : uint8 { Idle, Walk, Run, Airborne, Roll };
+	/**
+	 * Skeletal locomotion clip selection (pure, unit-tested).
+	 * Priority: Roll > Jump (airborne + landing tail) > Walk/Run/Idle.
+	 * Jump is one procedural clip (Scripts/add_jump_clip.py: crouch
+	 * push-off, extension, rising tuck, apex, descent reach, landing
+	 * absorption, recover to Aim) scrubbed by vertical velocity.
+	 */
+	enum class ELocomotionAnim : uint8 { Idle, Walk, Run, Jump, Roll };
+	/** Jump clip timeline: airborne phase scrubs [0, Touchdown],
+	 * landing timer plays [Touchdown, End]. Keep in sync with
+	 * Scripts/add_jump_clip.py KEYS. */
+	static constexpr float JumpClipTouchdownTime = 1.15f;
+	static constexpr float JumpClipEndTime = 1.42f;
 	/** Future roll/dodge: state reserved, not yet bound to input. When
 	 * implemented, TryStartRoll(Direction) sets RollUntilTime and the
 	 * displacement is applied via CharacterMovement velocity, so the
 	 * locomotion state machine below needs no restructuring. */
 	bool TryStartRoll(const FVector& Direction);
 	bool IsRolling() const;
+	/** Actor-space roll rotation for the mesh visual (pure,
+	 * unit-tested). The actor keeps facing the aim yaw during a
+	 * roll, so the somersault axis is derived from the world roll
+	 * direction relative to that yaw: at Alpha 0.25 the body's up
+	 * vector has toppled onto the roll direction (forward, strafe
+	 * and back rolls all read correctly), Alpha 0.5 is upside
+	 * down, Alpha 0/1 identity. Compose with the mesh base yaw. */
+	static FQuat ComputeRollVisualQuat(float Alpha, float ActorYawDegrees,
+		const FVector& RollDirection);
 	float GetRollCooldownRemaining() const;
 	int32 GetRollsPerformed() const { return RollsPerformed; }
 	UNightmareWeaponComponent* GetWeapon() const { return Weapon; }
 	void NotifyProjectileHitEnemy();
 	static ELocomotionAnim SelectLocomotionAnim(float Speed2D, bool bAirborne);
+	static ELocomotionAnim SelectLocomotionAnim(float Speed2D, bool bAirborne,
+		bool bRolling, bool bLanding);
+	/** Airborne jump-clip position from vertical velocity: takeoff
+	 * (Vz=+JumpZ) -> 0 crouch-push, apex (Vz=0) -> mid tuck,
+	 * touchdown speed (Vz=-JumpZ) -> JumpClipTouchdownTime; faster
+	 * falls clamp at the reach pose. Pure, unit-tested. */
+	static float ComputeJumpClipTime(float VerticalVelocity, float JumpZVelocity);
+	/** Landing-tail clip position from time since touchdown. */
+	static float ComputeLandClipTime(float LandElapsed, float LandDuration);
+	/** Landing-tail duration scaled by impact speed (soft hop vs
+	 * full-height fall), seconds. */
+	static float ComputeLandDuration(float ImpactSpeed);
+	/** True while the landing-absorption tail is playing. */
+	bool IsLanding() const;
+	/** Current jump-clip position while Jump is selected, else -1. */
+	float GetJumpClipPosition() const { return CurrentJumpClipPosition; }
 
 	/** True when the MakeHuman survivor skeletal visual is active (not the static fallback). */
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
@@ -99,9 +141,21 @@ public:
 	/** Capture/preview only: drive locomotion anim as if moving at this speed (-1 = off). */
 	void SetAnimPreviewSpeed(float Speed) { AnimPreviewSpeed = Speed; }
 
-	/** P13: spawns configured projectile along view direction. */
+	/** Capture/preview only: hold the airborne jump clip scrubbed to
+	 * this vertical velocity (0 = apex tuck). Unpossessed preview
+	 * pawns get no movement tick in the menu phase, so a real Jump()
+	 * never leaves the ground; real jump physics/clip phase are
+	 * proven by the acceptance harness on the possessed pawn. */
+	void SetAnimPreviewJumpVelocity(float Vz) { AnimPreviewJumpVelocity = Vz; }
+
+	/** P13: spawns configured projectile along view direction.
+	 * Consumes one magazine round; empty/reloading cannot fire. */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void TryFireProjectile();
+	/** Right mouse button: reload magazine (reserve unlimited). */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
+	void TryReload();
+	UNightmareAmmoComponent* GetAmmo() const { return Ammo; }
 	UFUNCTION(Server, Reliable) void ServerFireProjectile(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation);
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
@@ -272,8 +326,14 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UInputAction> RollAction;
 
+	UPROPERTY()
+	TObjectPtr<UInputAction> ReloadAction;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Weapon")
 	TObjectPtr<UNightmareWeaponComponent> Weapon;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Weapon")
+	TObjectPtr<UNightmareAmmoComponent> Ammo;
 	float FireCooldownRemaining = 0.0f;
 
 	// Skeletal visual (MakeHuman survivor). Clips loaded in the constructor
@@ -286,12 +346,18 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Dev")
 	TObjectPtr<USkeletalMeshComponent> SurvivorShoesMesh;
 	float AnimPreviewSpeed = -1.0f;
+	float AnimPreviewJumpVelocity = -99999.0f; // sentinel: off
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimIdle;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimAim;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimAimWalk;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimWalk;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimRun;
-	UPROPERTY() TObjectPtr<UAnimSequence> AnimAirborne;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimJump; // procedural Jump clip
+	float LandStartTime = -1.0f;
+	float LandDuration = 0.27f;
+	bool bWasAirborne = false;
+	float LastAirborneVelocityZ = 0.0f;
+	float CurrentJumpClipPosition = -1.0f;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimRoll; // RollTuck tucked-ball clip
 	float RollUntilTime = -1.0f;
 	float RollStartTime = -1.0f;

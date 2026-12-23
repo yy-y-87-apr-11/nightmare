@@ -47,8 +47,9 @@ struct NIGHTMARE_API FNightmareCameraViewPose
 		: TargetArmLength(400.0f)
 		, SocketOffset(FVector::ZeroVector)
 		, bHideOwnerMesh(false)
-		, bOrientRotationToMovement(true)
-		, bUseControllerRotationYaw(false)
+		// Default pose is ThirdPerson: face aim, not movement.
+		, bOrientRotationToMovement(false)
+		, bUseControllerRotationYaw(true)
 		, bDoCollisionTest(true)
 	{
 	}

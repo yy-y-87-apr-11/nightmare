@@ -3,66 +3,43 @@
 #include "NightmareArtSubsystem.h"
 
 #include "Components/BoxComponent.h"
+#include "Components/DecalComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/DecalActor.h"
+#include "Components/ChildActorComponent.h"
 #include "Components/LightComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/PointLight.h"
-#include "Engine/SkyLight.h"
 #include "Engine/PostProcessVolume.h"
+#include "Engine/SkyLight.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/TextRenderActor.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "EngineUtils.h"
 #include "HAL/IConsoleManager.h"
-#include "AssetRegistry/AssetRegistryModule.h"
-#include "AssetRegistry/IAssetRegistry.h"
-#include "Modules/ModuleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
-#include "Components/TextRenderComponent.h"
-#include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshActor.h"
+#include "NightmareSceneLayout.h"
 #include "PhysicsEngine/BodySetup.h"
-#include "Engine/TextRenderActor.h"
+
+#include <initializer_list>
 
 DEFINE_LOG_CATEGORY_STATIC(LogNightmareArt, Log, All);
 
+namespace Layout = NightmareSceneLayout;
+
 namespace
 {
-// Faded Southern gas-station palette: low-saturation surfaces, small
-// high-warning accents. All original colors, no brand references.
-FLinearColor PaletteForLabel(const FString& Label, bool& bOutMatched)
-{
-	bOutMatched = true;
-	if (Label == TEXT("GS_LotPad")) return FLinearColor(0.16f, 0.16f, 0.17f);          // asphalt
-	if (Label.Contains(TEXT("StoreFloor"))) return FLinearColor(0.32f, 0.30f, 0.27f);     // worn tile
-	if (Label.Contains(TEXT("StoreWall"))) return FLinearColor(0.55f, 0.52f, 0.44f);      // faded cream stucco
-	if (Label.Contains(TEXT("StoreRoof")) || Label.Contains(TEXT("StoreEave"))) return FLinearColor(0.16f, 0.15f, 0.14f);
-	if (Label.Contains(TEXT("StoreWindow"))) return FLinearColor(0.04f, 0.09f, 0.13f);    // dark glass
-	if (Label.Contains(TEXT("StoreDoor"))) return FLinearColor(0.10f, 0.28f, 0.27f);      // faded teal
-	if (Label.Contains(TEXT("CanopyEdge"))) return FLinearColor(0.55f, 0.13f, 0.07f);     // faded red band
-	if (Label.Contains(TEXT("CanopyDeck"))) return FLinearColor(0.62f, 0.60f, 0.55f);     // dirty off-white
-	if (Label.Contains(TEXT("CanopyPost"))) return FLinearColor(0.30f, 0.16f, 0.10f);     // rust
-	if (Label.Contains(TEXT("PumpIsland"))) return FLinearColor(0.38f, 0.37f, 0.35f);     // concrete
-	if (Label.Contains(TEXT("PumpBody"))) return FLinearColor(0.58f, 0.55f, 0.48f);        // pump cream
-	if (Label.Contains(TEXT("PumpHead"))) return FLinearColor(0.60f, 0.14f, 0.08f);        // pump red
-	if (Label.Contains(TEXT("SignBoard"))) return FLinearColor(0.08f, 0.32f, 0.31f);      // teal sign
-	if (Label.Contains(TEXT("PriceBoard"))) return FLinearColor(0.75f, 0.72f, 0.64f);     // price board
-	if (Label.Contains(TEXT("SignPole"))) return FLinearColor(0.22f, 0.14f, 0.10f);       // rust pole
-	if (Label.Contains(TEXT("Curb"))) return FLinearColor(0.42f, 0.41f, 0.39f);
-	if (Label.Contains(TEXT("Trash"))) return FLinearColor(0.14f, 0.20f, 0.15f);          // dumpster green
-	if (Label.Contains(TEXT("IceBox"))) return FLinearColor(0.65f, 0.70f, 0.72f);         // ice box white-blue
-	bOutMatched = false;
-	return FLinearColor::White;
-}
-
-// Replacement visuals must block like the graybox they replaced.
-// Imported CC0 / generated meshes usually have no simple collision, so
-// enable complex-as-simple on the mesh AND (for imported props and
-// station parts) add an invisible bounds box: the box guarantees the
-// capsule is blocked even if the imported BodySetup has no cooked
-// simple geometry, the complex mesh keeps the shape honest.
+// Replacement visuals must block like the geometry they replaced.
+// Imported meshes usually have no simple collision, so enable
+// complex-as-simple on the mesh; callers may add an invisible bounds
+// box for props where the tri-mesh alone could let the capsule slip.
 void EnableBlockingCollision(UPrimitiveComponent* Comp, bool bUseComplexAsSimple)
 {
 	if (!Comp)
@@ -82,8 +59,7 @@ void EnableBlockingCollision(UPrimitiveComponent* Comp, bool bUseComplexAsSimple
 				else
 				{
 					UE_LOG(LogNightmareArt, Warning,
-						TEXT("ART COLLISION no BodySetup on %s (bounds box still blocks)"),
-						*Mesh->GetName());
+						TEXT("WESTERN COLLISION no BodySetup on %s"), *Mesh->GetName());
 				}
 			}
 		}
@@ -95,41 +71,42 @@ void EnableBlockingCollision(UPrimitiveComponent* Comp, bool bUseComplexAsSimple
 	Comp->RecreatePhysicsState();
 }
 
-// Invisible blocking box matching a mesh's local bounds. HalfExtentXY
-// > 0 overrides the XY footprint (street lamp: pole column instead of
-// the full arm bounds, which would be an invisible wall in mid-air).
-UBoxComponent* AddBoundsCollisionBox(AActor* Actor, const FBoxSphereBounds& Bounds,
-	const FVector2D& HalfExtentXY = FVector2D::ZeroVector)
+void DisableCollision(UPrimitiveComponent* Comp)
+{
+	if (Comp)
+	{
+		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Comp->SetCanEverAffectNavigation(false);
+	}
+}
+
+// Invisible blocking box matching a mesh's local bounds. Never box a
+// whole-building-sized mesh: its bounds box would seal the doorway.
+UBoxComponent* AddBoundsCollisionBox(AActor* Actor, const FBoxSphereBounds& Bounds)
 {
 	if (!Actor)
 	{
 		return nullptr;
 	}
-	// Never box a whole-building-sized mesh: if an import ever merges
-	// the station into one mesh, its bounds box would seal the door and
-	// broken window. Large flat parts (lot, road, canopy deck) and tall
-	// narrow parts (lamp pole) still get boxes; a merged building
-	// relies on its complex-as-simple mesh collision alone.
 	if (Bounds.BoxExtent.Z * 2.0f > 300.0f
-		&& FMath::Max(Bounds.BoxExtent.X, Bounds.BoxExtent.Y) * 2.0f > 2500.0f)
+		&& FMath::Max(Bounds.BoxExtent.X, Bounds.BoxExtent.Y) * 2.0f > 1600.0f)
 	{
 		UE_LOG(LogNightmareArt, Warning,
-			TEXT("ART COLLISION bounds box skipped for building-sized mesh extent=%s"),
+			TEXT("WESTERN COLLISION bounds box skipped for large mesh extent=%s"),
 			*(Bounds.BoxExtent * 2.0f).ToCompactString());
 		return nullptr;
 	}
 	UBoxComponent* Box = NewObject<UBoxComponent>(Actor, TEXT("BoundsCollision"));
 	Box->SetMobility(EComponentMobility::Movable);
 	FVector Extent = Bounds.BoxExtent;
-	FVector Centre = Bounds.Origin;
-	if (HalfExtentXY.X > 0.0f && HalfExtentXY.Y > 0.0f)
+	if (Extent.Z > 175.0f)
 	{
-		Extent.X = HalfExtentXY.X;
-		Extent.Y = HalfExtentXY.Y;
-		Centre.X = 0.0f;
-		Centre.Y = 0.0f;
+		// Tall nature (dead trees, big cactus): block with a trunk
+		// column, not the full canopy bounds, or the capsule snags on
+		// invisible corners far from the visible trunk.
+		Extent.X = FMath::Min(Extent.X, 45.0f);
+		Extent.Y = FMath::Min(Extent.Y, 45.0f);
 	}
-	// Guard against degenerate (flat) bounds producing a zero box.
 	Extent.X = FMath::Max(Extent.X, 2.0f);
 	Extent.Y = FMath::Max(Extent.Y, 2.0f);
 	Extent.Z = FMath::Max(Extent.Z, 2.0f);
@@ -138,7 +115,7 @@ UBoxComponent* AddBoundsCollisionBox(AActor* Actor, const FBoxSphereBounds& Boun
 	{
 		Box->SetupAttachment(Root);
 	}
-	Box->SetRelativeLocation(Centre);
+	Box->SetRelativeLocation(Bounds.Origin);
 	Box->SetVisibility(false);
 	Box->SetHiddenInGame(true);
 	Actor->AddInstanceComponent(Box);
@@ -147,54 +124,130 @@ UBoxComponent* AddBoundsCollisionBox(AActor* Actor, const FBoxSphereBounds& Boun
 	return Box;
 }
 
-// Station sub-meshes that must stay passable so the door and the broken
-// east window remain entries. The generated station parts are unnamed
-// (geometry_N), so classify by local bounds size/height (cm, from
-// Scripts/build_station.py): open door leaf, broken-window upper pane
-// and shards, door window, pump screens, handle/hose, road paint.
-// Everything else (walls, intact glass, shelves, pumps, canopy, lot)
-// blocks.
-bool IsStationPassThroughPart(const UStaticMesh* Mesh)
-{
-	if (!Mesh)
-	{
-		return true;
-	}
-	const FBoxSphereBounds Bounds = Mesh->GetBounds();
-	const FVector Full = Bounds.BoxExtent * 2.0f;
-	const float CentreZ = Bounds.Origin.Z;
-	const float MinHorizontal = FMath::Min(Full.X, Full.Y);
-	const float MaxHorizontal = FMath::Max(Full.X, Full.Y);
+// ---- Legacy station graybox identification ------------------------------
+// The level still contains the old modern roadside-station graybox.
+// Runtime labels are BP_GrayCube, so parts are matched by the known
+// location+scale table. Every matched actor is hidden AND stripped of
+// collision: no invisible canopy / pump / storefront walls may remain
+// inside the western play space.
+struct FLegacyPart { FVector Location; FVector Scale; };
+const FLegacyPart LegacyStationParts[] = {
+	{ FVector(0.0f, 400.0f, 105.0f), FVector(12.0f, 10.0f, 0.1f) },
+	{ FVector(0.0f, 900.0f, 250.0f), FVector(12.0f, 0.2f, 3.0f) },
+	{ FVector(-600.0f, 400.0f, 250.0f), FVector(0.2f, 10.0f, 3.0f) },
+	{ FVector(600.0f, 400.0f, 250.0f), FVector(0.2f, 10.0f, 3.0f) },
+	{ FVector(-400.0f, -100.0f, 250.0f), FVector(4.0f, 0.2f, 3.0f) },
+	{ FVector(400.0f, -100.0f, 250.0f), FVector(4.0f, 0.2f, 3.0f) },
+	{ FVector(0.0f, -100.0f, 380.0f), FVector(2.0f, 0.25f, 0.4f) },
+	{ FVector(-100.0f, -100.0f, 240.0f), FVector(0.25f, 0.25f, 2.8f) },
+	{ FVector(100.0f, -100.0f, 240.0f), FVector(0.25f, 0.25f, 2.8f) },
+	{ FVector(0.0f, 400.0f, 420.0f), FVector(12.5f, 10.5f, 0.15f) },
+	{ FVector(0.0f, -120.0f, 405.0f), FVector(12.8f, 0.4f, 0.2f) },
+	{ FVector(0.0f, 920.0f, 405.0f), FVector(12.8f, 0.4f, 0.2f) },
+	{ FVector(-250.0f, -115.0f, 280.0f), FVector(1.6f, 0.08f, 1.2f) },
+	{ FVector(250.0f, -115.0f, 280.0f), FVector(1.6f, 0.08f, 1.2f) },
+	{ FVector(0.0f, -200.0f, 550.0f), FVector(20.0f, 16.0f, 0.2f) },
+	{ FVector(0.0f, 580.0f, 565.0f), FVector(20.2f, 0.35f, 0.45f) },
+	{ FVector(0.0f, -980.0f, 565.0f), FVector(20.2f, 0.35f, 0.45f) },
+	{ FVector(1000.0f, -200.0f, 565.0f), FVector(0.35f, 16.2f, 0.45f) },
+	{ FVector(-1000.0f, -200.0f, 565.0f), FVector(0.35f, 16.2f, 0.45f) },
+	{ FVector(-900.0f, -900.0f, 325.0f), FVector(0.4f, 0.4f, 4.5f) },
+	{ FVector(900.0f, -900.0f, 325.0f), FVector(0.4f, 0.4f, 4.5f) },
+	{ FVector(-900.0f, 500.0f, 325.0f), FVector(0.4f, 0.4f, 4.5f) },
+	{ FVector(900.0f, 500.0f, 325.0f), FVector(0.4f, 0.4f, 4.5f) },
+	{ FVector(-300.0f, -200.0f, 115.0f), FVector(3.0f, 1.5f, 0.3f) },
+	{ FVector(200.0f, -200.0f, 115.0f), FVector(3.0f, 1.5f, 0.3f) },
+	{ FVector(-300.0f, -200.0f, 220.0f), FVector(0.8f, 0.6f, 1.8f) },
+	{ FVector(200.0f, -200.0f, 220.0f), FVector(0.8f, 0.6f, 1.8f) },
+	{ FVector(-300.0f, -200.0f, 320.0f), FVector(1.0f, 0.7f, 0.35f) },
+	{ FVector(200.0f, -200.0f, 320.0f), FVector(1.0f, 0.7f, 0.35f) },
+	{ FVector(-900.0f, -200.0f, 400.0f), FVector(0.5f, 0.5f, 6.0f) },
+	{ FVector(-900.0f, -200.0f, 750.0f), FVector(4.0f, 0.3f, 2.0f) },
+	{ FVector(-900.0f, -200.0f, 620.0f), FVector(2.0f, 0.2f, 1.0f) },
+	{ FVector(-400.0f, -450.0f, 108.0f), FVector(10.0f, 0.35f, 0.16f) },
+	{ FVector(400.0f, -450.0f, 108.0f), FVector(10.0f, 0.35f, 0.16f) },
+	{ FVector(-160.0f, -40.0f, 140.0f), FVector(0.5f, 0.5f, 0.8f) },
+	{ FVector(180.0f, -30.0f, 155.0f), FVector(1.2f, 0.8f, 1.1f) },
+	{ FVector(0.0f, -100.0f, 75.0f), FVector(36.0f, 32.0f, 0.5f) },
+};
 
-	// Road paint lines lying on the asphalt.
-	if (Full.Z <= 6.0f && CentreZ < 20.0f)
+bool IsLegacyStationActor(const AActor* Actor)
+{
+#if WITH_EDITOR
+	const FString Label = Actor->GetActorLabel();
+#else
+	// GetActorLabel is editor-only; in a packaged/game build the actor
+	// name still carries BP_GrayCube, and the location+scale table
+	// below covers the labelled parts.
+	const FString Label = Actor->GetName();
+#endif
+	if (Label.StartsWith(TEXT("GS_")) || Label.StartsWith(TEXT("BP_GrayCube"))
+		|| Label.StartsWith(TEXT("StoreCeilLight")))
 	{
 		return true;
 	}
-	// Small fittings at body height: window shards, door window, pump
-	// screens, door handle, pump hose. (Column bases sit lower, pump
-	// heads higher, shelf goods are wider: all still block.)
-	if (Full.X < 110.0f && Full.Y < 110.0f && Full.Z < 110.0f
-		&& CentreZ >= 60.0f && CentreZ <= 180.0f)
+	const FVector Loc = Actor->GetActorLocation();
+	const FVector Scale = Actor->GetActorScale3D();
+	for (const FLegacyPart& Part : LegacyStationParts)
 	{
-		return true;
-	}
-	// Open door leaf (thin, tall, door-width), swung inside the frame.
-	if (Full.Z > 200.0f && MinHorizontal < 15.0f
-		&& MaxHorizontal >= 100.0f && MaxHorizontal <= 170.0f)
-	{
-		return true;
-	}
-	// Broken east window: remaining upper glass pane. Its lower edge is
-	// below head height, so blocking it would seal the broken-window
-	// entry. Intact west glass is full height and still blocks.
-	if (MaxHorizontal >= 380.0f && MaxHorizontal <= 500.0f
-		&& MinHorizontal < 15.0f && Full.Z >= 60.0f && Full.Z <= 100.0f
-		&& CentreZ >= 150.0f && CentreZ <= 230.0f)
-	{
-		return true;
+		const float Score = FVector::Dist(Loc, Part.Location)
+			+ 200.0f * FVector::Dist(Scale, Part.Scale);
+		if (Score < 60.0f)
+		{
+			return true;
+		}
 	}
 	return false;
+}
+
+// ---- Fab building component classification ------------------------------
+bool NameContainsAny(const FString& Name, std::initializer_list<const TCHAR*> Needles)
+{
+	for (const TCHAR* Needle : Needles)
+	{
+		if (Name.Contains(Needle))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+/** Door / gate leaves: hidden and stripped so the doorway is open. */
+bool IsDoorLeafName(const FString& LowerName)
+{
+	if (NameContainsAny(LowerName,
+		{ TEXT("frame"), TEXT("lintel"), TEXT("threshold"), TEXT("hinge"), TEXT("jamb") }))
+	{
+		return false;
+	}
+	return LowerName.Contains(TEXT("door")) || LowerName.Contains(TEXT("gate"));
+}
+
+bool IsPassThroughName(const FString& LowerName)
+{
+	return NameContainsAny(LowerName,
+		{ TEXT("rug"), TEXT("curtain"), TEXT("decal"), TEXT("cobweb"),
+		  TEXT("dust"), TEXT("smoke"), TEXT("lightshaft"), TEXT("text"),
+		  TEXT("foliage"), TEXT("leaf"), TEXT("plant") });
+}
+
+bool IsStructuralName(const FString& LowerName)
+{
+	return NameContainsAny(LowerName,
+		{ TEXT("wall"), TEXT("floor"), TEXT("roof"), TEXT("stair"),
+		  TEXT("porch"), TEXT("deck"), TEXT("foundation"), TEXT("pillar"),
+		  TEXT("post"), TEXT("beam"), TEXT("frame"), TEXT("window"),
+		  TEXT("glass"), TEXT("chimney"), TEXT("balcony") });
+}
+
+bool IsFurnitureName(const FString& LowerName)
+{
+	return NameContainsAny(LowerName,
+		{ TEXT("shelf"), TEXT("desk"), TEXT("table"), TEXT("chair"),
+		  TEXT("counter"), TEXT("barrel"), TEXT("crate"), TEXT("stove"),
+		  TEXT("bed"), TEXT("cabinet"), TEXT("wardrobe"), TEXT("register"),
+		  TEXT("box"), TEXT("sack"), TEXT("stool"), TEXT("bench") });
 }
 } // namespace
 
@@ -224,71 +277,6 @@ void UNightmareArtSubsystem::Tick(float DeltaTime)
 	bApplied = true;
 }
 
-
-namespace
-{
-struct FStationPart { const TCHAR* Name; FVector Location; FVector Scale; };
-// Runtime actor labels are BP_GrayCube, not GS_*; match parts by
-// location+scale from nightmare_g1_ground_station.py (Z + STATION_Z).
-const FStationPart StationParts[] = {
-		{ TEXT("GS_StoreFloor"), FVector(0.0f, 400.0f, 5.0f + 100.0f), FVector(12.0f, 10.0f, 0.1f) },
-		{ TEXT("GS_StoreWall_N"), FVector(0.0f, 900.0f, 150.0f + 100.0f), FVector(12.0f, 0.2f, 3.0f) },
-		{ TEXT("GS_StoreWall_W"), FVector(-600.0f, 400.0f, 150.0f + 100.0f), FVector(0.2f, 10.0f, 3.0f) },
-		{ TEXT("GS_StoreWall_E"), FVector(600.0f, 400.0f, 150.0f + 100.0f), FVector(0.2f, 10.0f, 3.0f) },
-		{ TEXT("GS_StoreWall_S_L"), FVector(-400.0f, -100.0f, 150.0f + 100.0f), FVector(4.0f, 0.2f, 3.0f) },
-		{ TEXT("GS_StoreWall_S_R"), FVector(400.0f, -100.0f, 150.0f + 100.0f), FVector(4.0f, 0.2f, 3.0f) },
-		{ TEXT("GS_StoreDoorLintel"), FVector(0.0f, -100.0f, 280.0f + 100.0f), FVector(2.0f, 0.25f, 0.4f) },
-		{ TEXT("GS_StoreDoorJamb_L"), FVector(-100.0f, -100.0f, 140.0f + 100.0f), FVector(0.25f, 0.25f, 2.8f) },
-		{ TEXT("GS_StoreDoorJamb_R"), FVector(100.0f, -100.0f, 140.0f + 100.0f), FVector(0.25f, 0.25f, 2.8f) },
-		{ TEXT("GS_StoreRoof"), FVector(0.0f, 400.0f, 320.0f + 100.0f), FVector(12.5f, 10.5f, 0.15f) },
-		{ TEXT("GS_StoreEave_S"), FVector(0.0f, -120.0f, 305.0f + 100.0f), FVector(12.8f, 0.4f, 0.2f) },
-		{ TEXT("GS_StoreEave_N"), FVector(0.0f, 920.0f, 305.0f + 100.0f), FVector(12.8f, 0.4f, 0.2f) },
-		{ TEXT("GS_StoreWindow_L"), FVector(-250.0f, -115.0f, 180.0f + 100.0f), FVector(1.6f, 0.08f, 1.2f) },
-		{ TEXT("GS_StoreWindow_R"), FVector(250.0f, -115.0f, 180.0f + 100.0f), FVector(1.6f, 0.08f, 1.2f) },
-		{ TEXT("GS_CanopyDeck"), FVector(0.0f, -200.0f, 450.0f + 100.0f), FVector(20.0f, 16.0f, 0.2f) },
-		{ TEXT("GS_CanopyEdge_N"), FVector(0.0f, 580.0f, 465.0f + 100.0f), FVector(20.2f, 0.35f, 0.45f) },
-		{ TEXT("GS_CanopyEdge_S"), FVector(0.0f, -980.0f, 465.0f + 100.0f), FVector(20.2f, 0.35f, 0.45f) },
-		{ TEXT("GS_CanopyEdge_E"), FVector(1000.0f, -200.0f, 465.0f + 100.0f), FVector(0.35f, 16.2f, 0.45f) },
-		{ TEXT("GS_CanopyEdge_W"), FVector(-1000.0f, -200.0f, 465.0f + 100.0f), FVector(0.35f, 16.2f, 0.45f) },
-		{ TEXT("GS_CanopyPost_FL"), FVector(-900.0f, -900.0f, 225.0f + 100.0f), FVector(0.4f, 0.4f, 4.5f) },
-		{ TEXT("GS_CanopyPost_FR"), FVector(900.0f, -900.0f, 225.0f + 100.0f), FVector(0.4f, 0.4f, 4.5f) },
-		{ TEXT("GS_CanopyPost_BL"), FVector(-900.0f, 500.0f, 225.0f + 100.0f), FVector(0.4f, 0.4f, 4.5f) },
-		{ TEXT("GS_CanopyPost_BR"), FVector(900.0f, 500.0f, 225.0f + 100.0f), FVector(0.4f, 0.4f, 4.5f) },
-		{ TEXT("GS_PumpIsland_1"), FVector(-300.0f, -200.0f, 15.0f + 100.0f), FVector(3.0f, 1.5f, 0.3f) },
-		{ TEXT("GS_PumpIsland_2"), FVector(200.0f, -200.0f, 15.0f + 100.0f), FVector(3.0f, 1.5f, 0.3f) },
-		{ TEXT("GS_PumpBody_1"), FVector(-300.0f, -200.0f, 120.0f + 100.0f), FVector(0.8f, 0.6f, 1.8f) },
-		{ TEXT("GS_PumpBody_2"), FVector(200.0f, -200.0f, 120.0f + 100.0f), FVector(0.8f, 0.6f, 1.8f) },
-		{ TEXT("GS_PumpHead_1"), FVector(-300.0f, -200.0f, 220.0f + 100.0f), FVector(1.0f, 0.7f, 0.35f) },
-		{ TEXT("GS_PumpHead_2"), FVector(200.0f, -200.0f, 220.0f + 100.0f), FVector(1.0f, 0.7f, 0.35f) },
-		{ TEXT("GS_SignPole"), FVector(-900.0f, -200.0f, 300.0f + 100.0f), FVector(0.5f, 0.5f, 6.0f) },
-		{ TEXT("GS_SignBoard"), FVector(-900.0f, -200.0f, 650.0f + 100.0f), FVector(4.0f, 0.3f, 2.0f) },
-		{ TEXT("GS_PriceBoard"), FVector(-900.0f, -200.0f, 520.0f + 100.0f), FVector(2.0f, 0.2f, 1.0f) },
-		{ TEXT("GS_Curb_A"), FVector(-400.0f, -450.0f, 8.0f + 100.0f), FVector(10.0f, 0.35f, 0.16f) },
-		{ TEXT("GS_Curb_B"), FVector(400.0f, -450.0f, 8.0f + 100.0f), FVector(10.0f, 0.35f, 0.16f) },
-		{ TEXT("GS_Trash_1"), FVector(-160.0f, -40.0f, 40.0f + 100.0f), FVector(0.5f, 0.5f, 0.8f) },
-		{ TEXT("GS_IceBox"), FVector(180.0f, -30.0f, 55.0f + 100.0f), FVector(1.2f, 0.8f, 1.1f) },
-		{ TEXT("GS_LotPad"), FVector(0.0f, -100.0f, 75.0f), FVector(36.0f, 32.0f, 0.5f) }
-};
-
-FString MatchStationPart(const AActor* Actor)
-{
-	const FVector Loc = Actor->GetActorLocation();
-	const FVector Scale = Actor->GetActorScale3D();
-	FString Best;
-	float BestScore = 1e9f;
-	for (const FStationPart& Part : StationParts)
-	{
-		const float Score = FVector::Dist(Loc, Part.Location) + 200.0f * FVector::Dist(Scale, Part.Scale);
-		if (Score < BestScore)
-		{
-			BestScore = Score;
-			Best = Part.Name;
-		}
-	}
-	return BestScore < 60.0f ? Best : FString();
-}
-} // namespace
-
 void UNightmareArtSubsystem::ApplyArtPass()
 {
 	UWorld* World = GetWorld();
@@ -296,64 +284,50 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	{
 		return;
 	}
-
 	UMaterialInterface* BaseMaterial = LoadObject<UMaterialInterface>(
 		nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 	if (!BaseMaterial)
 	{
-		UE_LOG(LogNightmareArt, Warning, TEXT("ART PASS skipped: BasicShapeMaterial not found"));
+		UE_LOG(LogNightmareArt, Warning, TEXT("WESTERN PASS skipped: BasicShapeMaterial not found"));
 		return;
 	}
+	const float GroundZ = Layout::GroundZ;
 
-	int32 Painted = 0;
-	TSet<AActor*> PaintedActors;
-	TMap<AActor*, FString> PaintedLabels;
+	// ---- 1. Retire the modern station ----------------------------------
+	// Hide every legacy graybox actor and strip its collision, so the
+	// canopy, pumps, modern storefront and tall sign leave neither
+	// visuals nor invisible walls in the western scene. The imported
+	// modern station mesh set is simply never spawned any more.
+	int32 LegacyHidden = 0;
 	for (TActorIterator<AActor> It(World); It; ++It)
 	{
 		AActor* Actor = *It;
-		FString Label = Actor->GetActorLabel();
-		if (!Label.StartsWith(TEXT("GS_")))
-		{
-			Label = MatchStationPart(Actor);
-			if (Label.IsEmpty())
-			{
-				continue;
-			}
-		}
-		bool bMatched = false;
-		const FLinearColor Color = PaletteForLabel(Label, bMatched);
-		// Prefer imported CC0 PBR materials where they fit the part.
-		const TCHAR* PbrPath = nullptr;
-		if (Label == TEXT("GS_LotPad")) PbrPath = TEXT("/Game/Art/Materials/M_Asphalt025C.M_Asphalt025C");
-		else if (Label.Contains(TEXT("StoreWall"))) PbrPath = TEXT("/Game/Art/Materials/M_Bricks059.M_Bricks059");
-		else if (Label.Contains(TEXT("PumpIsland")) || Label.Contains(TEXT("Curb")) || Label.Contains(TEXT("StoreFloor"))) PbrPath = TEXT("/Game/Art/Materials/M_Concrete034.M_Concrete034");
-		else if (Label.Contains(TEXT("CanopyDeck")) || Label.Contains(TEXT("StoreRoof"))) PbrPath = TEXT("/Game/Art/Materials/M_MetalPlates013.M_MetalPlates013");
-		else if (Label.Contains(TEXT("PumpBody")) || Label.Contains(TEXT("IceBox"))) PbrPath = TEXT("/Game/Art/Materials/M_PaintedMetal004.M_PaintedMetal004");
-		UMaterialInterface* PbrMaterial = PbrPath ? LoadObject<UMaterialInterface>(nullptr, PbrPath) : nullptr;
-		if (!bMatched)
+		if (!IsLegacyStationActor(Actor))
 		{
 			continue;
 		}
-		TArray<UStaticMeshComponent*> Meshes;
-		Actor->GetComponents<UStaticMeshComponent>(Meshes);
-		for (UStaticMeshComponent* Mesh : Meshes)
+		Actor->SetActorHiddenInGame(true);
+		TArray<UPrimitiveComponent*> Prims;
+		Actor->GetComponents<UPrimitiveComponent>(Prims);
+		for (UPrimitiveComponent* Prim : Prims)
 		{
-			if (PbrMaterial)
-			{
-				Mesh->SetMaterial(0, PbrMaterial);
-			}
-			else
-			{
-				UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(BaseMaterial, this);
-				Mid->SetVectorParameterValue(TEXT("Color"), Color);
-				Mesh->SetMaterial(0, Mid);
-			}
-			++Painted;
-			PaintedActors.Add(Actor); PaintedLabels.Add(Actor, Label);
+			Prim->SetVisibility(false, true);
+			Prim->SetHiddenInGame(true, true);
+			DisableCollision(Prim);
 		}
+		if (APointLight* LightActor = Cast<APointLight>(Actor))
+		{
+			if (ULightComponent* Light = LightActor->GetLightComponent())
+			{
+				Light->SetIntensity(0.0f);
+				Light->SetVisibility(false);
+			}
+		}
+		++LegacyHidden;
 	}
+	UE_LOG(LogNightmareArt, Display, TEXT("WESTERN legacy station hidden=%d"), LegacyHidden);
 
-	// Dusk sun: warm, low, dimmer than noon.
+	// ---- 2. Dusk lighting, fog, grade -----------------------------------
 	for (TActorIterator<ADirectionalLight> It(World); It; ++It)
 	{
 		if (ULightComponent* Light = It->GetLightComponent())
@@ -363,21 +337,8 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		}
 		It->SetActorRotation(FRotator(-32.0f, 45.0f, 0.0f));
 	}
-
-	// Store ceiling lights: warm fluorescent.
-	for (TActorIterator<APointLight> It(World); It; ++It)
-	{
-		if (It->GetActorLabel().StartsWith(TEXT("StoreCeilLight")))
-		{
-			if (ULightComponent* Light = It->GetLightComponent())
-			{
-				Light->SetLightColor(FLinearColor(1.0f, 0.88f, 0.70f));
-			}
-		}
-	}
-
-
-	if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(ASkyLight::StaticClass(), FVector(0, 0, 800), FRotator::ZeroRotator))
+	if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(
+		ASkyLight::StaticClass(), FVector(0, 0, 800), FRotator::ZeroRotator))
 	{
 		if (USkyLightComponent* SkyComp = Sky->GetLightComponent())
 		{
@@ -386,180 +347,47 @@ void UNightmareArtSubsystem::ApplyArtPass()
 			SkyComp->RecaptureSky();
 		}
 	}
-
-	// Batch 2: canopy lights, sign text, and set dressing props.
-	// All spawned at runtime with blocking collision, original fictional signage.
-	auto SpawnProp = [&](const TCHAR* MeshPath, const FVector& Loc, const FVector& Scale,
-		const FLinearColor& Color, const FRotator& Rot = FRotator::ZeroRotator)
-	{
-		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
-		if (!Mesh)
-		{
-			return;
-		}
-		AActor* Prop = World->SpawnActor<AActor>(AActor::StaticClass(), Loc, Rot);
-		UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(Prop);
-		Comp->SetStaticMesh(Mesh);
-		EnableBlockingCollision(Comp, false);
-		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(BaseMaterial, this);
-		Mid->SetVectorParameterValue(TEXT("Color"), Color);
-		Comp->SetMaterial(0, Mid);
-		Prop->SetRootComponent(Comp);
-		Prop->AddInstanceComponent(Comp);
-		Comp->RegisterComponent();
-		Prop->SetActorScale3D(Scale);
-	};
-
-	const FLinearColor BarrelBlue(0.08f, 0.22f, 0.45f);
-	const FLinearColor BarrelRust(0.38f, 0.18f, 0.08f);
-	const FLinearColor CrateWood(0.42f, 0.30f, 0.17f);
-	const FLinearColor ConeOrange(0.85f, 0.32f, 0.05f);
-	// Barrels by the store wall and pump islands (station Z=100).
-	SpawnProp(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), FVector(-520, -60, 145), FVector(0.6f, 0.6f, 0.9f), BarrelBlue);
-	SpawnProp(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), FVector(-450, -40, 145), FVector(0.6f, 0.6f, 0.9f), BarrelRust);
-	SpawnProp(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), FVector(420, -320, 145), FVector(0.6f, 0.6f, 0.9f), BarrelRust);
-	SpawnProp(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), FVector(-620, -350, 145), FVector(0.6f, 0.6f, 0.9f), BarrelBlue);
-	// Crates near the door.
-	SpawnProp(TEXT("/Engine/BasicShapes/Cube.Cube"), FVector(320, -60, 140), FVector(0.8f, 0.8f, 0.8f), CrateWood, FRotator(0, 15, 0));
-	SpawnProp(TEXT("/Engine/BasicShapes/Cube.Cube"), FVector(320, -60, 220), FVector(0.7f, 0.7f, 0.7f), CrateWood, FRotator(0, -10, 0));
-	SpawnProp(TEXT("/Engine/BasicShapes/Cube.Cube"), FVector(-350, -500, 140), FVector(0.8f, 0.8f, 0.8f), CrateWood, FRotator(0, 30, 0));
-	// Traffic cones on the lot.
-	for (const FVector& ConeLoc : { FVector(-700, -700, 135), FVector(650, -650, 135), FVector(100, -850, 135), FVector(-150, 150, 135) })
-	{
-		SpawnProp(TEXT("/Engine/BasicShapes/Cone.Cone"), ConeLoc, FVector(0.45f, 0.45f, 0.7f), ConeOrange);
-	}
-
-
-	// CC0 prop models (Poly Haven): fence/barrels/shelf/car/lamp etc.
-	// block the capsule like the graybox they replaced.
-	auto SpawnModel = [&](const TCHAR* MeshPath, const FVector& Loc, float Scale = 1.0f, float Yaw = 0.0f,
-		const FVector2D& CollisionHalfExtentXY = FVector2D::ZeroVector)
-	{
-		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
-		if (!Mesh) { UE_LOG(LogNightmareArt, Warning, TEXT("PROP MISSING %s"), MeshPath); return; }
-		UE_LOG(LogNightmareArt, Display, TEXT("PROP %s origin=%s bounds=%s"), MeshPath, *Mesh->GetBounds().Origin.ToString(), *Mesh->GetBounds().BoxExtent.ToString());
-		FVector SpawnLoc = Loc; SpawnLoc.Z -= (Mesh->GetBounds().Origin.Z - Mesh->GetBounds().BoxExtent.Z) * Scale;
-		AStaticMeshActor* Prop = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), SpawnLoc, FRotator(0, Yaw, 0));
-		if (!Prop) return;
-		Prop->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
-		Prop->GetStaticMeshComponent()->SetStaticMesh(Mesh);
-		Prop->GetStaticMeshComponent()->SetVisibility(true);
-		EnableBlockingCollision(Prop->GetStaticMeshComponent(), true);
-		Prop->SetActorScale3D(FVector(Scale));
-		// Bounds box is in local space; actor scale applies on top.
-		AddBoundsCollisionBox(Prop, Mesh->GetBounds(), CollisionHalfExtentXY);
-	};
-	SpawnModel(TEXT("/Game/Art/Props/Barrel_01/Barrel_01_1k/StaticMeshes/Barrel_01_1k.Barrel_01_1k"), FVector(-650, -650, 100));
-	SpawnModel(TEXT("/Game/Art/Props/Barrel_01/Barrel_01_1k/StaticMeshes/Barrel_01_1k.Barrel_01_1k"), FVector(-560, -620, 100), 1.0f, 70.0f);
-	SpawnModel(TEXT("/Game/Art/Props/old_tyre/old_tyre_1k/StaticMeshes/old_tyre_1k.old_tyre_1k"), FVector(650, -650, 100), 1.0f, 30.0f);
-	SpawnModel(TEXT("/Game/Art/Props/old_tyre/old_tyre_1k/StaticMeshes/old_tyre_1k.old_tyre_1k"), FVector(740, -580, 100), 1.0f, 110.0f);
-	SpawnModel(TEXT("/Game/Art/Props/wooden_crate_01/wooden_crate_01_1k/StaticMeshes/wooden_crate_01.wooden_crate_01"), FVector(350, -700, 100), 1.0f, 15.0f);
-	SpawnModel(TEXT("/Game/Art/Props/cardboard_box_01/cardboard_box_01_1k/StaticMeshes/cardboard_box_01_1k.cardboard_box_01_1k"), FVector(450, -670, 100), 1.0f, -20.0f);
-	SpawnModel(TEXT("/Game/Art/Props/plastic_crate_01/plastic_crate_01_1k/StaticMeshes/plastic_crate_01_1k.plastic_crate_01_1k"), FVector(-850, -500, 100), 1.0f, 40.0f);
-	SpawnModel(TEXT("/Game/Art/Props/trashbag/trashbag_1k/StaticMeshes/trashbag_1k.trashbag_1k"), FVector(-900, -650, 100));
-	SpawnModel(TEXT("/Game/Art/Props/metal_trash_can/metal_trash_can_1k/StaticMeshes/metal_trash_can.metal_trash_can"), FVector(850, -450, 100));
-	SpawnModel(TEXT("/Game/Art/Props/Shelf_01/Shelf_01_1k/StaticMeshes/Shelf_01_1k.Shelf_01_1k"), FVector(-150, -750, 100), 1.0f, 180.0f);
-
-
-	SpawnModel(TEXT("/Game/Art/Props/covered_car/covered_car_1k/StaticMeshes/covered_car.covered_car"), FVector(-950, -950, 100), 1.0f, 35.0f);
-	SpawnModel(TEXT("/Game/Art/Props/street_lamp_01/street_lamp_01_1k/StaticMeshes/street_lamp_01_1k.street_lamp_01_1k"), FVector(-1050, -450, 100), 1.0f, 0.0f, FVector2D(25.0f, 25.0f));
-	SpawnModel(TEXT("/Game/Art/Props/street_lamp_01/street_lamp_01_1k/StaticMeshes/street_lamp_01_1k.street_lamp_01_1k"), FVector(1050, -450, 100), 1.0f, 180.0f, FVector2D(25.0f, 25.0f));
-	// Chainlink fence L-shape behind store: back row + side row.
-	// Panel geometry comes from the imported mesh bounds, not a guessed
-	// 200cm step: width = 2*Extent.X (~93cm), and the mesh origin is
-	// offset from the panel centre, so each actor location compensates
-	// the rotated bounds origin. Spacing = panel width, bottom on the
-	// lot pad (Z=100), one yaw per row.
-	{
-		const TCHAR* FencePath = TEXT("/Game/Art/Props/modular_chainlink_fence/modular_chainlink_fence_1k/StaticMeshes/modular_chainlink_fence.modular_chainlink_fence");
-		UStaticMesh* FenceMesh = LoadObject<UStaticMesh>(nullptr, FencePath);
-		if (!FenceMesh)
-		{
-			UE_LOG(LogNightmareArt, Warning, TEXT("FENCE MISSING %s"), FencePath);
-		}
-		else
-		{
-			const FBoxSphereBounds B = FenceMesh->GetBounds();
-			const float PanelWidth = 2.0f * B.BoxExtent.X;
-			const float GroundZ = 100.0f;
-			const float BackY = 1150.0f;
-			const int32 BackCount = 17; // ~17*93cm spans the old +/-800 row
-			const int32 SideCount = 8;
-			UE_LOG(LogNightmareArt, Display,
-				TEXT("FENCE bounds origin=%s extent=%s panelWidth=%.2f height=%.2f back=%d side=%d"),
-				*B.Origin.ToString(), *B.BoxExtent.ToString(),
-				PanelWidth, 2.0f * B.BoxExtent.Z, BackCount, SideCount);
-			auto SpawnFencePanel = [&](const FVector& CentreXY, float Yaw, const TCHAR* Row, int32 Index)
-			{
-				const FVector RotatedOrigin = FRotator(0.0f, Yaw, 0.0f).RotateVector(
-					FVector(B.Origin.X, B.Origin.Y, 0.0f));
-				const FVector Loc(CentreXY.X - RotatedOrigin.X,
-					CentreXY.Y - RotatedOrigin.Y,
-					GroundZ - (B.Origin.Z - B.BoxExtent.Z));
-				AStaticMeshActor* Panel = World->SpawnActor<AStaticMeshActor>(
-					AStaticMeshActor::StaticClass(), Loc, FRotator(0.0f, Yaw, 0.0f));
-				if (!Panel) { return; }
-				UStaticMeshComponent* Comp = Panel->GetStaticMeshComponent();
-				Comp->SetMobility(EComponentMobility::Movable);
-				// Wire material is translucent and lacks the Nanite usage
-				// flag; Nanite rendering replaced it with the default
-				// opaque gray material (solid door-panel look).
-				Comp->SetForceDisableNanite(true);
-				Comp->SetStaticMesh(FenceMesh);
-				Comp->SetVisibility(true);
-				EnableBlockingCollision(Comp, true);
-				AddBoundsCollisionBox(Panel, FenceMesh->GetBounds());
-				Comp->MarkRenderStateDirty();
-				if (Index == 0)
-				{
-					UE_LOG(LogNightmareArt, Display,
-						TEXT("FENCE %s first centre=%s actor=%s worldOrigin=%s worldExtent=%s bottomZ=%.1f"),
-						Row, *CentreXY.ToString(), *Loc.ToString(),
-						*Comp->Bounds.Origin.ToString(), *Comp->Bounds.BoxExtent.ToString(),
-						Comp->Bounds.Origin.Z - Comp->Bounds.BoxExtent.Z);
-				}
-			};
-			for (int32 i = 0; i < BackCount; ++i)
-			{
-				const float X = (i - (BackCount - 1) * 0.5f) * PanelWidth;
-				SpawnFencePanel(FVector(X, BackY, 0.0f), 0.0f, TEXT("back"), i);
-			}
-			const float SideX = BackCount * 0.5f * PanelWidth;
-			for (int32 i = 0; i < SideCount; ++i)
-			{
-				const float Y = BackY - (i + 0.5f) * PanelWidth;
-				SpawnFencePanel(FVector(SideX, Y, 0.0f), 90.0f, TEXT("side"), i);
-			}
-		}
-	}
-	SpawnModel(TEXT("/Game/Art/Props/rollershutter_door/rollershutter_door_1k/StaticMeshes/rollershutter_door_graffiti.rollershutter_door_graffiti"), FVector(620, 120, 100), 1.0f, 180.0f);
-
-
-	// L4D2 grade: desaturated green-brown dusk, fog, vignette, grain.
+	// Dense moonlit fog is the user-approved baseline (PIE 2026-12-20:
+	// visibility about half a building, ~10m). The western-town batch
+	// silently thinned it to 0.012 for building readability and the
+	// user reported the fog gone (2026-12-23); restore the baseline.
 	AExponentialHeightFog* FogActor = nullptr;
 	for (TActorIterator<AExponentialHeightFog> It(World); It; ++It) { FogActor = *It; break; }
-	if (!FogActor) { FogActor = World->SpawnActor<AExponentialHeightFog>(AExponentialHeightFog::StaticClass(), FVector(0, 0, 100), FRotator::ZeroRotator); }
+	if (!FogActor)
+	{
+		FogActor = World->SpawnActor<AExponentialHeightFog>(
+			AExponentialHeightFog::StaticClass(), FVector(0, 0, GroundZ), FRotator::ZeroRotator);
+	}
 	if (FogActor)
 	{
 		if (UExponentialHeightFogComponent* Fog = FogActor->GetComponent())
 		{
-			FogActor->SetActorLocation(FVector(0,0,100)); Fog->SetFogDensity(0.50f);
-			Fog->SetStartDistance(0.0f);
+			FogActor->SetActorLocation(FVector(0, 0, GroundZ));
+			// Density stays at the user-approved 0.50 baseline.
+			// Layering (2026-12-23 ground-detail batch): a 2.5m
+			// clear bubble keeps near-ground detail readable, and
+			// height falloff makes the fog hug the ground so
+			// rooftops read as a thinner layer above it. Both are
+			// flagged for PIE judgement; density is untouched.
+			Fog->SetFogDensity(0.50f);
+			Fog->SetStartDistance(250.0f);
 			Fog->SetFogInscatteringColor(FLinearColor(0.45f, 0.52f, 0.58f));
-			Fog->SetFogHeightFalloff(0.001f);
-			Fog->SetFogMaxOpacity(1.0f); Fog->FogCutoffDistance = 0.0f; Fog->bEnableVolumetricFog = true; Fog->VolumetricFogExtinctionScale = 4.0f;
-			Fog->SetVisibility(true);
-			Fog->RegisterComponent();
-			Fog->MarkRenderStateDirty();
+			Fog->SetFogHeightFalloff(0.0035f);
+			Fog->SetFogMaxOpacity(1.0f);
+			Fog->FogCutoffDistance = 0.0f;
 			Fog->bEnableVolumetricFog = true;
+			Fog->VolumetricFogExtinctionScale = 4.0f;
+			Fog->SetVisibility(true);
+			Fog->MarkRenderStateDirty();
 			if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Fog")))
 			{
 				CVar->Set(1, ECVF_SetByCode);
 			}
-			UE_LOG(LogTemp, Warning, TEXT("ART FOG spawned density=%f"), Fog->FogDensity);
+			UE_LOG(LogNightmareArt, Display, TEXT("WESTERN fog density=%f"), Fog->FogDensity);
 		}
 	}
-	if (APostProcessVolume* PP = World->SpawnActor<APostProcessVolume>(APostProcessVolume::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator))
+	if (APostProcessVolume* PP = World->SpawnActor<APostProcessVolume>(
+		APostProcessVolume::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator))
 	{
 		PP->bUnbound = true;
 		FPostProcessSettings& S = PP->Settings;
@@ -573,84 +401,1754 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		S.bOverride_AutoExposureBias = true; S.AutoExposureBias = -0.6f;
 	}
 
-	// Hide graybox visuals, spawn replacement station meshes
-	for (TActorIterator<AActor> It(World); It; ++It) { if (It->GetActorLabel().StartsWith(TEXT("BP_GrayCube"))) { PaintedActors.Add(*It); } }
-	for (AActor* A : PaintedActors) { A->SetActorHiddenInGame(true); const FString* L = PaintedLabels.Find(A); const bool bEntrance = L && (L->Contains(TEXT("StoreWall_S_R")) || L->Contains(TEXT("StoreWindow"))); TArray<UPrimitiveComponent*> Prims; A->GetComponents<UPrimitiveComponent>(Prims); for (UPrimitiveComponent* Prim : Prims) { Prim->SetVisibility(false, true); Prim->SetHiddenInGame(true, true); if (bEntrance || !L) { Prim->SetCollisionEnabled(ECollisionEnabled::NoCollision); } } }
+	// ---- Spawn helpers ----------------------------------------------------
+	TMap<uint32, UMaterialInstanceDynamic*> MaterialCache;
+	auto GetMaterial = [&](const FLinearColor& Color) -> UMaterialInstanceDynamic*
 	{
-		IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
-		TArray<FAssetData> Assets;
-		AR.GetAssetsByPath(FName("/Game/Art/Props/bayou_station"), Assets, true);
-		int32 SpawnedStation = 0;
-		int32 BlockedStation = 0;
-		int32 PassThroughStation = 0;
-		for (const FAssetData& AD : Assets)
+		const uint32 Key = (uint32(FMath::Clamp(Color.R, 0.0f, 1.0f) * 255.0f) << 16)
+			| (uint32(FMath::Clamp(Color.G, 0.0f, 1.0f) * 255.0f) << 8)
+			| uint32(FMath::Clamp(Color.B, 0.0f, 1.0f) * 255.0f);
+		if (UMaterialInstanceDynamic** Found = MaterialCache.Find(Key))
 		{
-			if (AD.AssetClassPath.GetAssetName() != FName("StaticMesh")) { continue; }
-			UStaticMesh* Mesh = Cast<UStaticMesh>(AD.GetAsset());
-			if (!Mesh) { continue; }
-			FActorSpawnParameters Params; Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			AStaticMeshActor* A = World->SpawnActor<AStaticMeshActor>(FVector(0, 0, 100), FRotator(0, 0, 0), Params);
-			if (A)
-			{
-				UStaticMeshComponent* Comp = A->GetStaticMeshComponent();
-				Comp->SetMobility(EComponentMobility::Movable);
-				Comp->SetStaticMesh(Mesh);
-				Comp->SetVisibility(true);
-				if (IsStationPassThroughPart(Mesh))
-				{
-					// Door leaf / broken-window pane+shards / small
-					// fittings / road paint stay passable.
-					Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-					++PassThroughStation;
-					UE_LOG(LogNightmareArt, Display,
-						TEXT("ART STATION PASS-THROUGH %s extent=%s centreZ=%.0f"),
-						*Mesh->GetName(), *(Mesh->GetBounds().BoxExtent * 2.0f).ToCompactString(),
-						Mesh->GetBounds().Origin.Z);
-				}
-				else
-				{
-					EnableBlockingCollision(Comp, true);
-					AddBoundsCollisionBox(A, Mesh->GetBounds());
-					++BlockedStation;
-				}
-				++SpawnedStation;
-			}
+			return *Found;
 		}
-		UE_LOG(LogTemp, Log, TEXT("ART STATION spawned=%d assets=%d blocked=%d passThrough=%d"),
-			SpawnedStation, Assets.Num(), BlockedStation, PassThroughStation);
+		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(BaseMaterial, this);
+		Mid->SetVectorParameterValue(TEXT("Color"), Color);
+		MaterialCache.Add(Key, Mid);
+		return Mid;
+	};
+	UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	UStaticMesh* SphereMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	UStaticMesh* CylinderMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	UStaticMesh* ConeMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cone.Cone"));
+	if (!CubeMesh || !SphereMesh || !CylinderMesh || !ConeMesh)
+	{
+		UE_LOG(LogNightmareArt, Warning, TEXT("WESTERN PASS skipped: basic shape meshes missing"));
+		return;
 	}
 
-	// Canopy underside lights so the pump area reads at dusk.
-	for (const FVector& LightLoc : { FVector(-450, -200, 520), FVector(450, -200, 520), FVector(0, -650, 520), FVector(0, 250, 520) })
+	// Primitive with explicit size in cm (basic shapes are 100cm).
+	auto SpawnPrim = [&](UStaticMesh* Mesh, const FVector& Loc, const FVector& SizeCm,
+		const FLinearColor& Color, const FRotator& Rot, bool bBlock, bool bVisible = true)
+		-> AStaticMeshActor*
 	{
-		if (APointLight* CanopyLight = World->SpawnActor<APointLight>(APointLight::StaticClass(), LightLoc, FRotator::ZeroRotator))
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AStaticMeshActor* A = World->SpawnActor<AStaticMeshActor>(Loc, Rot, P);
+		if (!A)
 		{
-			if (UPointLightComponent* Light = Cast<UPointLightComponent>(CanopyLight->GetLightComponent()))
+			return nullptr;
+		}
+		UStaticMeshComponent* Comp = A->GetStaticMeshComponent();
+		Comp->SetMobility(EComponentMobility::Movable);
+		Comp->SetStaticMesh(Mesh);
+		Comp->SetMaterial(0, GetMaterial(Color));
+		A->SetActorScale3D(SizeCm / 100.0f);
+		Comp->SetVisibility(bVisible);
+		Comp->SetHiddenInGame(!bVisible);
+		// Perf (2026-12-23 profile: draw-thread bound, 831 draws):
+		// small dressing does not cast into the virtual shadow map
+		// and nothing occludes; fog hides beyond ~15m in gameplay.
+		Comp->SetCastShadow(SizeCm.GetMax() > 260.0f);
+		Comp->bUseAsOccluder = false;
+		Comp->bAffectDistanceFieldLighting = false;
+		Comp->SetCachedMaxDrawDistance(22000.0f);
+		if (bBlock)
+		{
+			EnableBlockingCollision(Comp, false);
+		}
+		else
+		{
+			DisableCollision(Comp);
+		}
+		return A;
+	};
+	auto SpawnBox = [&](const FVector& Loc, const FVector& SizeCm,
+		const FLinearColor& Color, bool bBlock = true, const FRotator& Rot = FRotator::ZeroRotator)
+		-> AStaticMeshActor*
+	{
+		return SpawnPrim(CubeMesh, Loc, SizeCm, Color, Rot, bBlock);
+	};
+
+	// Fab / imported model by local path only. Missing assets degrade
+	// to a log line and a false return so callers can fall back to
+	// code-built western geometry; nothing here is committed.
+	TSet<FString> MissingLogged;
+	auto SpawnModel = [&](const TCHAR* MeshPath, const FVector& Loc, float Scale,
+		float Yaw, bool bBlock) -> bool
+	{
+		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
+		if (!Mesh)
+		{
+			if (!MissingLogged.Contains(MeshPath))
 			{
-				Light->SetLightColor(FLinearColor(1.0f, 0.85f, 0.62f));
-				Light->SetIntensity(25000.0f);
-				Light->SetAttenuationRadius(2000.0f);
+				MissingLogged.Add(MeshPath);
+				UE_LOG(LogNightmareArt, Warning,
+					TEXT("WESTERN MISSING %s (fallback geometry)"), MeshPath);
+			}
+			return false;
+		}
+		FVector SpawnLoc = Loc;
+		SpawnLoc.Z -= (Mesh->GetBounds().Origin.Z - Mesh->GetBounds().BoxExtent.Z) * Scale;
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AStaticMeshActor* Prop = World->SpawnActor<AStaticMeshActor>(
+			SpawnLoc, FRotator(0.0f, Yaw, 0.0f), P);
+		if (!Prop)
+		{
+			return false;
+		}
+		UStaticMeshComponent* Comp = Prop->GetStaticMeshComponent();
+		Comp->SetMobility(EComponentMobility::Movable);
+		Comp->SetStaticMesh(Mesh);
+		Comp->SetVisibility(true);
+		Comp->bUseAsOccluder = false;
+		Comp->SetCachedMaxDrawDistance(30000.0f);
+		Prop->SetActorScale3D(FVector(Scale));
+		if (bBlock)
+		{
+			EnableBlockingCollision(Comp, true);
+			AddBoundsCollisionBox(Prop, Mesh->GetBounds());
+		}
+		else
+		{
+			DisableCollision(Comp);
+		}
+		return true;
+	};
+
+	// Instanced scatter: one draw call per mesh type, no shadow, no
+	// collision. Used for ground detail (stains/ruts/footprints/
+	// gravel/scrub) and the distant backdrop ring alike.
+	auto SpawnISM = [&](const TCHAR* MeshPath, const TArray<FTransform>& Xforms,
+		UMaterialInterface* OverrideMat = nullptr,
+		float MaxDrawDistance = 40000.0f) -> int32
+	{
+		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
+		if (!Mesh || Xforms.Num() == 0)
+		{
+			UE_LOG(LogNightmareArt, Warning, TEXT("WESTERN ISM missing %s"), MeshPath);
+			return 0;
+		}
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AActor* Holder = World->SpawnActor<AActor>(FVector::ZeroVector, FRotator::ZeroRotator, P);
+		UInstancedStaticMeshComponent* ISM = NewObject<UInstancedStaticMeshComponent>(Holder);
+		ISM->SetMobility(EComponentMobility::Movable);
+		ISM->SetStaticMesh(Mesh);
+		if (OverrideMat)
+		{
+			ISM->SetMaterial(0, OverrideMat);
+		}
+		ISM->SetCastShadow(false);
+		ISM->bUseAsOccluder = false;
+		ISM->bAffectDistanceFieldLighting = false;
+		ISM->SetCachedMaxDrawDistance(MaxDrawDistance);
+		DisableCollision(ISM);
+		Holder->AddInstanceComponent(ISM);
+		ISM->RegisterComponent();
+		for (const FTransform& Xf : Xforms)
+		{
+			ISM->AddInstance(Xf, true);
+		}
+		return Xforms.Num();
+	};
+
+	auto SpawnWarmLight = [&](const FVector& Loc, float Intensity, float Radius)
+	{
+		if (APointLight* LightActor = World->SpawnActor<APointLight>(
+			APointLight::StaticClass(), Loc, FRotator::ZeroRotator))
+		{
+			if (UPointLightComponent* Light =
+				Cast<UPointLightComponent>(LightActor->GetLightComponent()))
+			{
+				Light->SetLightColor(FLinearColor(1.0f, 0.72f, 0.42f));
+				Light->SetIntensity(Intensity);
+				Light->SetAttenuationRadius(Radius);
+				Light->SetCastShadows(false);
 			}
 		}
-	}
+	};
 
-	// Original fictional signage text on the tall sign board.
-	auto SpawnSignText = [&](const FString& Text, const FVector& Loc, float Size, const FColor& Color)
+	// Painted wooden-sign lettering: warm cream, no glow.
+	auto SpawnSignText = [&](const FString& Text, const FVector& Loc, float Size,
+		float Yaw = -90.0f)
 	{
 		if (ATextRenderActor* Sign = World->SpawnActor<ATextRenderActor>(
-			ATextRenderActor::StaticClass(), Loc, FRotator(0.0f, -90.0f, 0.0f)))
+			ATextRenderActor::StaticClass(), Loc, FRotator(0.0f, Yaw, 0.0f)))
 		{
 			UTextRenderComponent* Comp = Sign->GetTextRender();
 			Comp->SetText(FText::FromString(Text));
 			Comp->SetWorldSize(Size);
-			Comp->SetTextRenderColor(Color);
+			Comp->SetTextRenderColor(FColor(232, 214, 178));
 			Comp->SetHorizontalAlignment(EHTA_Center);
 			Comp->SetVerticalAlignment(EVRTA_TextCenter);
 		}
 	};
-	SpawnSignText(TEXT("BAYOU GAS"), FVector(900, -230, 780), 90.0f, FColor(240, 230, 200));
-	SpawnSignText(TEXT("EAT  •  ICE  •  BAIT"), FVector(900, -230, 720), 42.0f, FColor(255, 170, 90));
-	SpawnSignText(TEXT("3.49"), FVector(900, -230, 670), 64.0f, FColor(120, 255, 170));
 
-	UE_LOG(LogNightmareArt, Display, TEXT("ART PASS applied painted=%d"), Painted);
+	// Western timber palette.
+	const FLinearColor Sand(0.30f, 0.23f, 0.15f);
+	const FLinearColor DirtStreet(0.26f, 0.19f, 0.12f);
+	const FLinearColor DirtRut(0.17f, 0.12f, 0.08f);
+	const FLinearColor WoodWall(0.36f, 0.25f, 0.15f);
+	const FLinearColor WoodWallAlt(0.32f, 0.22f, 0.13f);
+	const FLinearColor WoodDark(0.22f, 0.15f, 0.09f);
+	const FLinearColor WoodTrim(0.52f, 0.42f, 0.28f);
+	const FLinearColor WoodRoof(0.18f, 0.13f, 0.09f);
+	const FLinearColor BoardwalkWood(0.34f, 0.24f, 0.15f);
+	const FLinearColor WindowDark(0.05f, 0.08f, 0.11f);
+	const FLinearColor RockGrey(0.32f, 0.29f, 0.26f);
+	const FLinearColor CactusGreen(0.16f, 0.32f, 0.18f);
+	const FLinearColor ScrubOlive(0.20f, 0.26f, 0.13f);
+	const FLinearColor HayTan(0.55f, 0.44f, 0.24f);
+
+	// ---- 3. Ground, dirt street, boardwalk ------------------------------
+	// Textured ground zones (2026-12-23, user: no plain surfaces).
+	// Reference method (L4D2 Chernobyl campaign page): layered ground
+	// breakup -- soil / road / paths / vegetation -- and a distant
+	// silhouette ring, borrowing the method, not any asset. Materials:
+	// local WesterTown soil/terrace instances (Fab, local only) with
+	// CC0 ambientCG asphalt/concrete fallbacks, flat colour last.
+	auto LoadMat = [](const TCHAR* Path) -> UMaterialInterface*
+	{
+		return LoadObject<UMaterialInterface>(nullptr, Path);
+	};
+	// World-space procedural ground (2026-12-23 fix): the WesterTown
+	// soil/asphalt instances on huge scaled cubes showed obvious
+	// checkerboard tiling in PIE, and the dry-grass turf was too dark
+	// to see. These materials sample noise in world XY (no UVs, no
+	// tiling, no checker) and bake dry-grass tint into the soil.
+	// WesterTown/CC0 stay as fallbacks only.
+	UMaterialInterface* SoilWorld = LoadMat(TEXT("/Game/Art/Materials/M_GroundSoilWorld.M_GroundSoilWorld"));
+	UMaterialInterface* StreetWorld = LoadMat(TEXT("/Game/Art/Materials/M_GroundStreetWorld.M_GroundStreetWorld"));
+	UMaterialInterface* PathWorld = LoadMat(TEXT("/Game/Art/Materials/M_GroundPathWorld.M_GroundPathWorld"));
+	UMaterialInterface* WoodWorld = LoadMat(TEXT("/Game/Art/Materials/M_GroundWoodWorld.M_GroundWoodWorld"));
+	UMaterialInterface* SoilDesert = LoadMat(TEXT("/Game/WesterTown/Materials/Nature/Ground/MI_Soil_Desert.MI_Soil_Desert"));
+	UMaterialInterface* Soil = LoadMat(TEXT("/Game/WesterTown/Materials/Nature/Ground/MI_Soil.MI_Soil"));
+	UMaterialInterface* Terrace = LoadMat(TEXT("/Game/WesterTown/Materials/Structure/Exterior/M_Building_Terrace.M_Building_Terrace"));
+	UMaterialInterface* Asphalt = LoadMat(TEXT("/Game/Art/Materials/M_Asphalt025C.M_Asphalt025C"));
+	UMaterialInterface* Concrete = LoadMat(TEXT("/Game/Art/Materials/M_Concrete034.M_Concrete034"));
+	UMaterialInterface* SoilMat = SoilWorld ? SoilWorld : (SoilDesert ? SoilDesert : Concrete);
+	UMaterialInterface* StreetMat = StreetWorld ? StreetWorld : (Asphalt ? Asphalt : Soil);
+	UMaterialInterface* PathMat = PathWorld ? PathWorld : Soil;
+	auto SpawnGround = [&](const FVector& Loc, const FVector& SizeCm,
+		UMaterialInterface* Mat, const FLinearColor& Fallback, bool bBlock = true)
+	{
+		AStaticMeshActor* A = SpawnBox(Loc, SizeCm, Fallback, bBlock);
+		if (A && Mat)
+		{
+			A->GetStaticMeshComponent()->SetMaterial(0, Mat);
+			A->GetStaticMeshComponent()->SetCastShadow(false);
+			A->GetStaticMeshComponent()->bAffectDistanceFieldLighting = false;
+		}
+		return A;
+	};
+	// Far desert sheet: covers the level checkerboard to the horizon
+	// so no plain/blank surface shows past the fence (fog + backdrop
+	// ring sit on it). Top just under the play ground.
+	SpawnGround(FVector(0.0f, 300.0f, GroundZ - 16.0f),
+		FVector(34000.0f, 30000.0f, 20.0f), SoilMat, Sand, false);
+	// Play-area desert soil.
+	SpawnGround(FVector(0.0f, 300.0f, GroundZ - 10.0f),
+		FVector(7600.0f, 6400.0f, 20.0f), SoilMat, Sand);
+	// Main street: worn asphalt/dirt road surface, east-west.
+	SpawnGround(FVector(0.0f, Layout::StreetCentreY, GroundZ),
+		FVector(Layout::PlayHalfExtentX * 2.0f, Layout::StreetWidthY, 8.0f),
+		StreetMat, DirtStreet);
+	for (const float RutY : { -980.0f, -620.0f })
+	{
+		SpawnGround(FVector(0.0f, RutY, GroundZ + 5.0f),
+			FVector(Layout::PlayHalfExtentX * 2.0f, 38.0f, 2.0f), PathMat, DirtRut, false);
+	}
+	// Boardwalk planks with terrace wood material; top 8cm over dirt.
+	for (float X = -2484.0f; X <= 2484.0f; X += 92.0f)
+	{
+		SpawnGround(FVector(X, Layout::BoardwalkCentreY, GroundZ + 4.0f),
+			FVector(86.0f, Layout::BoardwalkWidthY, 8.0f), WoodWorld,
+			(FMath::RoundToInt(X) / 92) % 2 == 0 ? BoardwalkWood : WoodWallAlt);
+	}
+	SpawnBox(FVector(0.0f, Layout::BoardwalkCentreY - Layout::BoardwalkWidthY * 0.5f, GroundZ + 2.0f),
+		FVector(5100.0f, 16.0f, 12.0f), WoodDark);
+	// Backyard soil strip + dirt paths (alley, backyard facilities).
+	SpawnGround(FVector(0.0f, 2050.0f, GroundZ + 1.0f),
+		FVector(5400.0f, 900.0f, 4.0f), SoilMat, DirtStreet, false);
+	SpawnGround(FVector(100.0f, 675.0f, GroundZ + 2.0f),
+		FVector(440.0f, 2250.0f, 4.0f), PathMat, DirtStreet, false);
+	SpawnGround(FVector(0.0f, 1800.0f, GroundZ + 2.0f),
+		FVector(5000.0f, 260.0f, 4.0f), PathMat, DirtStreet, false);
+	UE_LOG(LogNightmareArt, Display,
+		TEXT("WESTERN ground materials soilWorld=%d streetWorld=%d pathWorld=%d woodWorld=%d soilDesert=%d soil=%d terrace=%d asphalt=%d concrete=%d"),
+		SoilWorld ? 1 : 0, StreetWorld ? 1 : 0, PathWorld ? 1 : 0, WoodWorld ? 1 : 0,
+		SoilDesert ? 1 : 0, Soil ? 1 : 0, Terrace ? 1 : 0, Asphalt ? 1 : 0, Concrete ? 1 : 0);
+
+	// ---- 3b. Ground detail: stains, ruts, footprints, puddles, gravel --
+	// Near-ground breakup so the floor reads as a game surface in fog
+	// (2026-12-23 user batch): high-contrast damp stains and pale dust
+	// drifts, wagon ruts, footprint trails, reflective puddles, and
+	// gravel/scrub ISM scatter. Materials are original procedural
+	// (Scripts/import_ground_detail_materials.py); missing materials
+	// degrade to no detail layer, never to plain-colour discs.
+	{
+		UMaterialInterface* StainMat = LoadMat(TEXT("/Game/Art/Materials/M_GroundStain.M_GroundStain"));
+		UMaterialInterface* DustMat = LoadMat(TEXT("/Game/Art/Materials/M_GroundDust.M_GroundDust"));
+		UMaterialInterface* PuddleMat = LoadMat(TEXT("/Game/Art/Materials/M_GroundPuddle.M_GroundPuddle"));
+		UMaterialInterface* StainDecalMat = LoadMat(TEXT("/Game/Art/Materials/M_GroundStainDecal.M_GroundStainDecal"));
+		UMaterialInterface* TurfMat = LoadMat(TEXT("/Game/Art/Materials/M_DryGrassTurf.M_DryGrassTurf"));
+		FRandomStream DetailRng(20261224);
+		auto FlatXf = [](float X, float Y, float Z, float SizeX, float SizeY, float Yaw) {
+			return FTransform(FRotator(0.0f, Yaw, 0.0f), FVector(X, Y, Z),
+				FVector(SizeX / 100.0f, SizeY / 100.0f, 1.0f));
+		};
+		// Scatter zones: street, south apron, alley, backyard.
+		auto ZonePoint = [&]() -> FVector2D {
+			switch (DetailRng.RandRange(0, 3))
+			{
+			case 0: return FVector2D(DetailRng.FRandRange(-2600.0f, 2600.0f),
+				DetailRng.FRandRange(-1250.0f, -350.0f));
+			case 1: return FVector2D(DetailRng.FRandRange(-2600.0f, 2600.0f),
+				DetailRng.FRandRange(-1650.0f, -1300.0f));
+			case 2: return FVector2D(DetailRng.FRandRange(-250.0f, 450.0f),
+				DetailRng.FRandRange(-300.0f, 1650.0f));
+			default: return FVector2D(DetailRng.FRandRange(-2600.0f, 2600.0f),
+				DetailRng.FRandRange(1700.0f, 2400.0f));
+			}
+		};
+		int32 DetailCount = 0;
+		if (StainMat)
+		{
+			TArray<FTransform> Stains;
+			for (int32 i = 0; i < 80; ++i)
+			{
+				const FVector2D P = ZonePoint();
+				const float S = DetailRng.FRandRange(180.0f, 560.0f);
+				Stains.Add(FlatXf(P.X, P.Y, GroundZ + 6.0f + (i % 5),
+					S, S * DetailRng.FRandRange(0.55f, 1.0f),
+					DetailRng.FRandRange(0.0f, 360.0f)));
+			}
+			DetailCount += SpawnISM(TEXT("/Engine/BasicShapes/Plane.Plane"),
+				Stains, StainMat, 9000.0f);
+		}
+		if (DustMat)
+		{
+			TArray<FTransform> Dust;
+			for (int32 i = 0; i < 60; ++i)
+			{
+				const FVector2D P = ZonePoint();
+				const float S = DetailRng.FRandRange(220.0f, 640.0f);
+				Dust.Add(FlatXf(P.X, P.Y, GroundZ + 5.0f + (i % 4),
+					S, S * DetailRng.FRandRange(0.5f, 0.9f),
+					DetailRng.FRandRange(0.0f, 360.0f)));
+			}
+			DetailCount += SpawnISM(TEXT("/Engine/BasicShapes/Plane.Plane"),
+				Dust, DustMat, 9000.0f);
+		}
+		if (TurfMat)
+		{
+			// Dry grass turf: dense overlapping patches paving the
+			// non-street ground (south apron, building fronts, alley
+			// edges, backyard) so soil never reads as plain surface.
+			// One ISM draw; radial alpha edges blend patch to patch.
+			TArray<FTransform> Turf;
+			for (int32 i = 0; i < 500; ++i)
+			{
+				FVector2D P;
+				switch (DetailRng.RandRange(0, 4))
+				{
+				case 0: case 4: P = FVector2D(DetailRng.FRandRange(-2650.0f, 2650.0f),
+					DetailRng.FRandRange(-1720.0f, -1180.0f)); break;
+				case 1: P = FVector2D(DetailRng.FRandRange(-2650.0f, 2650.0f),
+					DetailRng.FRandRange(-340.0f, 150.0f)); break;
+				case 2: P = FVector2D(DetailRng.FRandRange(-2650.0f, 2650.0f),
+					DetailRng.FRandRange(1680.0f, 2450.0f)); break;
+				default: P = FVector2D(
+					DetailRng.FRandRange(0.0f, 1.0f) < 0.5f
+						? DetailRng.FRandRange(-2650.0f, -350.0f)
+						: DetailRng.FRandRange(550.0f, 2650.0f),
+					DetailRng.FRandRange(150.0f, 1680.0f)); break;
+				}
+				const float S = DetailRng.FRandRange(220.0f, 460.0f);
+				Turf.Add(FlatXf(P.X, P.Y, GroundZ + 7.0f + (i % 3) * 1.5f,
+					S, S * DetailRng.FRandRange(0.6f, 1.0f),
+					DetailRng.FRandRange(0.0f, 360.0f)));
+			}
+			DetailCount += SpawnISM(TEXT("/Engine/BasicShapes/Plane.Plane"),
+				Turf, TurfMat, 9000.0f);
+			// Standing dry scrub clumps (Fab bush at tuft scale)
+			// give the turf height/silhouette in fog. (Squashed
+			// straw cones were tried 2026-12-23 and read as party
+			// hats in capture; removed.)
+			TArray<FTransform> Clumps;
+			for (int32 i = 0; i < 500; ++i)
+			{
+				FVector2D P;
+				switch (DetailRng.RandRange(0, 3))
+				{
+				case 0: P = FVector2D(DetailRng.FRandRange(-2650.0f, 2650.0f),
+					DetailRng.FRandRange(-1720.0f, -1200.0f)); break;
+				case 1: P = FVector2D(DetailRng.FRandRange(-2650.0f, 2650.0f),
+					DetailRng.FRandRange(-380.0f, 150.0f)); break;
+				case 2: P = FVector2D(DetailRng.FRandRange(-2650.0f, 2650.0f),
+					DetailRng.FRandRange(1680.0f, 2450.0f)); break;
+				default: P = FVector2D(
+					DetailRng.FRandRange(0.0f, 1.0f) < 0.5f
+						? DetailRng.FRandRange(-2650.0f, -350.0f)
+						: DetailRng.FRandRange(550.0f, 2650.0f),
+					DetailRng.FRandRange(150.0f, 1680.0f)); break;
+				}
+				const float S = DetailRng.FRandRange(0.22f, 0.48f);
+				Clumps.Add(FTransform(
+					FRotator(0.0f, DetailRng.FRandRange(0.0f, 360.0f), 0.0f),
+					FVector(P.X, P.Y, GroundZ + 2.0f), FVector(S)));
+			}
+			DetailCount += SpawnISM(TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Fol_Bush_1.SM_Fol_Bush_1"),
+				Clumps, nullptr, 9000.0f);
+		}
+		if (StainMat)
+		{
+			// Wagon ruts: segmented dark lines along the street and
+			// the alley, jittered so they read as worn tracks.
+			TArray<FTransform> Ruts;
+			for (const float RutY : { -980.0f, -620.0f })
+			{
+				for (float X = -2500.0f; X <= 2500.0f; X += 400.0f)
+				{
+					Ruts.Add(FlatXf(X + DetailRng.FRandRange(-40.0f, 40.0f),
+						RutY + DetailRng.FRandRange(-14.0f, 14.0f), GroundZ + 11.0f,
+						390.0f, 48.0f, DetailRng.FRandRange(-2.0f, 2.0f)));
+				}
+			}
+			for (const float RutX : { 10.0f, 190.0f })
+			{
+				for (float Y = -250.0f; Y <= 1600.0f; Y += 400.0f)
+				{
+					Ruts.Add(FlatXf(RutX + DetailRng.FRandRange(-12.0f, 12.0f),
+						Y, GroundZ + 11.0f, 390.0f, 44.0f,
+						90.0f + DetailRng.FRandRange(-2.0f, 2.0f)));
+				}
+			}
+			// Footprint trails: spawn to boardwalk, alley north,
+			// backyard east-west. Alternating lateral offset.
+			TArray<FTransform> Prints;
+			auto Trail = [&](FVector2D From, FVector2D To) {
+				const FVector2D Dir = (To - From).GetSafeNormal();
+				const FVector2D Side(-Dir.Y, Dir.X);
+				const float Len = (To - From).Size();
+				const float Yaw = FMath::RadiansToDegrees(FMath::Atan2(Dir.Y, Dir.X));
+				for (float D = 0.0f, Step = 0.0f; D < Len; D += 78.0f, Step += 1.0f)
+				{
+					const FVector2D P = From + Dir * D
+						+ Side * ((int32(Step) % 2 == 0) ? 17.0f : -17.0f);
+					Prints.Add(FlatXf(P.X, P.Y, GroundZ + 12.0f, 36.0f, 16.0f,
+						Yaw + DetailRng.FRandRange(-7.0f, 7.0f)));
+				}
+			};
+			Trail(FVector2D(0.0f, -1450.0f), FVector2D(-120.0f, -320.0f));
+			Trail(FVector2D(100.0f, -280.0f), FVector2D(60.0f, 1580.0f));
+			Trail(FVector2D(-1900.0f, 1850.0f), FVector2D(1700.0f, 1920.0f));
+			Trail(FVector2D(-1500.0f, -700.0f), FVector2D(1500.0f, -860.0f));
+			DetailCount += SpawnISM(TEXT("/Engine/BasicShapes/Plane.Plane"),
+				Ruts, StainMat, 9000.0f);
+			DetailCount += SpawnISM(TEXT("/Engine/BasicShapes/Plane.Plane"),
+				Prints, StainMat, 7000.0f);
+		}
+		if (PuddleMat)
+		{
+			// Reflective puddles sitting in the ruts and yard low
+			// spots, each over a larger damp halo.
+			TArray<FTransform> Puddles;
+			TArray<FTransform> Halos;
+			const FVector2D Spots[] = {
+				{ -1750.0f, -970.0f }, { -820.0f, -640.0f }, { 240.0f, -990.0f },
+				{ 1180.0f, -610.0f }, { 2050.0f, -960.0f }, { 90.0f, 420.0f },
+				{ 40.0f, 1180.0f }, { -1250.0f, 1980.0f }, { 720.0f, 1880.0f },
+				{ 1620.0f, 2150.0f }, { -420.0f, -1420.0f }, { 900.0f, -1480.0f },
+			};
+			for (const FVector2D& Spot : Spots)
+			{
+				const float D = DetailRng.FRandRange(230.0f, 420.0f);
+				Puddles.Add(FTransform(
+					FRotator(0.0f, DetailRng.FRandRange(0.0f, 360.0f), 0.0f),
+					FVector(Spot.X, Spot.Y, GroundZ + 7.0f),
+					FVector(D / 100.0f, D * 0.68f / 100.0f, 0.02f)));
+				if (StainMat)
+				{
+					Halos.Add(FlatXf(Spot.X, Spot.Y, GroundZ + 6.0f,
+						D * 1.7f, D * 1.2f, DetailRng.FRandRange(0.0f, 360.0f)));
+				}
+			}
+			if (Halos.Num() > 0)
+			{
+				DetailCount += SpawnISM(TEXT("/Engine/BasicShapes/Plane.Plane"),
+					Halos, StainMat, 9000.0f);
+			}
+			DetailCount += SpawnISM(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"),
+				Puddles, PuddleMat, 9000.0f);
+		}
+		if (StainDecalMat)
+		{
+			// Hero decals at door fronts / well / barrels: true
+			// projected decals wrap the boardwalk edge and props.
+			int32 Decals = 0;
+			const FVector2D HeroSpots[] = {
+				{ -1100.0f, -300.0f }, { 1150.0f, -300.0f }, { -450.0f, 1980.0f },
+				{ -2050.0f, -450.0f }, { 2000.0f, -460.0f }, { 100.0f, -380.0f },
+				{ -1600.0f, 2050.0f }, { 1500.0f, 1800.0f },
+			};
+			for (const FVector2D& Spot : HeroSpots)
+			{
+				FActorSpawnParameters P;
+				P.SpawnCollisionHandlingOverride =
+					ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+				if (ADecalActor* Decal = World->SpawnActor<ADecalActor>(
+					FVector(Spot.X, Spot.Y, GroundZ + 60.0f),
+					FRotator(-90.0f, DetailRng.FRandRange(0.0f, 360.0f), 0.0f), P))
+				{
+					Decal->SetDecalMaterial(StainDecalMat);
+					const float S = DetailRng.FRandRange(320.0f, 520.0f);
+					Decal->GetDecal()->DecalSize = FVector(90.0f, S, S * 0.75f);
+					Decal->GetDecal()->SortOrder = 2;
+					++Decals;
+				}
+			}
+			DetailCount += Decals;
+		}
+		// Gravel + scrub tufts hugging fence lines, street edges and
+		// building fronts (ZBrush rock cluster at pebble scale, Fab
+		// bush at tuft scale; both instanced, no collision/shadow).
+		{
+			TArray<FTransform> Gravel;
+			TArray<FTransform> Tufts;
+			for (int32 i = 0; i < 300; ++i)
+			{
+				const FVector2D P = ZonePoint();
+				const float S = DetailRng.FRandRange(0.025f, 0.06f);
+				Gravel.Add(FTransform(
+					FRotator(0.0f, DetailRng.FRandRange(0.0f, 360.0f), 0.0f),
+					FVector(P.X, P.Y, GroundZ + 2.0f), FVector(S)));
+			}
+			for (int32 i = 0; i < 240; ++i)
+			{
+				FVector2D P;
+				switch (DetailRng.RandRange(0, 2))
+				{
+				case 0: P = FVector2D(DetailRng.FRandRange(-2650.0f, 2650.0f),
+					DetailRng.FRandRange(-1720.0f, -1580.0f)); break;
+				case 1: P = FVector2D(DetailRng.FRandRange(-2650.0f, 2650.0f),
+					DetailRng.FRandRange(2380.0f, 2520.0f)); break;
+				default: P = FVector2D(
+					DetailRng.FRandRange(0.0f, 1.0f) < 0.5f
+						? DetailRng.FRandRange(-2680.0f, -2540.0f)
+						: DetailRng.FRandRange(2540.0f, 2680.0f),
+					DetailRng.FRandRange(-1600.0f, 2400.0f)); break;
+				}
+				const float S = DetailRng.FRandRange(0.3f, 0.65f);
+				Tufts.Add(FTransform(
+					FRotator(0.0f, DetailRng.FRandRange(0.0f, 360.0f), 0.0f),
+					FVector(P.X, P.Y, GroundZ), FVector(S)));
+			}
+			DetailCount += SpawnISM(TEXT("/Game/Art/Terrain/SM_ZB_RockCluster.SM_ZB_RockCluster"),
+				Gravel, nullptr, 8000.0f);
+			DetailCount += SpawnISM(TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Fol_Bush_1.SM_Fol_Bush_1"),
+				Tufts, nullptr, 8000.0f);
+			// ZBrush ground motifs (2026-12-23 batch, DynaMesh
+			// sculpt): gravel clusters half-buried at edges, cracked
+			// earth slabs breaking street/yard surfaces. OBJ origin
+			// sits above the mesh (export Y flip), hence the Z lift
+			// proportional to scale. Missing import degrades to a
+			// log line via SpawnISM.
+			TArray<FTransform> ZbGravel;
+			TArray<FTransform> ZbCracked;
+			for (int32 i = 0; i < 70; ++i)
+			{
+				const FVector2D P = ZonePoint();
+				const float S = DetailRng.FRandRange(0.3f, 0.55f);
+				ZbGravel.Add(FTransform(
+					FRotator(0.0f, DetailRng.FRandRange(0.0f, 360.0f), 0.0f),
+					FVector(P.X, P.Y, GroundZ + 48.0f * S), FVector(S)));
+			}
+			for (int32 i = 0; i < 46; ++i)
+			{
+				const FVector2D P = ZonePoint();
+				const float S = DetailRng.FRandRange(0.45f, 0.8f);
+				ZbCracked.Add(FTransform(
+					FRotator(0.0f, DetailRng.FRandRange(0.0f, 360.0f), 0.0f),
+					FVector(P.X, P.Y, GroundZ + 36.0f * S), FVector(S)));
+			}
+			DetailCount += SpawnISM(TEXT("/Game/Art/Terrain/SM_ZB_GravelCluster.SM_ZB_GravelCluster"),
+				ZbGravel, nullptr, 8000.0f);
+			DetailCount += SpawnISM(TEXT("/Game/Art/Terrain/SM_ZB_CrackedEarthSlab.SM_ZB_CrackedEarthSlab"),
+				ZbCracked, nullptr, 8000.0f);
+		}
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("WESTERN ground detail instances=%d stain=%d dust=%d puddle=%d decal=%d turf=%d"),
+			DetailCount, StainMat ? 1 : 0, DustMat ? 1 : 0,
+			PuddleMat ? 1 : 0, StainDecalMat ? 1 : 0, TurfMat ? 1 : 0);
+	}
+
+	// ---- 4. The two buildings ---------------------------------------------
+	// Fab blueprint building, made enterable:
+	//  - door / gate leaves are hidden and stripped of collision, so
+	//    the doorway is open with no leaf blocking it;
+	//  - building-sized invisible collision volumes are disabled (they
+	//    would seal the interior), walls block via complex-as-simple
+	//    mesh collision instead;
+	//  - authored collision is otherwise respected: structural meshes
+	//    that shipped with no collision are made blocking, decor that
+	//    shipped pass-through (rugs, curtains) stays pass-through;
+	//  - furniture standing in the door corridor loses collision so
+	//    the entry path can never be sealed by dressing.
+	auto SpawnBuildingBlueprint = [&](const TCHAR* ClassPath, const FVector& Centre,
+		const TCHAR* Label, float Scale = 1.0f) -> bool
+	{
+		UClass* Cls = LoadClass<AActor>(nullptr, ClassPath);
+		if (!Cls)
+		{
+			UE_LOG(LogNightmareArt, Warning,
+				TEXT("WESTERN MISSING building %s (%s), using fallback"), ClassPath, Label);
+			return false;
+		}
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		// Pack facades face -Y at yaw 0: south, onto the street.
+		AActor* Building = World->SpawnActor<AActor>(Cls, Centre, FRotator::ZeroRotator, P);
+		if (!Building)
+		{
+			UE_LOG(LogNightmareArt, Warning,
+				TEXT("WESTERN building spawn failed %s (%s)"), ClassPath, Label);
+			return false;
+		}
+		// Mobility warning fix (PIE 2026-12-23: BP_B_Hotel_C_0 /
+		// BP_B_CommonHouse1_C_0 DefaultSceneRoot must be Movable):
+		// the pack roots ship Static, and we scale/teleport the actor
+		// right after spawn. Set the root Movable FIRST, before any
+		// transform change; every primitive is set Movable below.
+		if (USceneComponent* Root = Building->GetRootComponent())
+		{
+			Root->SetMobility(EComponentMobility::Movable);
+		}
+		// Uniform scale about the actor origin (its ground point, so
+		// the floor stays on GroundZ). The Hotel now spawns at native
+		// 1.0 scale in the doubled venue (was 0.86 in the compact one).
+		if (!FMath::IsNearlyEqual(Scale, 1.0f))
+		{
+			Building->SetActorScale3D(FVector(Scale));
+		}
+		// The pack blueprints' origins are not their footprint centres
+		// (measured 2026-12-22: Hotel bounds centre offset (+279,+400)
+		// from its origin, GeneralStore (+130,+392), CommonHouse
+		// (+366,+300), which pushed buildings past the fence). Shift
+		// the actor so its bounds centre lands on the layout centre;
+		// the measured extents then fit inside the fence (see
+		// NightmareSceneLayout). Door and prim positions are captured
+		// BEFORE the teleport as offsets from the raw bounds centre,
+		// so the entry corridor does not depend on whether component
+		// bounds refresh in the same frame as the teleport.
+		FVector RawOrigin, RawExtent;
+		Building->GetActorBounds(false, RawOrigin, RawExtent);
+		const FVector AlignShift(Centre.X - RawOrigin.X, Centre.Y - RawOrigin.Y, 0.0f);
+
+		TArray<UPrimitiveComponent*> Prims;
+		Building->GetComponents<UPrimitiveComponent>(Prims);
+		TMap<UPrimitiveComponent*, FVector> PrimCentreOffsets;
+		for (UPrimitiveComponent* Prim : Prims)
+		{
+			PrimCentreOffsets.Add(Prim, Prim->Bounds.Origin - RawOrigin);
+		}
+
+		// Locate the ground-floor door. In this pack the door leaves
+		// are child actors (BP_Building_Door* / DoubleDoor*), not
+		// components of the building itself, so prims alone never
+		// find them; the child doors are opened below.
+		bool bHasDoor = false;
+		bool bDoorPlaneAlongY = false;
+		FVector2D DoorXY = FVector2D(Centre.X, Centre.Y);
+		float GroundDoorZ = TNumericLimits<float>::Max();
+		TArray<UChildActorComponent*> ChildDoors;
+		{
+			TArray<UChildActorComponent*> ChildActors;
+			Building->GetComponents<UChildActorComponent>(ChildActors);
+			for (UChildActorComponent* ChildComp : ChildActors)
+			{
+				AActor* Child = ChildComp->GetChildActor();
+				if (!Child || !IsDoorLeafName(Child->GetClass()->GetName().ToLower()))
+				{
+					continue;
+				}
+				ChildDoors.Add(ChildComp);
+				FVector DoorOrigin, DoorExtent;
+				Child->GetActorBounds(false, DoorOrigin, DoorExtent);
+				if (DoorOrigin.Z < GroundDoorZ)
+				{
+					GroundDoorZ = DoorOrigin.Z;
+					DoorXY = FVector2D(Centre.X + DoorOrigin.X - RawOrigin.X,
+						Centre.Y + DoorOrigin.Y - RawOrigin.Y);
+					bDoorPlaneAlongY = DoorExtent.Y > DoorExtent.X;
+					bHasDoor = true;
+				}
+			}
+		}
+		if (!bHasDoor)
+		{
+			for (UPrimitiveComponent* Prim : Prims)
+			{
+				if (IsDoorLeafName(Prim->GetName().ToLower()))
+				{
+					const FVector Offset = PrimCentreOffsets[Prim];
+					DoorXY = FVector2D(Centre.X + Offset.X, Centre.Y + Offset.Y);
+					bDoorPlaneAlongY = Prim->Bounds.BoxExtent.Y > Prim->Bounds.BoxExtent.X;
+					bHasDoor = true;
+					break;
+				}
+			}
+		}
+
+		Building->SetActorLocation(Centre + AlignShift, false, nullptr,
+			ETeleportType::TeleportPhysics);
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("WESTERN building %s scale=%.2f bounds-align shift=%s rawExtent=%s"),
+			Label, Scale, *AlignShift.ToCompactString(),
+			*RawExtent.ToCompactString());
+
+		// Open every child door leaf (ground and upper floors): hide
+		// it and strip collision so no doorway is sealed.
+		int32 ChildDoorsOpened = 0;
+		for (UChildActorComponent* ChildComp : ChildDoors)
+		{
+			if (AActor* Child = ChildComp->GetChildActor())
+			{
+				if (USceneComponent* ChildRoot = Child->GetRootComponent())
+				{
+					ChildRoot->SetMobility(EComponentMobility::Movable);
+				}
+				Child->SetActorHiddenInGame(true);
+				TArray<UPrimitiveComponent*> ChildPrims;
+				Child->GetComponents<UPrimitiveComponent>(ChildPrims);
+				for (UPrimitiveComponent* ChildPrim : ChildPrims)
+				{
+					ChildPrim->SetMobility(EComponentMobility::Movable);
+					ChildPrim->SetVisibility(false, true);
+					ChildPrim->SetHiddenInGame(true, true);
+					DisableCollision(ChildPrim);
+				}
+				++ChildDoorsOpened;
+			}
+		}
+
+		int32 DoorsOpened = 0;
+		int32 SealingVolumes = 0;
+		int32 StructuralEnabled = 0;
+		int32 AuthoredKept = 0;
+		int32 PassThrough = 0;
+		int32 FurnitureCleared = 0;
+		for (UPrimitiveComponent* Prim : Prims)
+		{
+			Prim->SetMobility(EComponentMobility::Movable);
+			const FString Name = Prim->GetName().ToLower();
+			const bool bIsMesh = Prim->IsA<UStaticMeshComponent>();
+			const FVector Extent = Prim->Bounds.BoxExtent * 2.0f;
+
+			if (IsDoorLeafName(Name))
+			{
+				Prim->SetVisibility(false, true);
+				Prim->SetHiddenInGame(true, true);
+				DisableCollision(Prim);
+				++DoorsOpened;
+				continue;
+			}
+			if (!bIsMesh && Extent.X > 450.0f && Extent.Y > 450.0f && Extent.Z > 160.0f)
+			{
+				// Whole-building collision volume: would seal the
+				// interior and the doorway. Mesh walls block instead.
+				DisableCollision(Prim);
+				++SealingVolumes;
+				continue;
+			}
+			if (IsPassThroughName(Name))
+			{
+				DisableCollision(Prim);
+				++PassThrough;
+				continue;
+			}
+			// Entry corridor: 160cm outside the door to 420cm inside,
+			// along whichever axis the door plane faces (the Hotel's
+			// double door is in its west wall, CommonHouse's in its
+			// east wall; neither is on the south facade). Prim
+			// position is the pre-teleport offset from the bounds
+			// centre, landed on the layout centre.
+			const FVector PrimOffset = PrimCentreOffsets[Prim];
+			const FVector PrimXY(Centre.X + PrimOffset.X,
+				Centre.Y + PrimOffset.Y, Prim->Bounds.Origin.Z);
+			const float InteriorDir = bDoorPlaneAlongY
+				? FMath::Sign(Centre.X - DoorXY.X)
+				: FMath::Sign(Centre.Y - DoorXY.Y);
+			const bool bInDoorCorridor = bHasDoor && (bDoorPlaneAlongY
+				? FMath::Abs(PrimXY.Y - DoorXY.Y) < 110.0f
+					&& (PrimXY.X - DoorXY.X) * InteriorDir >= -160.0f
+					&& (PrimXY.X - DoorXY.X) * InteriorDir <= 420.0f
+				: FMath::Abs(PrimXY.X - DoorXY.X) < 110.0f
+					&& (PrimXY.Y - DoorXY.Y) * InteriorDir >= -160.0f
+					&& (PrimXY.Y - DoorXY.Y) * InteriorDir <= 420.0f);
+			if (bInDoorCorridor && IsFurnitureName(Name)
+				&& Prim->Bounds.Origin.Z < GroundZ + 230.0f)
+			{
+				DisableCollision(Prim);
+				++FurnitureCleared;
+				UE_LOG(LogNightmareArt, Warning,
+					TEXT("WESTERN %s furniture in door corridor, collision off: %s"),
+					Label, *Prim->GetName());
+				continue;
+			}
+			if (Prim->GetCollisionEnabled() == ECollisionEnabled::NoCollision
+				&& !IsStructuralName(Name))
+			{
+				// Authored decor / trigger: respect it.
+				++AuthoredKept;
+				continue;
+			}
+			if (Prim->GetCollisionEnabled() == ECollisionEnabled::NoCollision)
+			{
+				++StructuralEnabled;
+			}
+			EnableBlockingCollision(Prim, bIsMesh);
+		}
+
+		if (!bHasDoor)
+		{
+			UE_LOG(LogNightmareArt, Warning,
+				TEXT("WESTERN building %s: no door/gate component found; "
+					"doorway relies on authored collision"), Label);
+		}
+		FVector BoundsOrigin, BoundsExtent;
+		Building->GetActorBounds(false, BoundsOrigin, BoundsExtent);
+		// Component bounds are cached from before the bounds-align
+		// teleport in this same frame; the aligned centre is the
+		// layout centre by construction.
+		BoundsOrigin.X = Centre.X;
+		BoundsOrigin.Y = Centre.Y;
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("WESTERN building %s centre=%s boundsOrigin=%s extent=%s prims=%d "
+				"doorsOpened=%d childDoorsOpened=%d doorXY=(%.0f,%.0f) "
+				"sealingVolumesOff=%d structuralEnabled=%d "
+				"authoredKept=%d passThrough=%d furnitureCleared=%d"),
+			Label, *Centre.ToCompactString(), *BoundsOrigin.ToCompactString(),
+			*BoundsExtent.ToCompactString(), Prims.Num(), DoorsOpened,
+			ChildDoorsOpened, DoorXY.X, DoorXY.Y,
+			SealingVolumes, StructuralEnabled, AuthoredKept, PassThrough,
+			FurnitureCleared);
+		if (!Layout::IsInsidePlayArea(
+				FVector2D(BoundsOrigin.X - BoundsExtent.X, BoundsOrigin.Y - BoundsExtent.Y), -40.0f)
+			|| !Layout::IsInsidePlayArea(
+				FVector2D(BoundsOrigin.X + BoundsExtent.X, BoundsOrigin.Y + BoundsExtent.Y), -40.0f))
+		{
+			UE_LOG(LogNightmareArt, Warning,
+				TEXT("WESTERN building %s bounds reach past the fence line; check placement"),
+				Label);
+		}
+		return true;
+	};
+
+	// Procedural timber building with the same footprint contract,
+	// used only when the Fab blueprint is absent (fresh clone). False
+	// front, porch, open doorway, furnished interior with a clear
+	// centre aisle: enterable by construction.
+	auto SpawnProceduralBuilding = [&](const FVector& Centre, float Width, float Depth,
+		float WallHeight, float DoorWidth, const FString& SignText, bool bStore)
+	{
+		const float FrontY = Centre.Y - Depth * 0.5f;
+		const float BackY = Centre.Y + Depth * 0.5f;
+		const float WallT = 24.0f;
+		const float WallCentreZ = GroundZ + WallHeight * 0.5f;
+
+		// Floor (top 12cm over the dirt) and walls.
+		SpawnBox(FVector(Centre.X, Centre.Y, GroundZ + 6.0f),
+			FVector(Width, Depth, 12.0f), WoodDark);
+		SpawnBox(FVector(Centre.X, BackY - WallT * 0.5f, WallCentreZ),
+			FVector(Width, WallT, WallHeight), WoodWall);
+		SpawnBox(FVector(Centre.X - Width * 0.5f + WallT * 0.5f, Centre.Y, WallCentreZ),
+			FVector(WallT, Depth, WallHeight), WoodWallAlt);
+		SpawnBox(FVector(Centre.X + Width * 0.5f - WallT * 0.5f, Centre.Y, WallCentreZ),
+			FVector(WallT, Depth, WallHeight), WoodWallAlt);
+		// Front wall: two segments + lintel, doorway left fully open.
+		float LeftOff = 0.0f, LeftW = 0.0f, RightOff = 0.0f, RightW = 0.0f;
+		Layout::FrontWallSegments(Width, DoorWidth, LeftOff, LeftW, RightOff, RightW);
+		SpawnBox(FVector(Centre.X + LeftOff, FrontY + WallT * 0.5f, WallCentreZ),
+			FVector(LeftW, WallT, WallHeight), WoodWall);
+		SpawnBox(FVector(Centre.X + RightOff, FrontY + WallT * 0.5f, WallCentreZ),
+			FVector(RightW, WallT, WallHeight), WoodWall);
+		const float LintelHeight = WallHeight - Layout::DoorClearHeight;
+		SpawnBox(FVector(Centre.X, FrontY + WallT * 0.5f,
+				GroundZ + Layout::DoorClearHeight + LintelHeight * 0.5f),
+			FVector(DoorWidth + 48.0f, WallT, LintelHeight), WoodWall);
+		// Door frame trim + open leaf flat against the interior wall.
+		for (const float Side : { -1.0f, 1.0f })
+		{
+			SpawnBox(FVector(Centre.X + Side * (DoorWidth * 0.5f + 9.0f), FrontY + 6.0f,
+					GroundZ + Layout::DoorClearHeight * 0.5f),
+				FVector(18.0f, 30.0f, Layout::DoorClearHeight), WoodTrim);
+		}
+		SpawnBox(FVector(Centre.X, FrontY + 6.0f, GroundZ + Layout::DoorClearHeight + 9.0f),
+			FVector(DoorWidth + 36.0f, 30.0f, 18.0f), WoodTrim);
+		SpawnBox(FVector(Centre.X - DoorWidth * 0.5f - (DoorWidth - 18.0f) * 0.5f,
+				FrontY + WallT + 8.0f, GroundZ + (Layout::DoorClearHeight - 14.0f) * 0.5f + 6.0f),
+			FVector(DoorWidth - 18.0f, 8.0f, Layout::DoorClearHeight - 14.0f),
+			FLinearColor(0.20f, 0.30f, 0.27f), false);
+
+		// Vertical battens + corner posts on the facade.
+		for (float X = -Width * 0.5f + 55.0f; X < Width * 0.5f - 30.0f; X += 104.0f)
+		{
+			if (FMath::Abs(X) < DoorWidth * 0.5f + 40.0f
+				|| FMath::Abs(FMath::Abs(X) - Width * 0.31f) < 115.0f)
+			{
+				continue; // keep the doorway and both windows clear
+			}
+			SpawnBox(FVector(Centre.X + X, FrontY - 4.0f, WallCentreZ),
+				FVector(16.0f, 8.0f, WallHeight), WoodDark, false);
+		}
+		for (const float Side : { -1.0f, 1.0f })
+		{
+			SpawnBox(FVector(Centre.X + Side * (Width * 0.5f - 14.0f), FrontY + 10.0f, WallCentreZ),
+				FVector(28.0f, 28.0f, WallHeight), WoodDark);
+		}
+
+		// False front with cornice and painted sign lettering.
+		SpawnBox(FVector(Centre.X, FrontY + 14.0f, GroundZ + WallHeight + 82.0f),
+			FVector(Width + 90.0f, 28.0f, 176.0f), WoodWallAlt);
+		SpawnBox(FVector(Centre.X, FrontY + 12.0f, GroundZ + WallHeight + 178.0f),
+			FVector(Width + 150.0f, 46.0f, 26.0f), WoodTrim);
+		SpawnSignText(SignText, FVector(Centre.X, FrontY - 8.0f, GroundZ + WallHeight + 84.0f),
+			bStore ? 68.0f : 56.0f);
+
+		// Gabled roof (ridge east-west) + gable infill at both ends.
+		const float RoofPitch = 22.0f;
+		const float SlabLength = Depth * 0.5f / FMath::Cos(FMath::DegreesToRadians(RoofPitch)) + 90.0f;
+		const float RidgeRise = Depth * 0.5f * FMath::Tan(FMath::DegreesToRadians(RoofPitch));
+		for (const float Side : { -1.0f, 1.0f })
+		{
+			SpawnBox(FVector(Centre.X, Centre.Y + Side * Depth * 0.25f,
+					GroundZ + WallHeight + RidgeRise * 0.5f),
+				FVector(Width + 130.0f, SlabLength, 14.0f), WoodRoof, true,
+				FRotator(0.0f, 0.0f, -Side * RoofPitch));
+			SpawnBox(FVector(Centre.X + Side * (Width * 0.5f - 14.0f), Centre.Y,
+					GroundZ + WallHeight + RidgeRise * 0.20f),
+				FVector(24.0f, Depth * 0.60f, RidgeRise * 0.50f), WoodWallAlt);
+		}
+
+		// Porch: deck, sloped roof, posts clear of the door path.
+		SpawnBox(FVector(Centre.X, FrontY - 150.0f, GroundZ + 5.0f),
+			FVector(Width * 0.96f, 320.0f, 10.0f), BoardwalkWood);
+		SpawnBox(FVector(Centre.X, FrontY - 150.0f, GroundZ + 312.0f),
+			FVector(Width * 0.98f, 360.0f, 12.0f), WoodRoof, true, FRotator(0.0f, 0.0f, 7.0f));
+		for (const float PostOff : { -Width * 0.5f + 70.0f, -(DoorWidth * 0.5f + 200.0f),
+				DoorWidth * 0.5f + 200.0f, Width * 0.5f - 70.0f })
+		{
+			SpawnBox(FVector(Centre.X + PostOff, FrontY - 290.0f, GroundZ + 150.0f),
+				FVector(20.0f, 20.0f, 300.0f), WoodDark);
+		}
+
+		// Windows: cream frame, dark glass, on front and both sides.
+		auto SpawnWindow = [&](const FVector& Loc, bool bSideWall)
+		{
+			const FVector FrameSize = bSideWall ? FVector(10.0f, 176.0f, 196.0f)
+				: FVector(176.0f, 10.0f, 196.0f);
+			const FVector GlassSize = bSideWall ? FVector(14.0f, 150.0f, 170.0f)
+				: FVector(150.0f, 14.0f, 170.0f);
+			SpawnBox(Loc, FrameSize, WoodTrim, false);
+			SpawnBox(Loc, GlassSize, WindowDark, false);
+		};
+		for (const float Side : { -1.0f, 1.0f })
+		{
+			SpawnWindow(FVector(Centre.X + Side * Width * 0.31f, FrontY + 4.0f,
+				GroundZ + 215.0f), false);
+			SpawnWindow(FVector(Centre.X + Side * (Width * 0.5f - 4.0f), Centre.Y,
+				GroundZ + 215.0f), true);
+		}
+
+		// Interior furnishing against the walls; centre aisle and the
+		// door corridor stay walkable.
+		SpawnBox(FVector(Centre.X, Centre.Y - Depth * 0.08f, GroundZ + 14.0f),
+			FVector(320.0f, Depth * 0.55f, 4.0f), FLinearColor(0.34f, 0.16f, 0.12f), false);
+		// Back-wall shelves with goods.
+		SpawnBox(FVector(Centre.X - Width * 0.14f, BackY - 62.0f, GroundZ + 125.0f),
+			FVector(Width * 0.58f, 56.0f, 250.0f), WoodDark);
+		for (int32 Shelf = 0; Shelf < 3; ++Shelf)
+		{
+			SpawnBox(FVector(Centre.X - Width * 0.14f, BackY - 95.0f,
+					GroundZ + 34.0f + Shelf * 78.0f),
+				FVector(Width * 0.60f, 72.0f, 8.0f), WoodTrim, false);
+			for (int32 Item = 0; Item < 6; ++Item)
+			{
+				SpawnBox(FVector(Centre.X - Width * 0.14f - Width * 0.24f + Item * Width * 0.095f,
+						BackY - 96.0f, GroundZ + 62.0f + Shelf * 78.0f),
+					FVector(42.0f, 30.0f, 52.0f),
+					(Item + Shelf) % 2 == 0 ? HayTan : FLinearColor(0.30f, 0.36f, 0.30f), false);
+			}
+		}
+		// Counter / desk to one side, stove and crates in the corners.
+		SpawnBox(FVector(Centre.X + Width * 0.30f, Centre.Y + Depth * 0.10f, GroundZ + 62.0f),
+			FVector(Width * 0.30f, 84.0f, 112.0f), WoodWallAlt);
+		SpawnBox(FVector(Centre.X + Width * 0.30f, Centre.Y + Depth * 0.10f, GroundZ + 122.0f),
+			FVector(Width * 0.32f, 96.0f, 10.0f), WoodTrim, false);
+		SpawnPrim(CylinderMesh,
+			FVector(Centre.X - Width * 0.38f, BackY - 120.0f, GroundZ + 70.0f),
+			FVector(96.0f, 96.0f, 140.0f), FLinearColor(0.10f, 0.10f, 0.11f),
+			FRotator::ZeroRotator, true);
+		SpawnPrim(CylinderMesh,
+			FVector(Centre.X - Width * 0.38f, BackY - 120.0f, GroundZ + 230.0f),
+			FVector(30.0f, 30.0f, 190.0f), FLinearColor(0.10f, 0.10f, 0.11f),
+			FRotator::ZeroRotator, false);
+		SpawnBox(FVector(Centre.X - Width * 0.38f, FrontY + 120.0f, GroundZ + 52.0f),
+			FVector(92.0f, 92.0f, 92.0f), WoodWallAlt, true, FRotator(0.0f, 14.0f, 0.0f));
+		SpawnBox(FVector(Centre.X - Width * 0.38f, FrontY + 120.0f, GroundZ + 140.0f),
+			FVector(76.0f, 76.0f, 76.0f), WoodWall, true, FRotator(0.0f, -9.0f, 0.0f));
+		SpawnPrim(CylinderMesh,
+			FVector(Centre.X + Width * 0.40f, FrontY + 110.0f, GroundZ + 48.0f),
+			FVector(66.0f, 66.0f, 96.0f), WoodDark, FRotator::ZeroRotator, true);
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("WESTERN procedural building %s centre=%s size=%.0fx%.0f door=%.0f"),
+			*SignText, *Centre.ToCompactString(), Width, Depth, DoorWidth);
+	};
+
+	// Large building: the Hotel, the biggest blueprint in the pack
+	// (1700x1689cm, spawned at native Layout::LargeBuildingScale=1.0
+	// in the doubled venue; see NightmareSceneLayout). The
+	// GeneralStore remains the fallback if the Hotel package was
+	// not migrated, then the procedural building.
+	bool bLargeFab = SpawnBuildingBlueprint(
+		TEXT("/Game/WesterTown/Blueprints/Buildings/BP_B_Hotel.BP_B_Hotel_C"),
+		Layout::LargeBuildingCentre, TEXT("Hotel"), Layout::LargeBuildingScale);
+	const TCHAR* LargeSignText = TEXT("HOTEL");
+	if (!bLargeFab)
+	{
+		bLargeFab = SpawnBuildingBlueprint(
+			TEXT("/Game/WesterTown/Blueprints/Buildings/BP_B_GeneralStore.BP_B_GeneralStore_C"),
+			Layout::LargeBuildingCentre, TEXT("GeneralStore"));
+		LargeSignText = TEXT("GENERAL STORE");
+	}
+	if (!bLargeFab)
+	{
+		SpawnProceduralBuilding(Layout::LargeBuildingCentre,
+			Layout::LargeBuildingWidth, Layout::LargeBuildingDepth,
+			Layout::LargeBuildingWallHeight, Layout::LargeDoorWidth,
+			TEXT("HOTEL"), true);
+	}
+	bool bSmallFab = SpawnBuildingBlueprint(
+		TEXT("/Game/WesterTown/Blueprints/Buildings/BP_B_CommonHouse1.BP_B_CommonHouse1_C"),
+		Layout::SmallBuildingCentre, TEXT("CommonHouse"));
+	if (!bSmallFab)
+	{
+		bSmallFab = SpawnBuildingBlueprint(
+			TEXT("/Game/WesterTown/Blueprints/Buildings/BP_B_Storage.BP_B_Storage_C"),
+			Layout::SmallBuildingCentre, TEXT("Storage"));
+	}
+	if (!bSmallFab)
+	{
+		SpawnProceduralBuilding(Layout::SmallBuildingCentre,
+			Layout::SmallBuildingWidth, Layout::SmallBuildingDepth,
+			Layout::SmallBuildingWallHeight, Layout::SmallDoorWidth,
+			TEXT("HOMESTEAD"), false);
+	}
+
+	// Wooden hanging signs in front of Fab facades (the procedural
+	// fallback carries its lettering on the false front instead).
+	auto SpawnHangingSign = [&](const FVector& Centre, float FacadeY, const FString& Text)
+	{
+		// Just south of the facade (measured bounds front), not a
+		// fixed boardwalk line the facades no longer share.
+		const float SignY = FacadeY - 60.0f;
+		for (const float Side : { -1.0f, 1.0f })
+		{
+			SpawnBox(FVector(Centre.X + Side * 205.0f, SignY, GroundZ + 215.0f),
+				FVector(20.0f, 20.0f, 430.0f), WoodDark);
+		}
+		SpawnBox(FVector(Centre.X, SignY, GroundZ + 418.0f),
+			FVector(470.0f, 18.0f, 22.0f), WoodDark, false);
+		SpawnBox(FVector(Centre.X, SignY, GroundZ + 330.0f),
+			FVector(450.0f, 14.0f, 118.0f), WoodWallAlt, false);
+		SpawnSignText(Text, FVector(Centre.X, SignY - 12.0f, GroundZ + 330.0f), 54.0f);
+	};
+	if (bLargeFab)
+	{
+		SpawnHangingSign(Layout::LargeBuildingCentre,
+			Layout::LargeBuildingCentre.Y - Layout::LargeBuildingDepth * 0.5f,
+			LargeSignText);
+	}
+	if (bSmallFab)
+	{
+		SpawnHangingSign(Layout::SmallBuildingCentre,
+			Layout::SmallBuildingCentre.Y - Layout::SmallBuildingDepth * 0.5f,
+			TEXT("HOMESTEAD"));
+	}
+
+	// Lantern warm light: porches, interiors, boardwalk ends. Lantern
+	// blueprints where the pack provides them, light pools regardless.
+	auto SpawnLantern = [&](const FVector& Loc)
+	{
+		bool bFab = false;
+		if (UClass* LanternClass = LoadClass<AActor>(nullptr,
+				TEXT("/Game/WesterTown/Blueprints/Props/BP_Lantern.BP_Lantern_C")))
+		{
+			FActorSpawnParameters P;
+			P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			if (AActor* Lantern = World->SpawnActor<AActor>(
+					LanternClass, Loc, FRotator::ZeroRotator, P))
+			{
+				if (USceneComponent* LanternRoot = Lantern->GetRootComponent())
+				{
+					LanternRoot->SetMobility(EComponentMobility::Movable);
+				}
+				TArray<UPrimitiveComponent*> Prims;
+				Lantern->GetComponents<UPrimitiveComponent>(Prims);
+				for (UPrimitiveComponent* Prim : Prims)
+				{
+					Prim->SetMobility(EComponentMobility::Movable);
+					DisableCollision(Prim);
+				}
+				bFab = true;
+			}
+		}
+		if (!bFab)
+		{
+			UE_LOG(LogNightmareArt, Warning, TEXT("WESTERN MISSING BP_Lantern, post fallback"));
+			// Post + glowing lantern box fallback.
+			SpawnBox(FVector(Loc.X, Loc.Y, GroundZ + 95.0f),
+				FVector(16.0f, 16.0f, 190.0f), WoodDark);
+			SpawnBox(FVector(Loc.X, Loc.Y, GroundZ + 205.0f),
+				FVector(34.0f, 34.0f, 44.0f), FLinearColor(0.95f, 0.70f, 0.36f), false);
+			SpawnBox(FVector(Loc.X, Loc.Y, GroundZ + 234.0f),
+				FVector(46.0f, 46.0f, 12.0f), WoodDark, false);
+		}
+		SpawnWarmLight(FVector(Loc.X, Loc.Y, GroundZ + 220.0f), 3200.0f, 720.0f);
+	};
+	SpawnLantern(FVector(-2400.0f, -320.0f, GroundZ));
+	SpawnLantern(FVector(2400.0f, -320.0f, GroundZ));
+	SpawnLantern(FVector(100.0f, -380.0f, GroundZ));
+	// Porch + interior pools for both buildings, Fab or fallback.
+	SpawnWarmLight(FVector(Layout::LargeBuildingCentre.X, -280.0f, GroundZ + 300.0f),
+		9500.0f, 1350.0f);
+	SpawnWarmLight(FVector(Layout::LargeBuildingCentre.X,
+		Layout::LargeBuildingCentre.Y + 80.0f, GroundZ + 300.0f), 7500.0f, 1150.0f);
+	SpawnWarmLight(FVector(Layout::SmallBuildingCentre.X, 120.0f, GroundZ + 280.0f),
+		8500.0f, 1250.0f);
+	SpawnWarmLight(FVector(Layout::SmallBuildingCentre.X,
+		Layout::SmallBuildingCentre.Y + 60.0f, GroundZ + 280.0f), 6500.0f, 1050.0f);
+
+	// ---- 5. Boundary: split-rail fence + invisible wall -------------------
+	// The fence is the readable edge; the invisible wall on the same
+	// line guarantees the player cannot leave, jump or roll included.
+	const float HalfX = Layout::PlayHalfExtentX;
+	const float MinY = Layout::PlayMinY;
+	const float MaxY = Layout::PlayMaxY;
+	auto SpawnFenceRun = [&](const FVector& From, const FVector& To, bool bBlock = false)
+	{
+		const float Length = FVector2D::Distance(
+			FVector2D(From.X, From.Y), FVector2D(To.X, To.Y));
+		const FVector Mid = (From + To) * 0.5f;
+		const bool bAlongX = FMath::Abs(To.X - From.X) > FMath::Abs(To.Y - From.Y);
+		for (const float RailZ : { 78.0f, 128.0f })
+		{
+			SpawnBox(FVector(Mid.X, Mid.Y, GroundZ + RailZ),
+				bAlongX ? FVector(Length, 12.0f, 16.0f) : FVector(12.0f, Length, 16.0f),
+				WoodWallAlt, bBlock);
+		}
+		const int32 PostCount = FMath::Max(2, FMath::RoundToInt(Length / 250.0f) + 1);
+		for (int32 i = 0; i < PostCount; ++i)
+		{
+			const FVector PostLoc = FMath::Lerp(From, To,
+				PostCount > 1 ? float(i) / float(PostCount - 1) : 0.0f);
+			SpawnBox(FVector(PostLoc.X, PostLoc.Y, GroundZ + 82.0f),
+				FVector(20.0f, 20.0f, 172.0f), WoodDark, bBlock,
+				FRotator(0.0f, 0.0f, (i % 3 - 1) * 2.5f));
+		}
+	};
+	SpawnFenceRun(FVector(-HalfX, MinY, GroundZ), FVector(HalfX, MinY, GroundZ));
+	SpawnFenceRun(FVector(-HalfX, MaxY, GroundZ), FVector(HalfX, MaxY, GroundZ));
+	SpawnFenceRun(FVector(-HalfX, MinY, GroundZ), FVector(-HalfX, MaxY, GroundZ));
+	SpawnFenceRun(FVector(HalfX, MinY, GroundZ), FVector(HalfX, MaxY, GroundZ));
+	// Closed gate on the south street axis: taller posts, crossbar and
+	// a dated wooden board. The rails run straight through it.
+	for (const float Side : { -1.0f, 1.0f })
+	{
+		SpawnBox(FVector(Side * 190.0f, MinY, GroundZ + 175.0f),
+			FVector(26.0f, 26.0f, 350.0f), WoodDark);
+	}
+	SpawnBox(FVector(0.0f, MinY, GroundZ + 338.0f),
+		FVector(450.0f, 20.0f, 24.0f), WoodDark, false);
+	SpawnBox(FVector(0.0f, MinY + 10.0f, GroundZ + 262.0f),
+		FVector(320.0f, 14.0f, 92.0f), WoodWallAlt, false);
+	SpawnSignText(TEXT("EST. 1887"), FVector(0.0f, MinY + 22.0f, GroundZ + 262.0f), 46.0f, 90.0f);
+
+	const float WallCentreZ = GroundZ + Layout::BoundaryWallHeight * 0.5f;
+	const float WallT = Layout::BoundaryWallThickness;
+	auto SpawnInvisibleWall = [&](const FVector& Loc, const FVector& SizeCm)
+	{
+		SpawnPrim(CubeMesh, Loc, SizeCm, WoodDark, FRotator::ZeroRotator, true, false);
+	};
+	SpawnInvisibleWall(FVector(0.0f, MinY, WallCentreZ),
+		FVector(HalfX * 2.0f + WallT, WallT, Layout::BoundaryWallHeight));
+	SpawnInvisibleWall(FVector(0.0f, MaxY, WallCentreZ),
+		FVector(HalfX * 2.0f + WallT, WallT, Layout::BoundaryWallHeight));
+	SpawnInvisibleWall(FVector(-HalfX, (MinY + MaxY) * 0.5f, WallCentreZ),
+		FVector(WallT, MaxY - MinY + WallT, Layout::BoundaryWallHeight));
+	SpawnInvisibleWall(FVector(HalfX, (MinY + MaxY) * 0.5f, WallCentreZ),
+		FVector(WallT, MaxY - MinY + WallT, Layout::BoundaryWallHeight));
+
+	// Backyard fence on the BackyardMinY line, behind both buildings.
+	// Unlike the boundary fence (visual + invisible wall) these rails
+	// block, with three gate gaps: west yard, the wide alley gate and
+	// east yard / stable. Jumpable (top rail 128cm), so it reads as a
+	// yard fence, not a second boundary.
+	const float YardY = Layout::BackyardMinY;
+	SpawnFenceRun(FVector(-HalfX, YardY, GroundZ), FVector(-2450.0f, YardY, GroundZ), true);
+	SpawnFenceRun(FVector(-2150.0f, YardY, GroundZ), FVector(-500.0f, YardY, GroundZ), true);
+	SpawnFenceRun(FVector(500.0f, YardY, GroundZ), FVector(2150.0f, YardY, GroundZ), true);
+	SpawnFenceRun(FVector(2450.0f, YardY, GroundZ), FVector(HalfX, YardY, GroundZ), true);
+	for (const float GateX : { -2450.0f, -2150.0f, -500.0f, 500.0f, 2150.0f, 2450.0f })
+	{
+		SpawnBox(FVector(GateX, YardY, GroundZ + 130.0f),
+			FVector(24.0f, 24.0f, 260.0f), WoodDark);
+	}
+	// Alley gate crossbar + painted board, facing the alley approach.
+	SpawnBox(FVector(0.0f, YardY, GroundZ + 292.0f),
+		FVector(1080.0f, 18.0f, 22.0f), WoodDark, false);
+	SpawnBox(FVector(0.0f, YardY - 6.0f, GroundZ + 232.0f),
+		FVector(520.0f, 14.0f, 96.0f), WoodWallAlt, false);
+	SpawnSignText(TEXT("BACKYARD"), FVector(0.0f, YardY - 18.0f, GroundZ + 232.0f), 46.0f);
+
+	// ---- 6. Dense rocks / cactus / scrub ----------------------------------
+	// Fab nature models where present; primitive western silhouettes
+	// otherwise. Large pieces block, scrub and small rocks do not snag
+	// the capsule.
+	int32 ScatterFab = 0;
+	int32 ScatterFallback = 0;
+	const TArray<Layout::FScatterPoint> Scatter = Layout::BuildScatter();
+	for (int32 Index = 0; Index < Scatter.Num(); ++Index)
+	{
+		const Layout::FScatterPoint& Point = Scatter[Index];
+		const FVector Loc(Point.Location.X, Point.Location.Y, GroundZ);
+		bool bFab = false;
+		switch (Point.Kind)
+		{
+		case Layout::EScatterKind::Rock:
+		{
+			const TCHAR* Paths[] = {
+				TEXT("/Game/WesterTown/Models/Nature/Rocks/SM_Medium_Rock_1.SM_Medium_Rock_1"),
+				TEXT("/Game/WesterTown/Models/Nature/Rocks/SM_Rock_Boulder_1.SM_Rock_Boulder_1"),
+			};
+			bFab = SpawnModel(Paths[Index % 2], Loc, Point.Scale, Point.Yaw, Point.bBlocking);
+			if (!bFab)
+			{
+				SpawnPrim(SphereMesh,
+					FVector(Loc.X, Loc.Y, GroundZ + 34.0f * Point.Scale),
+					FVector(190.0f, 150.0f, 110.0f) * Point.Scale, RockGrey,
+					FRotator(0.0f, Point.Yaw, 0.0f), Point.bBlocking);
+			}
+			break;
+		}
+		case Layout::EScatterKind::Cactus:
+		{
+			const TCHAR* Paths[] = {
+				TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Cactus_1.SM_Cactus_1"),
+				TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Cactus_2.SM_Cactus_2"),
+				TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Cactus_3.SM_Cactus_3"),
+				TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Fol_Barrel_Cactus_1.SM_Fol_Barrel_Cactus_1"),
+				TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Opuntia1.SM_Opuntia1"),
+			};
+			bFab = SpawnModel(Paths[Index % 5], Loc, Point.Scale, Point.Yaw, true);
+			if (!bFab)
+			{
+				SpawnPrim(CylinderMesh,
+					FVector(Loc.X, Loc.Y, GroundZ + 105.0f * Point.Scale),
+					FVector(52.0f, 52.0f, 230.0f) * Point.Scale, CactusGreen,
+					FRotator::ZeroRotator, true);
+				SpawnPrim(CylinderMesh,
+					FVector(Loc.X + 42.0f * Point.Scale, Loc.Y, GroundZ + 128.0f * Point.Scale),
+					FVector(30.0f, 30.0f, 110.0f) * Point.Scale, CactusGreen,
+					FRotator::ZeroRotator, false);
+			}
+			break;
+		}
+		case Layout::EScatterKind::Bush:
+			bFab = SpawnModel(
+				TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Fol_Bush_1.SM_Fol_Bush_1"),
+				Loc, Point.Scale, Point.Yaw, false);
+			if (!bFab)
+			{
+				SpawnPrim(SphereMesh,
+					FVector(Loc.X, Loc.Y, GroundZ + 26.0f * Point.Scale),
+					FVector(150.0f, 150.0f, 80.0f) * Point.Scale, ScrubOlive,
+					FRotator(0.0f, Point.Yaw, 0.0f), false);
+			}
+			break;
+		case Layout::EScatterKind::DeadTree:
+		{
+			const TCHAR* Paths[] = {
+				TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Fol_Dead_Tree_1.SM_Fol_Dead_Tree_1"),
+				TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Fol_Dead_Tree_2.SM_Fol_Dead_Tree_2"),
+			};
+			bFab = SpawnModel(Paths[Index % 2], Loc, Point.Scale, Point.Yaw, true);
+			if (!bFab)
+			{
+				SpawnPrim(CylinderMesh,
+					FVector(Loc.X, Loc.Y, GroundZ + 170.0f * Point.Scale),
+					FVector(34.0f, 34.0f, 360.0f) * Point.Scale, WoodDark,
+					FRotator(4.0f, Point.Yaw, 3.0f), true);
+				SpawnPrim(CylinderMesh,
+					FVector(Loc.X + 55.0f * Point.Scale, Loc.Y, GroundZ + 300.0f * Point.Scale),
+					FVector(16.0f, 16.0f, 190.0f) * Point.Scale, WoodDark,
+					FRotator(0.0f, Point.Yaw, 52.0f), false);
+			}
+			break;
+		}
+		case Layout::EScatterKind::HayBall:
+			bFab = SpawnModel(
+				TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Fol_Hay_Ball.SM_Fol_Hay_Ball"),
+				Loc, Point.Scale, Point.Yaw, false);
+			if (!bFab)
+			{
+				SpawnPrim(SphereMesh,
+					FVector(Loc.X, Loc.Y, GroundZ + 42.0f * Point.Scale),
+					FVector(110.0f, 110.0f, 92.0f) * Point.Scale, HayTan,
+					FRotator::ZeroRotator, false);
+			}
+			break;
+		}
+		if (bFab)
+		{
+			++ScatterFab;
+		}
+		else
+		{
+			++ScatterFallback;
+		}
+	}
+
+	// ---- 7. Exterior dressing ----------------------------------------------
+	// Barrels / crates / sacks along the boardwalk edges and the
+	// alley, clear of both door paths; hitching rails on the street.
+	// (The well moved to the backyard, section 8.) Fab props with
+	// code fallbacks.
+	auto SpawnBarrel = [&](const FVector& Loc, float Yaw)
+	{
+		if (!SpawnModel(TEXT("/Game/WesterTown/Models/Props/SM_Barrel_Tall_Set1.SM_Barrel_Tall_Set1"),
+				Loc, 1.0f, Yaw, true))
+		{
+			SpawnPrim(CylinderMesh, FVector(Loc.X, Loc.Y, GroundZ + 48.0f),
+				FVector(68.0f, 68.0f, 96.0f), WoodDark, FRotator::ZeroRotator, true);
+		}
+	};
+	auto SpawnCrate = [&](const FVector& Loc, float Yaw, float Size)
+	{
+		if (!SpawnModel(TEXT("/Game/WesterTown/Models/Props/SM_Supply_Box_Set1.SM_Supply_Box_Set1"),
+				Loc, Size / 92.0f, Yaw, true))
+		{
+			SpawnBox(FVector(Loc.X, Loc.Y, Loc.Z + Size * 0.5f),
+				FVector(Size, Size, Size), WoodWallAlt, true, FRotator(0.0f, Yaw, 0.0f));
+		}
+	};
+	SpawnBarrel(FVector(-2080.0f, -430.0f, GroundZ), 20.0f);
+	SpawnBarrel(FVector(-1970.0f, -470.0f, GroundZ), 95.0f);
+	SpawnCrate(FVector(2080.0f, -440.0f, GroundZ), 18.0f, 92.0f);
+	SpawnCrate(FVector(2080.0f, -440.0f, GroundZ + 92.0f), -12.0f, 76.0f);
+	SpawnBarrel(FVector(1920.0f, -480.0f, GroundZ), 60.0f);
+	SpawnCrate(FVector(-140.0f, 120.0f, GroundZ), 24.0f, 84.0f);
+	SpawnBarrel(FVector(360.0f, 100.0f, GroundZ), 140.0f);
+	if (!SpawnModel(TEXT("/Game/WesterTown/Models/Props/SM_Fabric_Sack_Set1.SM_Fabric_Sack_Set1"),
+			FVector(-160.0f, -60.0f, GroundZ), 1.0f, 0.0f, true))
+	{
+		SpawnPrim(SphereMesh, FVector(-160.0f, -60.0f, GroundZ + 34.0f),
+			FVector(84.0f, 84.0f, 76.0f), HayTan, FRotator::ZeroRotator, true);
+	}
+	if (!SpawnModel(TEXT("/Game/WesterTown/Models/Props/SM_Milk_Container_Set1.SM_Milk_Container_Set1"),
+			FVector(380.0f, 160.0f, GroundZ), 1.0f, 0.0f, true))
+	{
+		SpawnPrim(CylinderMesh, FVector(380.0f, 160.0f, GroundZ + 40.0f),
+			FVector(44.0f, 44.0f, 80.0f), FLinearColor(0.42f, 0.44f, 0.45f),
+			FRotator::ZeroRotator, true);
+	}
+	// Hitching rails along the south side of the street, with gaps.
+	for (const float RailCentreX : { -1400.0f, 1400.0f })
+	{
+		SpawnBox(FVector(RailCentreX, -1350.0f, GroundZ + 108.0f),
+			FVector(900.0f, 14.0f, 16.0f), WoodDark);
+		for (const float PostOff : { -420.0f, 0.0f, 420.0f })
+		{
+			SpawnBox(FVector(RailCentreX + PostOff, -1350.0f, GroundZ + 55.0f),
+				FVector(18.0f, 18.0f, 118.0f), WoodDark);
+		}
+	}
+	// Water troughs by both rails.
+	for (const float RailCentreX : { -1400.0f, 1400.0f })
+	{
+		SpawnBox(FVector(RailCentreX, -1500.0f, GroundZ + 30.0f),
+			FVector(300.0f, 72.0f, 60.0f), WoodDark);
+		SpawnBox(FVector(RailCentreX, -1500.0f, GroundZ + 58.0f),
+			FVector(276.0f, 52.0f, 6.0f), FLinearColor(0.08f, 0.14f, 0.18f), false);
+	}
+
+	// ---- 8. Backyard facilities (north strip, behind the buildings) -------
+	// Western-consistent timber construction throughout. The pack's
+	// water tower / stable were deliberately not migrated (see
+	// Scripts/migrate_western_town.py), so those are procedural wood
+	// in the same palette as the fence and boardwalk; the well, hay
+	// balls, barrels, crates, sacks and milk cans are the migrated
+	// WesterTown props with code fallbacks, same as section 7.
+	const FLinearColor SoilDark(0.16f, 0.11f, 0.07f);
+	const FLinearColor CropGreen(0.18f, 0.34f, 0.14f);
+	const FLinearColor CropPale(0.34f, 0.42f, 0.18f);
+	const FLinearColor ClothCream(0.72f, 0.68f, 0.58f);
+	const FLinearColor ClothFadedBlue(0.36f, 0.44f, 0.52f);
+	const FLinearColor ClothFadedRed(0.52f, 0.30f, 0.26f);
+	const FLinearColor IronDark(0.12f, 0.12f, 0.13f);
+
+	// Water tower, NW corner: four timber legs with cross braces,
+	// banded wooden tank, cone roof, spout over a trough, ladder.
+	{
+		const FVector Tower(-2150.0f, 2075.0f, GroundZ);
+		for (const float DX : { -150.0f, 150.0f })
+		{
+			for (const float DY : { -150.0f, 150.0f })
+			{
+				SpawnBox(FVector(Tower.X + DX, Tower.Y + DY, GroundZ + 280.0f),
+					FVector(26.0f, 26.0f, 560.0f), WoodDark);
+			}
+		}
+		// Cross braces on the south and east faces.
+		for (const float Sign : { -1.0f, 1.0f })
+		{
+			SpawnBox(FVector(Tower.X, Tower.Y - 150.0f, GroundZ + 280.0f),
+				FVector(430.0f, 12.0f, 18.0f), WoodWallAlt, false,
+				FRotator(0.0f, 0.0f, Sign * 52.0f));
+			SpawnBox(FVector(Tower.X + 150.0f, Tower.Y, GroundZ + 280.0f),
+				FVector(12.0f, 430.0f, 18.0f), WoodWallAlt, false,
+				FRotator(Sign * 52.0f, 0.0f, 0.0f));
+		}
+		SpawnBox(FVector(Tower.X, Tower.Y, GroundZ + 572.0f),
+			FVector(470.0f, 470.0f, 24.0f), WoodDark);
+		SpawnPrim(CylinderMesh, FVector(Tower.X, Tower.Y, GroundZ + 735.0f),
+			FVector(420.0f, 420.0f, 300.0f), WoodWall,
+			FRotator::ZeroRotator, true);
+		for (const float BandZ : { 620.0f, 735.0f, 850.0f })
+		{
+			SpawnPrim(CylinderMesh, FVector(Tower.X, Tower.Y, GroundZ + BandZ),
+				FVector(434.0f, 434.0f, 18.0f), IronDark,
+				FRotator::ZeroRotator, false);
+		}
+		SpawnPrim(ConeMesh, FVector(Tower.X, Tower.Y, GroundZ + 975.0f),
+			FVector(510.0f, 510.0f, 180.0f), WoodRoof,
+			FRotator::ZeroRotator, true);
+		SpawnBox(FVector(Tower.X, Tower.Y - 214.0f, GroundZ + 735.0f),
+			FVector(300.0f, 12.0f, 92.0f), WoodWallAlt, false);
+		SpawnSignText(TEXT("WATER"),
+			FVector(Tower.X, Tower.Y - 224.0f, GroundZ + 735.0f), 44.0f);
+		// Spout: arm out of the tank, drop pipe over the trough.
+		SpawnPrim(CylinderMesh, FVector(Tower.X, Tower.Y - 250.0f, GroundZ + 600.0f),
+			FVector(26.0f, 26.0f, 150.0f), IronDark,
+			FRotator(90.0f, 0.0f, 0.0f), false);
+		SpawnPrim(CylinderMesh, FVector(Tower.X, Tower.Y - 320.0f, GroundZ + 380.0f),
+			FVector(24.0f, 24.0f, 440.0f), IronDark,
+			FRotator::ZeroRotator, true);
+		SpawnBox(FVector(Tower.X, Tower.Y - 320.0f, GroundZ + 30.0f),
+			FVector(320.0f, 80.0f, 60.0f), WoodDark);
+		SpawnBox(FVector(Tower.X, Tower.Y - 320.0f, GroundZ + 58.0f),
+			FVector(296.0f, 60.0f, 6.0f), FLinearColor(0.08f, 0.14f, 0.18f), false);
+		// Ladder up the south face.
+		for (const float DX : { -32.0f, 32.0f })
+		{
+			SpawnBox(FVector(Tower.X + 90.0f + DX, Tower.Y - 172.0f, GroundZ + 280.0f),
+				FVector(10.0f, 10.0f, 560.0f), WoodDark, false);
+		}
+		for (float RungZ = 60.0f; RungZ <= 540.0f; RungZ += 60.0f)
+		{
+			SpawnBox(FVector(Tower.X + 90.0f, Tower.Y - 172.0f, GroundZ + RungZ),
+				FVector(74.0f, 8.0f, 8.0f), WoodWallAlt, false);
+		}
+	}
+
+	// Woodpile behind the Hotel: stacked log rows between end posts,
+	// chopping stump with an axe beside it.
+	{
+		const FVector Pile(-1250.0f, 1925.0f, GroundZ);
+		for (const float DX : { -200.0f, 200.0f })
+		{
+			SpawnBox(FVector(Pile.X + DX, Pile.Y, GroundZ + 95.0f),
+				FVector(20.0f, 20.0f, 190.0f), WoodDark);
+		}
+		const float RowY[3][4] = {
+			{ -90.0f, -30.0f, 30.0f, 90.0f },
+			{ -60.0f, 0.0f, 60.0f, 0.0f },
+			{ -30.0f, 30.0f, 0.0f, 0.0f },
+		};
+		const int32 RowCount[3] = { 4, 3, 2 };
+		for (int32 Row = 0; Row < 3; ++Row)
+		{
+			for (int32 i = 0; i < RowCount[Row]; ++i)
+			{
+				SpawnPrim(CylinderMesh,
+					FVector(Pile.X, Pile.Y + RowY[Row][i],
+						GroundZ + 28.0f + Row * 50.0f),
+					FVector(54.0f, 54.0f, 360.0f),
+					(Row + i) % 2 == 0 ? WoodWall : WoodDark,
+					FRotator(90.0f, 0.0f, 0.0f), true);
+			}
+		}
+		SpawnPrim(CylinderMesh, FVector(-900.0f, 1900.0f, GroundZ + 28.0f),
+			FVector(74.0f, 74.0f, 56.0f), WoodWallAlt,
+			FRotator::ZeroRotator, true);
+		SpawnBox(FVector(-892.0f, 1900.0f, GroundZ + 92.0f),
+			FVector(8.0f, 8.0f, 84.0f), WoodTrim, false, FRotator(0.0f, 0.0f, 24.0f));
+		SpawnBox(FVector(-908.0f, 1900.0f, GroundZ + 62.0f),
+			FVector(30.0f, 10.0f, 22.0f), IronDark, false);
+		SpawnBarrel(FVector(-1520.0f, 2050.0f, GroundZ), 35.0f);
+	}
+
+	// Well (migrated SM_Well) centre-west, by the alley gate path.
+	if (!SpawnModel(TEXT("/Game/WesterTown/Models/Structure/Outside/SM_Well.SM_Well"),
+			FVector(-450.0f, 2080.0f, GroundZ), 1.0f, 0.0f, true))
+	{
+		SpawnPrim(CylinderMesh, FVector(-450.0f, 2080.0f, GroundZ + 45.0f),
+			FVector(150.0f, 150.0f, 90.0f), RockGrey, FRotator::ZeroRotator, true);
+		for (const float Side : { -1.0f, 1.0f })
+		{
+			SpawnBox(FVector(-450.0f + Side * 78.0f, 2080.0f, GroundZ + 140.0f),
+				FVector(16.0f, 16.0f, 280.0f), WoodDark);
+		}
+		SpawnBox(FVector(-450.0f, 2080.0f, GroundZ + 292.0f),
+			FVector(220.0f, 190.0f, 14.0f), WoodRoof, false, FRotator(0.0f, 0.0f, 10.0f));
+	}
+	SpawnBarrel(FVector(-270.0f, 1950.0f, GroundZ), 70.0f);
+	if (!SpawnModel(TEXT("/Game/WesterTown/Models/Props/SM_Milk_Container_Set1.SM_Milk_Container_Set1"),
+			FVector(-630.0f, 1950.0f, GroundZ), 1.0f, 0.0f, true))
+	{
+		SpawnPrim(CylinderMesh, FVector(-630.0f, 1950.0f, GroundZ + 40.0f),
+			FVector(44.0f, 44.0f, 80.0f), FLinearColor(0.42f, 0.44f, 0.45f),
+			FRotator::ZeroRotator, true);
+	}
+
+	// Laundry lines on T-posts, centre backyard. Sheets hang with
+	// their hems above capsule height and never block movement.
+	{
+		for (const float PostX : { -50.0f, 550.0f })
+		{
+			SpawnBox(FVector(PostX, 2180.0f, GroundZ + 160.0f),
+				FVector(18.0f, 18.0f, 320.0f), WoodDark);
+			SpawnBox(FVector(PostX, 2180.0f, GroundZ + 305.0f),
+				FVector(14.0f, 130.0f, 14.0f), WoodDark, false);
+		}
+		for (const float LineY : { 2140.0f, 2220.0f })
+		{
+			SpawnBox(FVector(250.0f, LineY, GroundZ + 300.0f),
+				FVector(600.0f, 4.0f, 4.0f), IronDark, false);
+		}
+		const FLinearColor SheetColors[4] = {
+			ClothCream, ClothFadedBlue, ClothCream, ClothFadedRed };
+		for (int32 i = 0; i < 4; ++i)
+		{
+			SpawnBox(FVector(60.0f + i * 130.0f, 2140.0f, GroundZ + 238.0f),
+				FVector(108.0f, 6.0f, 120.0f), SheetColors[i], false,
+				FRotator(0.0f, 0.0f, (i % 2 == 0 ? 2.0f : -2.0f)));
+			SpawnBox(FVector(95.0f + i * 130.0f, 2220.0f, GroundZ + 256.0f),
+				FVector(72.0f, 6.0f, 86.0f), SheetColors[(i + 2) % 4], false,
+				FRotator(0.0f, 0.0f, (i % 2 == 0 ? -3.0f : 3.0f)));
+		}
+	}
+
+	// Vegetable garden behind the house: three soil beds with crop
+	// rows inside a low picket fence (visual only, gate gap south, so
+	// pickups and enemies never snag on it).
+	{
+		for (const float BedX : { 950.0f, 1150.0f, 1350.0f })
+		{
+			SpawnBox(FVector(BedX, 2050.0f, GroundZ + 18.0f),
+				FVector(150.0f, 560.0f, 36.0f), SoilDark);
+			for (float CropY = 1820.0f; CropY <= 2280.0f; CropY += 92.0f)
+			{
+				SpawnPrim(SphereMesh, FVector(BedX, CropY, GroundZ + 52.0f),
+					FVector(74.0f, 74.0f, 56.0f),
+					FMath::RoundToInt(CropY) % 184 < 92 ? CropGreen : CropPale,
+					FRotator::ZeroRotator, false);
+			}
+		}
+		auto SpawnPicketRun = [&](const FVector& From, const FVector& To)
+		{
+			const float Length = FVector2D::Distance(
+				FVector2D(From.X, From.Y), FVector2D(To.X, To.Y));
+			const FVector Mid = (From + To) * 0.5f;
+			const bool bAlongX = FMath::Abs(To.X - From.X) > FMath::Abs(To.Y - From.Y);
+			for (const float RailZ : { 42.0f, 78.0f })
+			{
+				SpawnBox(FVector(Mid.X, Mid.Y, GroundZ + RailZ),
+					bAlongX ? FVector(Length, 8.0f, 10.0f)
+						: FVector(8.0f, Length, 10.0f),
+					WoodTrim, false);
+			}
+			const int32 PicketCount = FMath::Max(2, FMath::RoundToInt(Length / 55.0f) + 1);
+			for (int32 i = 0; i < PicketCount; ++i)
+			{
+				const FVector P = FMath::Lerp(From, To,
+					float(i) / float(PicketCount - 1));
+				SpawnBox(FVector(P.X, P.Y, GroundZ + 48.0f),
+					FVector(12.0f, 6.0f, 96.0f), WoodTrim, false,
+					FRotator(0.0f, bAlongX ? 0.0f : 90.0f, 0.0f));
+			}
+		};
+		SpawnPicketRun(FVector(800.0f, 2380.0f, GroundZ), FVector(1500.0f, 2380.0f, GroundZ));
+		SpawnPicketRun(FVector(800.0f, 1720.0f, GroundZ), FVector(800.0f, 2380.0f, GroundZ));
+		SpawnPicketRun(FVector(1500.0f, 1720.0f, GroundZ), FVector(1500.0f, 2380.0f, GroundZ));
+		SpawnPicketRun(FVector(800.0f, 1720.0f, GroundZ), FVector(1050.0f, 1720.0f, GroundZ));
+		SpawnPicketRun(FVector(1250.0f, 1720.0f, GroundZ), FVector(1500.0f, 1720.0f, GroundZ));
+		SpawnBarrel(FVector(1620.0f, 1800.0f, GroundZ), 110.0f);
+	}
+
+	// Stable shed, NE corner: open-front two-stall timber shed with a
+	// sloped roof, stall divider, hay, trough and dressing. Enterable
+	// from the south like the buildings.
+	{
+		const FVector Stable(2050.0f, 2100.0f, GroundZ);
+		SpawnBox(FVector(Stable.X, 2413.0f, GroundZ + 170.0f),
+			FVector(950.0f, 24.0f, 340.0f), WoodWallAlt);
+		for (const float SideX : { 1587.0f, 2513.0f })
+		{
+			SpawnBox(FVector(SideX, Stable.Y, GroundZ + 170.0f),
+				FVector(24.0f, 650.0f, 340.0f), WoodWall);
+		}
+		for (const float PostX : { 1600.0f, 2050.0f, 2500.0f })
+		{
+			SpawnBox(FVector(PostX, 1825.0f, GroundZ + 180.0f),
+				FVector(24.0f, 24.0f, 360.0f), WoodDark);
+		}
+		SpawnBox(FVector(Stable.X, 1825.0f, GroundZ + 355.0f),
+			FVector(950.0f, 20.0f, 24.0f), WoodDark, false);
+		SpawnBox(FVector(Stable.X, Stable.Y, GroundZ + 398.0f),
+			FVector(1030.0f, 730.0f, 16.0f), WoodRoof, true,
+			FRotator(0.0f, 0.0f, 9.0f));
+		// Stall divider and its top rail.
+		SpawnBox(FVector(Stable.X, 2110.0f, GroundZ + 110.0f),
+			FVector(16.0f, 540.0f, 220.0f), WoodWallAlt);
+		SpawnBox(FVector(Stable.X, 2110.0f, GroundZ + 228.0f),
+			FVector(20.0f, 540.0f, 16.0f), WoodDark, false);
+		SpawnBox(FVector(Stable.X, 1812.0f, GroundZ + 292.0f),
+			FVector(430.0f, 14.0f, 92.0f), WoodWallAlt, false);
+		SpawnSignText(TEXT("STABLE"),
+			FVector(Stable.X, 1800.0f, GroundZ + 292.0f), 46.0f);
+		// Hay balls (migrated) in the stalls, bale stack by the front.
+		for (const FVector2D& HayXY : { FVector2D(1800.0f, 2280.0f),
+				FVector2D(2320.0f, 2300.0f) })
+		{
+			if (!SpawnModel(
+					TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Fol_Hay_Ball.SM_Fol_Hay_Ball"),
+					FVector(HayXY.X, HayXY.Y, GroundZ), 1.1f, 30.0f, false))
+			{
+				SpawnPrim(SphereMesh, FVector(HayXY.X, HayXY.Y, GroundZ + 46.0f),
+					FVector(122.0f, 122.0f, 102.0f), HayTan,
+					FRotator::ZeroRotator, false);
+			}
+		}
+		SpawnBox(FVector(1760.0f, 1920.0f, GroundZ + 32.0f),
+			FVector(124.0f, 72.0f, 64.0f), HayTan, true, FRotator(0.0f, 14.0f, 0.0f));
+		SpawnBox(FVector(1760.0f, 1920.0f, GroundZ + 94.0f),
+			FVector(112.0f, 66.0f, 60.0f), HayTan, true, FRotator(0.0f, -8.0f, 0.0f));
+		// Trough, crates, barrel and sack dressing.
+		SpawnBox(FVector(2280.0f, 1920.0f, GroundZ + 30.0f),
+			FVector(280.0f, 72.0f, 60.0f), WoodDark);
+		SpawnBox(FVector(2280.0f, 1920.0f, GroundZ + 58.0f),
+			FVector(256.0f, 52.0f, 6.0f), FLinearColor(0.08f, 0.14f, 0.18f), false);
+		SpawnCrate(FVector(2400.0f, 2050.0f, GroundZ), 20.0f, 88.0f);
+		SpawnBarrel(FVector(1660.0f, 2050.0f, GroundZ), 45.0f);
+		if (!SpawnModel(TEXT("/Game/WesterTown/Models/Props/SM_Fabric_Sack_Set1.SM_Fabric_Sack_Set1"),
+				FVector(1660.0f, 2220.0f, GroundZ), 1.0f, 0.0f, true))
+		{
+			SpawnPrim(SphereMesh, FVector(1660.0f, 2220.0f, GroundZ + 34.0f),
+				FVector(84.0f, 84.0f, 76.0f), HayTan, FRotator::ZeroRotator, true);
+		}
+	}
+
+	// Backyard lanterns + warm pools so the strip reads in the fog.
+	SpawnLantern(FVector(420.0f, 1780.0f, GroundZ));
+	SpawnLantern(FVector(1600.0f, 1720.0f, GroundZ));
+	SpawnWarmLight(FVector(0.0f, 2100.0f, GroundZ + 320.0f), 6000.0f, 1250.0f);
+	SpawnWarmLight(FVector(2050.0f, 2000.0f, GroundZ + 300.0f), 5000.0f, 1050.0f);
+	UE_LOG(LogNightmareArt, Display,
+		TEXT("WESTERN backyard applied fenceY=%.0f facilities="
+			"waterTower,woodpile,well,laundry,garden,stable"),
+		Layout::BackyardMinY);
+
+	// ---- 9. Distant backdrop ring + ZBrush terrain ----------------------
+	// No blank horizon: cliff/pillar/distant rocks, dead trees and
+	// scrub ring the fence at 45-150m as fog silhouettes (instanced,
+	// no shadow, no collision -- perf: one draw per mesh type).
+	// ZBrush-sculpted RockCluster/RubbleSlab dress the near ground and
+	// MesaSilhouette masses anchor the skyline (Tools/ZBrush/
+	// TerrainBatchTemplate.txt, imported by import_zbrush_terrain.py;
+	// missing assets degrade to the Fab ring alone).
+	{
+		FRandomStream BackdropRng(20261223);
+		auto RingTransforms = [&](int32 Count, float MinR, float MaxR,
+			float MinScale, float MaxScale, float BaseZ) -> TArray<FTransform>
+		{
+			TArray<FTransform> Out;
+			for (int32 i = 0; i < Count; ++i)
+			{
+				const float Angle = (float(i) + BackdropRng.FRandRange(-0.4f, 0.4f))
+					/ float(Count) * 2.0f * PI;
+				const float R = BackdropRng.FRandRange(MinR, MaxR);
+				const float Scale = BackdropRng.FRandRange(MinScale, MaxScale);
+				Out.Add(FTransform(
+					FRotator(0.0f, BackdropRng.FRandRange(0.0f, 360.0f), 0.0f),
+					FVector(FMath::Cos(Angle) * R, 300.0f + FMath::Sin(Angle) * R, BaseZ),
+					FVector(Scale)));
+			}
+			return Out;
+		};
+		int32 BackdropCount = 0;
+		BackdropCount += SpawnISM(TEXT("/Game/WesterTown/Models/Nature/Rocks/SM_Cliff_Rock_1.SM_Cliff_Rock_1"),
+			RingTransforms(14, 7500.0f, 13000.0f, 0.8f, 1.4f, GroundZ - 200.0f));
+		BackdropCount += SpawnISM(TEXT("/Game/WesterTown/Models/Nature/Rocks/SM_Cliff_Rock_3.SM_Cliff_Rock_3"),
+			RingTransforms(12, 8000.0f, 14000.0f, 0.7f, 1.2f, GroundZ - 200.0f));
+		BackdropCount += SpawnISM(TEXT("/Game/WesterTown/Models/Nature/Rocks/SM_Pillar_Rock_1.SM_Pillar_Rock_1"),
+			RingTransforms(10, 6500.0f, 11000.0f, 0.35f, 0.6f, GroundZ - 100.0f));
+		BackdropCount += SpawnISM(TEXT("/Game/WesterTown/Models/Nature/Rocks/SM_Dist_Rock_Set1.SM_Dist_Rock_Set1"),
+			RingTransforms(16, 9000.0f, 14000.0f, 0.35f, 0.6f, GroundZ - 100.0f));
+		BackdropCount += SpawnISM(TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Fol_Dead_Tree_1.SM_Fol_Dead_Tree_1"),
+			RingTransforms(26, 4200.0f, 8000.0f, 1.2f, 2.2f, GroundZ));
+		BackdropCount += SpawnISM(TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Fol_Dead_Tree_2.SM_Fol_Dead_Tree_2"),
+			RingTransforms(22, 4200.0f, 8500.0f, 1.2f, 2.2f, GroundZ));
+		BackdropCount += SpawnISM(TEXT("/Game/WesterTown/Models/Nature/Foliage/SM_Fol_Bush_1.SM_Fol_Bush_1"),
+			RingTransforms(70, 3600.0f, 7000.0f, 1.0f, 2.4f, GroundZ));
+		// ZBrush mesa skyline (large, far, fog silhouette).
+		BackdropCount += SpawnISM(TEXT("/Game/Art/Terrain/SM_ZB_MesaSilhouette.SM_ZB_MesaSilhouette"),
+			RingTransforms(8, 13000.0f, 18000.0f, 5.0f, 8.0f, GroundZ - 300.0f));
+		// ZBrush near-ground dressing: rock clusters at fence corners /
+		// street ends, rubble slabs breaking the road and yard surfaces.
+		int32 ZBrushNear = 0;
+		for (const FVector& Loc : { FVector(-2550.0f, -1650.0f, GroundZ),
+			FVector(2550.0f, -1650.0f, GroundZ), FVector(-2550.0f, 2350.0f, GroundZ),
+			FVector(2550.0f, 2350.0f, GroundZ), FVector(-1900.0f, -1500.0f, GroundZ),
+			FVector(1900.0f, 1500.0f, GroundZ) })
+		{
+			if (SpawnModel(TEXT("/Game/Art/Terrain/SM_ZB_RockCluster.SM_ZB_RockCluster"),
+					Loc, 0.45f, BackdropRng.FRandRange(0.0f, 360.0f), true))
+			{
+				++ZBrushNear;
+			}
+		}
+		for (const FVector& Loc : { FVector(-2100.0f, -1150.0f, GroundZ + 4.0f),
+			FVector(2150.0f, -1100.0f, GroundZ + 4.0f), FVector(300.0f, 1900.0f, GroundZ + 4.0f),
+			FVector(-1600.0f, 1750.0f, GroundZ + 4.0f) })
+		{
+			if (SpawnModel(TEXT("/Game/Art/Terrain/SM_ZB_RubbleSlab.SM_ZB_RubbleSlab"),
+					Loc, 0.35f, BackdropRng.FRandRange(0.0f, 360.0f), false))
+			{
+				++ZBrushNear;
+			}
+		}
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("WESTERN backdrop instances=%d zbrushNear=%d"), BackdropCount, ZBrushNear);
+	}
+
+	UE_LOG(LogNightmareArt, Display,
+		TEXT("WESTERN scene applied legacyHidden=%d largeFab=%d smallFab=%d "
+			"scatter=%d (fab=%d fallback=%d) playArea X[%.0f,%.0f] Y[%.0f,%.0f]"),
+		LegacyHidden, bLargeFab ? 1 : 0, bSmallFab ? 1 : 0,
+		Scatter.Num(), ScatterFab, ScatterFallback,
+		-HalfX, HalfX, MinY, MaxY);
 }

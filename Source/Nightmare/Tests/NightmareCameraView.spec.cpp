@@ -7,6 +7,7 @@
 #include "GameFramework/SpringArmComponent.h"
 #include "Misc/AutomationTest.h"
 #include "NightmareCameraViewTypes.h"
+#include "NightmareCompanionActor.h"
 #include "NightmareDevCharacter.h"
 #include "UObject/Package.h"
 
@@ -33,8 +34,9 @@ void FNightmareCameraViewSpec::Define()
 			TestEqual(TEXT("socket"), Pose.SocketOffset, RightOffset);
 			TestTrue(TEXT("socket Y > 0"), Pose.SocketOffset.Y > 0.0f);
 			TestFalse(TEXT("hide mesh"), Pose.bHideOwnerMesh);
-			TestTrue(TEXT("orient"), Pose.bOrientRotationToMovement);
-			TestFalse(TEXT("controller yaw"), Pose.bUseControllerRotationYaw);
+			// Facing contract: body faces aim, never WASD direction.
+			TestFalse(TEXT("orient"), Pose.bOrientRotationToMovement);
+			TestTrue(TEXT("controller yaw"), Pose.bUseControllerRotationYaw);
 			TestTrue(TEXT("collision"), Pose.bDoCollisionTest);
 		});
 
@@ -97,8 +99,11 @@ void FNightmareCameraViewSpec::Define()
 			TestEqual(TEXT("socket"), Dev->GetCameraBoom()->SocketOffset, FVector(0.0f, 70.0f, 55.0f));
 			TestTrue(TEXT("socket Y > 0"), Dev->GetCameraBoom()->SocketOffset.Y > 0.0f);
 			TestFalse(TEXT("hide"), Dev->IsViewHidingOwnerMesh());
-			TestFalse(TEXT("controller yaw"), Dev->bUseControllerRotationYaw);
-			TestTrue(TEXT("orient"), Dev->GetCharacterMovement()->bOrientRotationToMovement);
+			TestTrue(TEXT("controller yaw"), Dev->bUseControllerRotationYaw);
+			TestFalse(TEXT("orient"), Dev->GetCharacterMovement()->bOrientRotationToMovement);
+			// Aim pitch/roll must not tilt the body.
+			TestFalse(TEXT("controller pitch"), Dev->bUseControllerRotationPitch);
+			TestFalse(TEXT("controller roll"), Dev->bUseControllerRotationRoll);
 		});
 
 		It("toggles FirstPerson then back to ThirdPerson without changing shoulder", [this]()
@@ -127,6 +132,10 @@ void FNightmareCameraViewSpec::Define()
 			TestEqual(TEXT("3P arm"), Dev->GetCameraBoom()->TargetArmLength, 400.0f);
 			TestEqual(TEXT("3P socket"), Dev->GetCameraBoom()->SocketOffset, FVector(0.0f, 70.0f, 55.0f));
 			TestFalse(TEXT("3P hide"), Dev->IsViewHidingOwnerMesh());
+			// Back in ThirdPerson the facing contract is unchanged:
+			// aim yaw on, orient-to-movement off, in both views.
+			TestTrue(TEXT("3P yaw"), Dev->bUseControllerRotationYaw);
+			TestFalse(TEXT("3P orient"), Dev->GetCharacterMovement()->bOrientRotationToMovement);
 			TestEqual(
 				TEXT("shoulder unchanged"),
 				static_cast<uint8>(Dev->GetCameraShoulder()),
@@ -150,6 +159,62 @@ void FNightmareCameraViewSpec::Define()
 				static_cast<uint8>(ENightmareCameraShoulder::Left));
 			Dev->ToggleCameraView();
 			TestEqual(TEXT("back left Y"), static_cast<float>(Dev->GetCameraBoom()->SocketOffset.Y), -70.0f);
+		});
+	});
+
+	Describe("aim facing (never movement facing)", [this]()
+	{
+		// FaceRotation is the exact call PlayerController makes
+		// every tick with the mouse-driven control rotation; with
+		// bUseControllerRotationYaw on and orient-to-movement off
+		// it is the only thing that turns the body.
+		It("actor yaw follows control yaw in ThirdPerson, pitch does not tilt body", [this]()
+		{
+			ANightmareDevCharacter* Dev = NewObject<ANightmareDevCharacter>(GetTransientPackage());
+			Dev->SetActorRotation(FRotator(0.0f, 0.0f, 0.0f));
+			Dev->FaceRotation(FRotator(-30.0f, 90.0f, 0.0f), 0.016f);
+			TestTrue(TEXT("yaw = aim yaw"),
+				FMath::IsNearlyEqual(Dev->GetActorRotation().Yaw, 90.0f, 0.01f));
+			TestTrue(TEXT("pitch stays 0"),
+				FMath::IsNearlyEqual(Dev->GetActorRotation().Pitch, 0.0f, 0.01f));
+			// Strafe/backpedal input only translates: with orient
+			// off, movement velocity cannot re-aim the body.
+			TestFalse(TEXT("orient off"), Dev->GetCharacterMovement()->bOrientRotationToMovement);
+		});
+
+		It("actor yaw follows control yaw in FirstPerson too", [this]()
+		{
+			ANightmareDevCharacter* Dev = NewObject<ANightmareDevCharacter>(GetTransientPackage());
+			Dev->SetCameraViewMode(ENightmareCameraViewMode::FirstPerson);
+			Dev->SetActorRotation(FRotator(0.0f, 0.0f, 0.0f));
+			Dev->FaceRotation(FRotator(20.0f, -135.0f, 0.0f), 0.016f);
+			TestTrue(TEXT("1P yaw = aim yaw"),
+				FMath::IsNearlyEqual(Dev->GetActorRotation().Yaw, -135.0f, 0.01f));
+			TestTrue(TEXT("1P pitch stays 0"),
+				FMath::IsNearlyEqual(Dev->GetActorRotation().Pitch, 0.0f, 0.01f));
+		});
+
+		It("facing still follows aim while airborne (jump/strafe)", [this]()
+		{
+			ANightmareDevCharacter* Dev = NewObject<ANightmareDevCharacter>(GetTransientPackage());
+			Dev->GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+			Dev->SetActorRotation(FRotator(0.0f, 0.0f, 0.0f));
+			Dev->FaceRotation(FRotator(0.0f, 45.0f, 0.0f), 0.016f);
+			TestTrue(TEXT("airborne yaw = aim yaw"),
+				FMath::IsNearlyEqual(Dev->GetActorRotation().Yaw, 45.0f, 0.01f));
+			TestFalse(TEXT("airborne orient off"),
+				Dev->GetCharacterMovement()->bOrientRotationToMovement);
+		});
+
+		It("NPC companion keeps orient-to-movement facing", [this]()
+		{
+			ANightmareCompanionActor* Companion =
+				NewObject<ANightmareCompanionActor>(GetTransientPackage());
+			TestNotNull(TEXT("companion"), Companion);
+			TestTrue(TEXT("companion orient"),
+				Companion->GetCharacterMovement()->bOrientRotationToMovement);
+			TestFalse(TEXT("companion controller yaw"),
+				Companion->bUseControllerRotationYaw);
 		});
 	});
 }

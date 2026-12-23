@@ -13,13 +13,16 @@
 #include "NightmareDevCharacter.h"
 #include "NightmareEnemySpawner.h"
 #include "NightmareItemSpawner.h"
+#include "NightmareSceneLayout.h"
 
 ANightmareDevGameMode::ANightmareDevGameMode()
 {
 	DefaultPawnClass = ANightmareDevCharacter::StaticClass();
-	ItemSpawnerLocation = FVector(0.0f, -600.0f, 150.0f);
-	EnemySpawnerLocation = FVector(0.0f, -100.0f, 100.0f);
-	SafeSpawnLocation = FVector(0.0f, -600.0f, 220.0f);
+	// Western-town layout: player spawns in the open clearing / dirt
+	// street in front of both building doors (see NightmareSceneLayout).
+	ItemSpawnerLocation = NightmareSceneLayout::ItemSpawnerOrigin;
+	EnemySpawnerLocation = NightmareSceneLayout::EnemySpawnerOrigin;
+	SafeSpawnLocation = NightmareSceneLayout::PlayerSpawn;
 	bForceSafeSpawnLocation = true;
 	SpawnTraceHeight = 8000.0f;
 	SpawnSurfacePadding = 92.0f;
@@ -82,12 +85,10 @@ void ANightmareDevGameMode::EnsurePawnSafeSpawn(APawn* Pawn, const FVector& Slot
 		}
 	}
 
-	// Ground under a candidate XY. The old code took the FIRST hit of a
-	// sky-down trace, which at the lot spawn (0,-600) is the canopy deck
-	// (top Z=560), so the pawn was teleported onto the canopy roof and
-	// read as "stuck at spawn". Take every hit and keep the highest
-	// surface at or below the intended spawn centre: overhead canopy /
-	// roof / sign geometry is ignored, the lot pad (Z=100) wins.
+	// Ground under a candidate XY. Take every hit of a sky-down trace
+	// and keep the highest surface at or below the intended spawn
+	// centre: overhead porch / roof / sign geometry is ignored, the
+	// street surface (Z~104) wins.
 	auto GroundZAt = [&](const FVector2D& XY, float& OutGroundZ) -> bool
 	{
 		TArray<FHitResult> Hits;
@@ -114,7 +115,7 @@ void ANightmareDevGameMode::EnsurePawnSafeSpawn(APawn* Pawn, const FVector& Slot
 	// A candidate is usable only if the pawn capsule (shrunk 2cm so
 	// resting ground contact does not count) overlaps nothing blocking.
 	// This keeps the pawn out of props/walls/other pawns whose collision
-	// now blocks (fence, barrels, shelf, car, lamp, pumps, ...).
+	// now blocks (fence, barrels, crates, lantern posts, ...).
 	auto CandidateAt = [&](const FVector2D& XY, FVector& OutTarget) -> bool
 	{
 		float GroundZ = 0.0f;

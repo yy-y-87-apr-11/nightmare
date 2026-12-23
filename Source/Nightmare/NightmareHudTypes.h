@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "NightmareCameraViewTypes.h"
 #include "NightmareItemTypes.h"
+#include "NightmareRoundTypes.h"
 #include "NightmareHudTypes.generated.h"
 
 namespace NightmareHudDefaults
@@ -198,6 +199,20 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	float SurviveDurationSeconds;
 
+	/** Authoritative round clock (GameMode on host, GameState on clients). */
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	float RoundElapsedSeconds;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	float RoundDurationSeconds;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	ENightmareRoundPhase RoundPhase;
+
+	/** Show the top-centre countdown + phase label (Playing only). */
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	bool bRoundClockActive;
+
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	bool bHasEnemySpawner;
 
@@ -212,6 +227,16 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	ENightmareCameraShoulder CameraShoulder;
+
+	/** Magazine state (reserve unlimited). */
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	int32 AmmoInMagazine;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	int32 MagazineCapacity;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	bool bReloading;
 
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	float ProjectileSpeed;
@@ -238,11 +263,18 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 		, MatchState(ENightmareMatchState::Playing)
 		, MatchElapsedSeconds(0.0f)
 		, SurviveDurationSeconds(0.0f)
+		, RoundElapsedSeconds(0.0f)
+		, RoundDurationSeconds(NightmareRound::SurviveDurationSeconds)
+		, RoundPhase(ENightmareRoundPhase::Exploration)
+		, bRoundClockActive(false)
 		, bHasEnemySpawner(false)
 		, EnemyAliveCount(0)
 		, EnemyNextSpawnSeconds(-1.0f)
 		, CameraViewMode(ENightmareCameraViewMode::ThirdPerson)
 		, CameraShoulder(ENightmareCameraShoulder::Right)
+		, AmmoInMagazine(0)
+		, MagazineCapacity(0)
+		, bReloading(false)
 		, ProjectileSpeed(0.0f)
 		, ProjectileDamage(0.0f)
 		, bTestMode(false)
@@ -258,6 +290,31 @@ struct NIGHTMARE_API FNightmareHudSnapshot
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	TArray<FNightmareHudStaminaBlock> StaminaBlocks;
 
+	/** Continuous health-bar fill 0..1 (the pips alone read as "wrong":
+	 *  10 coarse steps plus 4 never-filled reserved pips). */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	float StaminaRatio;
+
+	/** e.g. "體力 823 / 1000". */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString StaminaText;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FLinearColor StaminaBarColor;
+
+	/** Countdown label "m:ss" (300 - elapsed) and current phase name. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString CountdownText;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString PhaseText;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FLinearColor CountdownColor;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	bool bShowRoundClock;
+
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	TArray<FNightmareHudInventorySlot> InventorySlots;
 
@@ -265,6 +322,13 @@ struct NIGHTMARE_API FNightmareHudSnapshot
 	TArray<FNightmareHudStatusIcon> StatusIcons;
 
 	/** Selected slot inspection line, e.g. "[1] -SPD x0.40 (6s)  F use". */
+	/** e.g. "彈匣 8 / 8", empty/reloading prompts included. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString AmmoText;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FLinearColor AmmoColor;
+
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	FString SelectedItemLabel;
 
@@ -278,7 +342,12 @@ struct NIGHTMARE_API FNightmareHudSnapshot
 	bool bTestMode;
 
 	FNightmareHudSnapshot()
-		: SelectedItemColor(FLinearColor::White)
+		: StaminaRatio(0.0f)
+		, StaminaBarColor(FLinearColor::White)
+		, CountdownColor(FLinearColor::White)
+		, bShowRoundClock(false)
+		, AmmoColor(FLinearColor::White)
+		, SelectedItemColor(FLinearColor::White)
 		, bTestMode(false)
 	{
 	}

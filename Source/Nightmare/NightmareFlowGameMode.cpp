@@ -16,6 +16,11 @@
 #include "NightmareSpectatorPawn.h"
 #include "NightmareOnlineSessionSubsystem.h"
 #include "Engine/GameInstance.h"
+#include "Components/ExponentialHeightFogComponent.h"
+#include "Engine/ExponentialHeightFog.h"
+#include "Engine/PostProcessVolume.h"
+#include "NightmareSfxSubsystem.h"
+#include "NightmareStaminaComponent.h"
 
 ANightmareFlowGameMode::ANightmareFlowGameMode()
 {
@@ -23,6 +28,10 @@ ANightmareFlowGameMode::ANightmareFlowGameMode()
 	GameStateClass = ANightmareGameState::StaticClass();
 	PlayerStateClass = ANightmarePlayerState::StaticClass();
 	FlowPhase = ENightmareFlowPhase::MainMenu;
+	// Round clock lives in Tick(); bCanEverTick must be set before spawn
+	// or the tick function is never registered (survived=0 settlement bug).
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = true;
 }
 
 void ANightmareFlowGameMode::BeginPlay()
@@ -31,7 +40,7 @@ void ANightmareFlowGameMode::BeginPlay()
 	SetSpawnersActive(false);
 	ResetSpawnerSessions();
 	FlowPhase = ENightmareFlowPhase::MainMenu;
-	PrimaryActorTick.bCanEverTick = true;
+	SetActorTickEnabled(true);
 }
 
 void ANightmareFlowGameMode::SetFlowPhase(ENightmareFlowPhase NewPhase)
@@ -80,6 +89,7 @@ void ANightmareFlowGameMode::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	if (FlowPhase == ENightmareFlowPhase::Playing)
 	{
+		TickRound(DeltaSeconds);
 		CheckEliminationAndWin();
 	}
 }
@@ -115,38 +125,118 @@ void ANightmareFlowGameMode::EliminatePlayer(APlayerController* PlayerController
 void ANightmareFlowGameMode::CheckEliminationAndWin()
 {
 	// Host authority only (GameMode exists only on authority).
-	bool bAnyWon = false;
+	// Death and win are decided here, every tick, from the two
+	// authoritative facts — each human pawn's stamina and the round
+	// clock — not from per-pawn MatchComponent state. Previously a
+	// pawn whose MatchComponent had not ticked (or whose stamina was
+	// healed back above 0 in the same frame) could sit at 0 stamina
+	// with the round never ending, and the win depended on a second,
+	// per-pawn clock drifting against the round clock.
+	if (FlowPhase != ENightmareFlowPhase::Playing)
+	{
+		return;
+	}
+	TArray<APlayerController*> DepletedPlayers;
+	int32 HumanCount = 0;
+	int32 AliveHumans = 0;
+	int32 EliminatedHumans = 0;
+	int32 SpawningHumans = 0; // pawn without stamina yet
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
 	{
 		APlayerController* PC = It->Get();
-		ANightmarePlayerState* PS = PC ? PC->GetPlayerState<ANightmarePlayerState>() : nullptr;
-		if (!PC || (PS && PS->bEliminated)) { continue; }
-		ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(PC->GetPawn());
-		UNightmareMatchComponent* Match = DevChar ? DevChar->GetNightmareMatch() : nullptr;
-		if (!Match) { continue; }
-		if (Match->GetMatchState() == ENightmareMatchState::Won) { bAnyWon = true; }
-		if (Match->GetMatchState() == ENightmareMatchState::Failed)
+		if (!PC)
 		{
-			if (GetHumanPlayerCount() <= 1)
-			{
-				EnterFailedPopupPhase(PC); // M3 single-player compatibility.
-				return;
-			}
-			EliminatePlayer(PC); // M1: first out -> floating observer.
+			continue;
 		}
+		++HumanCount;
+		ANightmarePlayerState* PS = PC->GetPlayerState<ANightmarePlayerState>();
+		if (PS && PS->bEliminated)
+		{
+			++EliminatedHumans;
+			continue;
+		}
+		ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(PC->GetPawn());
+		UNightmareStaminaComponent* Stamina = DevChar ? DevChar->GetNightmareStamina() : nullptr;
+		if (!Stamina)
+		{
+			// Pawn mid-respawn / not a survivor yet: neither alive nor
+			// depleted, so it cannot settle the round either way.
+			++SpawningHumans;
+			continue;
+		}
+		if (Stamina->IsDepleted() || Stamina->GetCurrentStamina() <= 0.0f)
+		{
+			DepletedPlayers.Add(PC);
+		}
+		else
+		{
+			++AliveHumans;
+		}
+	}
+	// Eliminated spectators do not block a wipe verdict once every
+	// remaining survivor is depleted; a pawn still spawning does.
+	const bool bAllHumansDepleted = HumanCount > 0 && AliveHumans == 0
+		&& SpawningHumans == 0 && DepletedPlayers.Num() > 0
+		&& DepletedPlayers.Num() + EliminatedHumans >= HumanCount;
+	const ENightmareRoundOutcome Outcome = NightmareRound::EvaluateOutcome(
+		bAllHumansDepleted, AliveHumans > 0, RoundElapsedSeconds);
+	if (Outcome == ENightmareRoundOutcome::Failed)
+	{
+		UE_LOG(LogTemp, Display, TEXT("ROUND failed: all humans depleted t=%.1f humans=%d"),
+			RoundElapsedSeconds, HumanCount);
+		EnterFailedPopupPhase(GetWorld()->GetFirstPlayerController());
+		return;
+	}
+	if (Outcome == ENightmareRoundOutcome::Won)
+	{
+		UE_LOG(LogTemp, Display, TEXT("ROUND won: time up t=%.1f aliveHumans=%d"),
+			RoundElapsedSeconds, AliveHumans);
+		EnterWonPopupPhase(GetWorld()->GetFirstPlayerController());
+		return;
+	}
+	// Ongoing: in multiplayer a depleted player becomes a spectator
+	// while teammates play on; single-player depletion already
+	// returned Failed above (AliveHumans == 0).
+	if (HumanCount > 1)
+	{
+		for (APlayerController* PC : DepletedPlayers)
+		{
+			EliminatePlayer(PC);
+		}
+		if (ANightmareGameState* GS = GetGameState<ANightmareGameState>())
+		{
+			if (GS->AreAllPlayersEliminated())
+			{
+				EnterFailedPopupPhase(GetWorld()->GetFirstPlayerController());
+			}
+		}
+	}
+}
+
+void ANightmareFlowGameMode::DebugSetRoundElapsedSeconds(float NewElapsedSeconds)
+{
+	if (FlowPhase != ENightmareFlowPhase::Playing)
+	{
+		return;
+	}
+	RoundElapsedSeconds = FMath::Max(0.0f, NewElapsedSeconds);
+	RoundPhase = NightmareRound::PhaseForElapsed(RoundElapsedSeconds);
+	while (NextSurgeIndex < NightmareRound::SurgeEventCount()
+		&& NightmareRound::SurgeEventAt(NextSurgeIndex).TimeSeconds <= RoundElapsedSeconds)
+	{
+		++NextSurgeIndex; // skipped waves do not burst retroactively
+	}
+	if (RoundElapsedSeconds >= NightmareRound::EventTimeSeconds)
+	{
+		bRoundEventFired = true;
 	}
 	if (ANightmareGameState* GS = GetGameState<ANightmareGameState>())
 	{
-		if (GS->AreAllPlayersEliminated())
-		{
-			EnterFailedPopupPhase(GetWorld()->GetFirstPlayerController()); // M2 all out.
-			return;
-		}
+		GS->ElapsedSeconds = RoundElapsedSeconds;
+		GS->RoundPhase = RoundPhase;
 	}
-	if (bAnyWon)
-	{
-		EnterWonPopupPhase(GetWorld()->GetFirstPlayerController());
-	}
+	UE_LOG(LogTemp, Display, TEXT("ROUND debug clock set t=%.1f phase=%s"),
+		RoundElapsedSeconds, NightmareRound::PhaseName(RoundPhase));
 }
 
 void ANightmareFlowGameMode::HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer)
@@ -232,7 +322,8 @@ int32 ANightmareFlowGameMode::GetAliveCompanionCount() const
 	int32 Count = 0;
 	for (const ANightmareCompanionActor* Companion : Companions)
 	{
-		if (Companion && !Companion->IsHumanControlled())
+		if (Companion && IsValid(Companion) && !Companion->IsHumanControlled()
+			&& !(Companion->GetStamina() && Companion->GetStamina()->IsDepleted()))
 		{
 			++Count;
 		}
@@ -330,6 +421,13 @@ void ANightmareFlowGameMode::ResetCompanionsToFormation(APawn* LeaderPawn)
 		Companion->SetActorLocation(Loc, false, nullptr, ETeleportType::TeleportPhysics);
 		Companion->SetLeader(LeaderPawn);
 		Companion->SetGameplayFrozen(false);
+		// New round revives companions too: depletion latches at 0
+		// until ResetStamina, so carrying a dead companion's stamina
+		// into the next round would leave it permanently depleted.
+		if (Companion->GetStamina())
+		{
+			Companion->GetStamina()->ResetStamina();
+		}
 	}
 }
 
@@ -369,6 +467,7 @@ void ANightmareFlowGameMode::StartGameplay(APlayerController* PlayerController)
 	}
 	SetFlowPhase(ENightmareFlowPhase::Playing);
 	SpawnCompanions(PlayerController->GetPawn());
+	ResetRoundState();
 	SpawnInitialSessionActors();
 }
 
@@ -379,6 +478,7 @@ void ANightmareFlowGameMode::EnterFailedPopupPhase(APlayerController* PlayerCont
 		return;
 	}
 
+	FinalizeSettlement(false);
 	SetSpawnersActive(false);
 	SetWorldActorsFrozen(true);
 	SetFlowPhase(ENightmareFlowPhase::FailedPopup);
@@ -391,6 +491,7 @@ void ANightmareFlowGameMode::EnterWonPopupPhase(APlayerController* PlayerControl
 		return;
 	}
 
+	FinalizeSettlement(true);
 	SetSpawnersActive(false);
 	SetWorldActorsFrozen(true);
 	SetFlowPhase(ENightmareFlowPhase::WonPopup);
@@ -428,6 +529,7 @@ void ANightmareFlowGameMode::RestartRound(APlayerController* PlayerController)
 		}
 	}
 	ResetCompanionsToFormation(PlayerController->GetPawn());
+	ResetRoundState();
 	SpawnInitialSessionActors();
 	SetFlowPhase(ENightmareFlowPhase::Playing);
 }
@@ -440,6 +542,7 @@ void ANightmareFlowGameMode::ReturnToMainMenu(APlayerController* PlayerControlle
 	}
 
 	SetSpawnersActive(false);
+	RestoreRoundVisuals();
 	DestroyLiveProjectiles();
 	DespawnCompanions();
 	ResetSpawnerSessions();
@@ -457,4 +560,402 @@ void ANightmareFlowGameMode::ReturnToMainMenu(APlayerController* PlayerControlle
 			Net->LeaveRoom(); // Host destroys the Steam room on return to menu.
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 300-second round: phases, difficulty curve, t=150 supply-drop event,
+// settlement grade. Authority only (GameMode); GameState replicates state.
+// ---------------------------------------------------------------------------
+
+void ANightmareFlowGameMode::BroadcastRoundAnnouncement(
+	const FString& Text, const FLinearColor& Color,
+	ENightmareRoundCue Cue, bool bPlayCue)
+{
+	// Subtitle pins the announcement to the phase the player is
+	// entering and the time left, e.g. "狂潮 · 剩餘 2:30" — the
+	// boundary itself was previously only a small bottom toast.
+	const FString Subtitle = Text.IsEmpty()
+		? FString()
+		: NightmareRound::AnnouncementSubtitle(RoundPhase, RoundElapsedSeconds);
+	bool bDelivered = false;
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(It->Get()))
+		{
+			bDelivered = true;
+			if (FlowPC->IsLocalController())
+			{
+				FlowPC->ClientShowRoundAnnouncement_Implementation(Text, Subtitle, Color, Cue, bPlayCue);
+			}
+			else
+			{
+				FlowPC->ClientShowRoundAnnouncement(Text, Subtitle, Color, Cue, bPlayCue);
+			}
+		}
+	}
+	if (!bDelivered && bPlayCue)
+	{
+		// No player controller yet (programmatic start): at least the
+		// host hears the cue, as before.
+		UNightmareSfxSubsystem::PlayRoundCue(this, Cue);
+	}
+}
+
+void ANightmareFlowGameMode::FireRoundCue(ENightmareRoundPhase Phase)
+{
+	if (Phase == ENightmareRoundPhase::Finished)
+	{
+		if (bFinishedCueFired)
+		{
+			return; // Phase clock and settlement both reach Finished; cue once.
+		}
+		bFinishedCueFired = true;
+	}
+	UE_LOG(LogTemp, Display, TEXT("ROUND cue phase=%s t=%.1f"),
+		NightmareRound::PhaseName(Phase), RoundElapsedSeconds);
+	// Every phase transition gets the large announcement (title +
+	// phase/remaining subtitle + edge flash) plus the existing SFX
+	// cue, to all players. Frenzy (t=150) announces the horde; the
+	// same-tick supply-drop Event no longer double-fires it.
+	// Finished stays text-less here: win/loss wording belongs to the
+	// settlement popup, which knows the actual outcome.
+	const FLinearColor Brass(0.84f, 0.78f, 0.62f, 1.0f);
+	const FLinearColor Blood(0.85f, 0.20f, 0.16f, 1.0f);
+	switch (Phase)
+	{
+	case ENightmareRoundPhase::Exploration:
+		BroadcastRoundAnnouncement(
+			TEXT("活下去：300 秒"), Brass, ENightmareRoundCue::Escalation, false);
+		break;
+	case ENightmareRoundPhase::Escalation:
+		BroadcastRoundAnnouncement(
+			TEXT("敵潮逼近！"), Brass, ENightmareRoundCue::Escalation, true);
+		break;
+	case ENightmareRoundPhase::Event:
+	case ENightmareRoundPhase::Frenzy:
+		BroadcastRoundAnnouncement(
+			TEXT("狂潮來襲！"), Blood, ENightmareRoundCue::Horde, true);
+		break;
+	case ENightmareRoundPhase::LastStand:
+		BroadcastRoundAnnouncement(
+			TEXT("最後防線：撐住！"), Blood, ENightmareRoundCue::LastStand, true);
+		break;
+	case ENightmareRoundPhase::Finished:
+		BroadcastRoundAnnouncement(
+			FString(), Brass, ENightmareRoundCue::Settlement, true);
+		break;
+	}
+}
+
+void ANightmareFlowGameMode::TriggerSurgeEvent(int32 SurgeIndex)
+{
+	const FNightmareSurgeEvent& Surge = NightmareRound::SurgeEventAt(SurgeIndex);
+	int32 Spawned = 0;
+	if (EnemySpawner)
+	{
+		Spawned = EnemySpawner->SpawnSurgeBurst(Surge.BurstCount);
+	}
+	UE_LOG(LogTemp, Display,
+		TEXT("ROUND surge index=%d t=%.1f burst=%d spawned=%d alive=%d cap=%d phaseAligned=%d"),
+		SurgeIndex, RoundElapsedSeconds, Surge.BurstCount, Spawned,
+		EnemySpawner ? EnemySpawner->GetAliveEnemyCount() : 0,
+		EnemySpawner ? EnemySpawner->GetMaxAliveEnemies() : 0,
+		Surge.bPhaseAligned ? 1 : 0);
+
+	// The t=150 surge also drops supplies ahead of the frenzy.
+	if (!bRoundEventFired
+		&& FMath::IsNearlyEqual(Surge.TimeSeconds, NightmareRound::EventTimeSeconds))
+	{
+		bRoundEventFired = true;
+		TriggerRoundEvent();
+	}
+
+	if (Surge.bPhaseAligned)
+	{
+		return; // Phase announcement this same tick covers title/cue.
+	}
+	// Mid-phase wave: announce with the existing cue for its phase.
+	const ENightmareRoundCue Cue = Surge.TimeSeconds < NightmareRound::FrenzyStartSeconds
+		? ENightmareRoundCue::Escalation
+		: (Surge.TimeSeconds < NightmareRound::LastStandStartSeconds
+			? ENightmareRoundCue::Horde
+			: ENightmareRoundCue::LastStand);
+	BroadcastRoundAnnouncement(
+		NightmareRound::SurgeLabel(SurgeIndex),
+		FLinearColor(0.85f, 0.20f, 0.16f, 1.0f), Cue, true);
+}
+
+void ANightmareFlowGameMode::ResetRoundState()
+{
+	RoundElapsedSeconds = 0.0f;
+	RoundPhase = ENightmareRoundPhase::Exploration;
+	bRoundEventFired = false;
+	bFinishedCueFired = false;
+	NextSurgeIndex = 0;
+	RoundVisualSyncTimer = 0.0f;
+	RoundTotalTeammates = CountTotalTeammates();
+	if (ANightmareGameState* GS = GetGameState<ANightmareGameState>())
+	{
+		GS->ResetRoundStats();
+	}
+	ApplyRoundTuning(NightmareRound::TuningForElapsed(0.0f), true);
+	UE_LOG(LogTemp, Display, TEXT("ROUND start duration=%.0f teammates=%d phase=Exploration"),
+		NightmareRound::SurviveDurationSeconds, RoundTotalTeammates);
+	FireRoundCue(ENightmareRoundPhase::Exploration);
+}
+
+void ANightmareFlowGameMode::TickRound(float DeltaSeconds)
+{
+	if (DeltaSeconds <= 0.0f)
+	{
+		return;
+	}
+	RoundElapsedSeconds += DeltaSeconds;
+	RoundTotalTeammates = FMath::Max(RoundTotalTeammates, CountTotalTeammates());
+
+	// Apply the curve first so a surge burst this tick uses the new
+	// phase's alive cap, not last tick's.
+	const FNightmareRoundTuning Tuning = NightmareRound::TuningForElapsed(RoundElapsedSeconds);
+	ApplyRoundTuning(Tuning, false);
+
+	// Horde surges: fire every scheduled wave the clock has crossed
+	// (a large step can cross several; each logs and bursts in order,
+	// still bounded by the alive cap).
+	while (NextSurgeIndex < NightmareRound::SurgeEventCount()
+		&& RoundElapsedSeconds >= NightmareRound::SurgeEventAt(NextSurgeIndex).TimeSeconds)
+	{
+		TriggerSurgeEvent(NextSurgeIndex);
+		++NextSurgeIndex;
+	}
+
+	const ENightmareRoundPhase NewPhase = NightmareRound::PhaseForElapsed(RoundElapsedSeconds);
+	if (NewPhase != RoundPhase)
+	{
+		UE_LOG(LogTemp, Display, TEXT("ROUND phase %s -> %s t=%.1f"),
+			NightmareRound::PhaseName(RoundPhase), NightmareRound::PhaseName(NewPhase), RoundElapsedSeconds);
+		RoundPhase = NewPhase;
+		if (ANightmareGameState* GS = GetGameState<ANightmareGameState>())
+		{
+			GS->RoundPhase = RoundPhase;
+			GS->ElapsedSeconds = RoundElapsedSeconds;
+		}
+		FireRoundCue(RoundPhase);
+	}
+
+	// Fog/post-process writes and replicated elapsed sync at 4 Hz; the
+	// gameplay knobs above are cheap assignments and track every tick.
+	RoundVisualSyncTimer += DeltaSeconds;
+	if (RoundVisualSyncTimer >= 0.25f)
+	{
+		RoundVisualSyncTimer = 0.0f;
+		ApplyRoundVisuals(Tuning);
+		if (ANightmareGameState* GS = GetGameState<ANightmareGameState>())
+		{
+			GS->ElapsedSeconds = RoundElapsedSeconds;
+		}
+	}
+}
+
+void ANightmareFlowGameMode::TriggerRoundEvent()
+{
+	// t=150 supply-drop surge: burst of pickups ahead of the Frenzy ramp.
+	// Chosen over a blackout because it needs no light-actor inventory and
+	// the item spawner already enforces the alive cap.
+	int32 Spawned = 0;
+	if (ItemSpawner)
+	{
+		Spawned = ItemSpawner->SpawnRolledPickups(NightmareRound::EventDropPickupCount);
+	}
+	UE_LOG(LogTemp, Display, TEXT("ROUND event supply-drop t=%.1f spawned=%d alivePickups=%d"),
+		RoundElapsedSeconds, Spawned, ItemSpawner ? ItemSpawner->GetAlivePickupCount() : 0);
+}
+
+void ANightmareFlowGameMode::ApplyRoundTuning(const FNightmareRoundTuning& Tuning, bool bForceVisuals)
+{
+	if (EnemySpawner)
+	{
+		EnemySpawner->ApplyRoundTuning(
+			Tuning.EnemySpawnIntervalMin, Tuning.EnemySpawnIntervalMax, Tuning.MaxAliveEnemies);
+	}
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		if (ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(It->Get()->GetPawn()))
+		{
+			if (UNightmareStaminaComponent* Stamina = DevChar->GetNightmareStamina())
+			{
+				Stamina->SetDrainMultiplier(Tuning.StaminaDrainMultiplier);
+			}
+		}
+	}
+	for (ANightmareCompanionActor* Companion : Companions)
+	{
+		if (Companion && IsValid(Companion) && Companion->GetStamina())
+		{
+			Companion->GetStamina()->SetDrainMultiplier(Tuning.StaminaDrainMultiplier);
+		}
+	}
+	if (bForceVisuals)
+	{
+		ApplyRoundVisuals(Tuning);
+	}
+}
+
+void ANightmareFlowGameMode::ApplyRoundVisuals(const FNightmareRoundTuning& Tuning)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	// Baseline capture waits 1s into the first round: the art pass applies
+	// the verified fog/grade 0.5s after world start, and a programmatic
+	// round start (acceptance) must not capture pre-art defaults that the
+	// curve would then scale for the whole round.
+	const bool bMayCaptureBaseline = RoundElapsedSeconds >= 1.0f;
+	if (!RoundFogActor.IsValid())
+	{
+		for (TActorIterator<AExponentialHeightFog> It(World); It; ++It)
+		{
+			RoundFogActor = *It;
+			break;
+		}
+	}
+	if (AExponentialHeightFog* FogActor = RoundFogActor.Get())
+	{
+		if (UExponentialHeightFogComponent* Fog = FogActor->GetComponent())
+		{
+			if (!bFogBaselineCaptured && bMayCaptureBaseline)
+			{
+				BaselineFogDensity = Fog->FogDensity;
+				bFogBaselineCaptured = true;
+			}
+			if (bFogBaselineCaptured)
+			{
+				Fog->SetFogDensity(BaselineFogDensity * Tuning.FogDensityMultiplier);
+			}
+		}
+	}
+	if (!RoundPostProcessVolume.IsValid())
+	{
+		for (TActorIterator<APostProcessVolume> It(World); It; ++It)
+		{
+			if (It->bUnbound)
+			{
+				RoundPostProcessVolume = *It;
+				break;
+			}
+		}
+	}
+	if (APostProcessVolume* PP = RoundPostProcessVolume.Get())
+	{
+		FPostProcessSettings& S = PP->Settings;
+		if (!bPostBaselineCaptured && !bMayCaptureBaseline)
+		{
+			return;
+		}
+		if (!bPostBaselineCaptured)
+		{
+			BaselineVignetteIntensity = S.VignetteIntensity;
+			BaselineSceneFringeIntensity = S.SceneFringeIntensity;
+			BaselineFilmGrainIntensity = S.FilmGrainIntensity;
+			bPostBaselineCaptured = true;
+		}
+		// VisualBlurAmount maps onto the art pass's existing pressure
+		// knobs (fringe/grain/vignette) rather than a DOF setup that
+		// would fight the verified grade.
+		const float Blur = FMath::Clamp(Tuning.VisualBlurAmount, 0.0f, 1.0f);
+		S.bOverride_VignetteIntensity = true;
+		S.VignetteIntensity = FMath::Clamp(BaselineVignetteIntensity + 0.25f * Blur, 0.0f, 1.5f);
+		S.bOverride_SceneFringeIntensity = true;
+		S.SceneFringeIntensity = BaselineSceneFringeIntensity + 1.2f * Blur;
+		S.bOverride_FilmGrainIntensity = true;
+		S.FilmGrainIntensity = BaselineFilmGrainIntensity + 0.6f * Blur;
+	}
+}
+
+void ANightmareFlowGameMode::RestoreRoundVisuals()
+{
+	if (bFogBaselineCaptured)
+	{
+		if (AExponentialHeightFog* FogActor = RoundFogActor.Get())
+		{
+			if (UExponentialHeightFogComponent* Fog = FogActor->GetComponent())
+			{
+				Fog->SetFogDensity(BaselineFogDensity);
+			}
+		}
+	}
+	if (bPostBaselineCaptured)
+	{
+		if (APostProcessVolume* PP = RoundPostProcessVolume.Get())
+		{
+			FPostProcessSettings& S = PP->Settings;
+			S.VignetteIntensity = BaselineVignetteIntensity;
+			S.SceneFringeIntensity = BaselineSceneFringeIntensity;
+			S.FilmGrainIntensity = BaselineFilmGrainIntensity;
+		}
+	}
+}
+
+int32 ANightmareFlowGameMode::CountTotalTeammates() const
+{
+	int32 Count = GetHumanPlayerCount();
+	for (const ANightmareCompanionActor* Companion : Companions)
+	{
+		if (Companion && IsValid(Companion) && !Companion->IsHumanControlled())
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
+int32 ANightmareFlowGameMode::CountAliveTeammates() const
+{
+	int32 Count = GetAliveCompanionCount();
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		APlayerController* PC = It->Get();
+		ANightmarePlayerState* PS = PC ? PC->GetPlayerState<ANightmarePlayerState>() : nullptr;
+		if (!PC || (PS && PS->bEliminated))
+		{
+			continue;
+		}
+		ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(PC->GetPawn());
+		if (DevChar && !(DevChar->GetNightmareStamina() && DevChar->GetNightmareStamina()->IsDepleted()))
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
+void ANightmareFlowGameMode::FinalizeSettlement(bool bWon)
+{
+	ANightmareGameState* GS = GetGameState<ANightmareGameState>();
+	if (!GS || GS->bSettlementFinal)
+	{
+		return;
+	}
+	FNightmareRoundStats Stats;
+	Stats.Kills = GS->RoundKills;
+	Stats.PickupsCollected = GS->RoundPickupsCollected;
+	Stats.AliveTeammates = CountAliveTeammates();
+	Stats.TotalTeammates = FMath::Max(RoundTotalTeammates, Stats.AliveTeammates);
+	Stats.SurvivedSeconds = FMath::Clamp(RoundElapsedSeconds, 0.0f, NightmareRound::SurviveDurationSeconds);
+	Stats.bWon = bWon;
+
+	// Freeze the replicated clock at the settlement instant so client
+	// countdowns stop at the true remaining time (0:00 on a win).
+	GS->ElapsedSeconds = FMath::Clamp(RoundElapsedSeconds, 0.0f, NightmareRound::SurviveDurationSeconds);
+	GS->RoundPhase = ENightmareRoundPhase::Finished;
+	const float Score = NightmareRound::ScoreForStats(Stats);
+	const ENightmareRoundGrade Grade = NightmareRound::GradeForStats(Stats);
+	GS->SetSettlement(Stats, Score, Grade);
+	UE_LOG(LogTemp, Display,
+		TEXT("ROUND settlement won=%d grade=%s score=%.1f kills=%d pickups=%d alive=%d/%d survived=%.1f"),
+		bWon ? 1 : 0, NightmareRound::GradeName(Grade), Score,
+		Stats.Kills, Stats.PickupsCollected, Stats.AliveTeammates, Stats.TotalTeammates,
+		Stats.SurvivedSeconds);
+	FireRoundCue(ENightmareRoundPhase::Finished);
 }

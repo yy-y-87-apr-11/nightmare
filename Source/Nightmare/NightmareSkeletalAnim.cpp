@@ -3,6 +3,7 @@
 #include "NightmareSkeletalAnim.h"
 
 #include "Animation/AnimSequence.h"
+#include "Animation/AnimSingleNodeInstance.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -41,6 +42,26 @@ bool PlayOnce(USkeletalMeshComponent* Comp, UAnimSequence* Anim,
 	Comp->PlayAnimation(Anim, false);
 	Comp->SetPlayRate(FMath::Max(0.05f, PlayRate));
 	Current = Anim;
+	return true;
+}
+
+bool ScrubClip(USkeletalMeshComponent* Comp, UAnimSequence* Anim,
+	float Position, UAnimSequence*& Current)
+{
+	if (!Comp || !Anim)
+	{
+		return false;
+	}
+	if (Current != Anim)
+	{
+		Comp->PlayAnimation(Anim, false);
+		Current = Anim;
+	}
+	if (UAnimSingleNodeInstance* SingleNode = Comp->GetSingleNodeInstance())
+	{
+		SingleNode->SetPlaying(false);
+		SingleNode->SetPosition(FMath::Max(0.0f, Position));
+	}
 	return true;
 }
 

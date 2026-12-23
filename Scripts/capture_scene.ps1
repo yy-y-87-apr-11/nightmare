@@ -21,6 +21,16 @@ param(
     [switch]$Weapon,
     [switch]$WeaponPose,
     [switch]$Menu,
+    [switch]$Settlement,
+    # Viewport screenshot from the player camera at spawn (gameplay fog).
+    [switch]$FogView,
+    # Viewport screenshot from the player camera south of the pickup
+    # row facing north (label billboards aim at the player camera).
+    [switch]$LabelView,
+    # Fill item spawner to alive cap + log DISPERSEDCAP locations.
+    [switch]$Dispersed,
+    [switch]$Strafe,
+    [switch]$Perf,
     [int]$ResX = 0,
     [int]$ResY = 0,
     [double]$Delay = 5.0,
@@ -84,11 +94,21 @@ if ($Menu) {
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_MENU -ErrorAction SilentlyContinue
 }
+if ($Settlement) {
+    $env:NIGHTMARE_CAPTURE_SETTLEMENT = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_SETTLEMENT -ErrorAction SilentlyContinue
+}
 if ($Hud) {
     $env:NIGHTMARE_CAPTURE_HUD = "1"
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_HUD -ErrorAction SilentlyContinue
 }
+if ($FogView) { $env:NIGHTMARE_CAPTURE_FOGVIEW = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_FOGVIEW -ErrorAction SilentlyContinue }
+if ($LabelView) { $env:NIGHTMARE_CAPTURE_LABELVIEW = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_LABELVIEW -ErrorAction SilentlyContinue }
+if ($Dispersed) { $env:NIGHTMARE_CAPTURE_DISPERSED = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_DISPERSED -ErrorAction SilentlyContinue }
+if ($Strafe) { $env:NIGHTMARE_CAPTURE_STRAFE = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_STRAFE -ErrorAction SilentlyContinue }
+if ($Perf) { $env:NIGHTMARE_CAPTURE_PERF = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_PERF -ErrorAction SilentlyContinue }
 $env:NIGHTMARE_CAPTURE_DELAY = "$Delay"
 $env:NIGHTMARE_CAPTURE_ROLL_OFFSET = "$RollOffset"
 $env:NIGHTMARE_CAPTURE_PATH = $OutPath
@@ -107,7 +127,7 @@ if (-not $Proc.WaitForExit($TimeoutSeconds * 1000)) {
     exit 1
 }
 if ((Test-Path $LogPath)) {
-    Select-String -Path $LogPath -Pattern "PICKUPCAP|ANIMCAP|COMPANIONCAP|HUDCAP|HUDTOAST|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP" | ForEach-Object { Write-Host $_.Line }
+    Select-String -Path $LogPath -Pattern "PICKUPCAP|ANIMCAP|JUMPCAP|COMPANIONCAP|HUDCAP|HUDTOAST|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
 }
 if (Test-Path $OutPath) {
     $Item = Get-Item $OutPath

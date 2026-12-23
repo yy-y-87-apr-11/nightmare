@@ -123,7 +123,7 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 		TitleText->SetFont(TitleFont);
 	}
 	TitleText->SetJustification(ETextJustify::Center);
-	AddSized(TitleText, 800.0f, 104.0f, 16.0f);
+	AddSized(TitleText, 800.0f, 108.0f, 4.0f);
 
 	UTextBlock* Subtitle = MakeMenuLabel(WidgetTree, TEXT("Subtitle"), TEXT("SURVIVE THE NIGHT"), 20, FLinearColor(0.62f,0.47f,0.22f,1.0f));
 	{
@@ -132,35 +132,39 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 		Subtitle->SetFont(SubFont);
 	}
 	Subtitle->SetJustification(ETextJustify::Center);
-	AddSized(Subtitle, 800.0f, 30.0f, 8.0f);
+	AddSized(Subtitle, 800.0f, 28.0f, 10.0f);
 
 	UNightmareGothicOrnamentWidget* Divider = WidgetTree->ConstructWidget<UNightmareGothicOrnamentWidget>(
 		UNightmareGothicOrnamentWidget::StaticClass(), TEXT("TitleDivider"));
 	Divider->Mode = ENightmareGothicOrnamentMode::Divider;
 	Divider->SetVisibility(ESlateVisibility::HitTestInvisible);
-	AddSized(Divider, 560.0f, 24.0f, 4.0f);
+	AddSized(Divider, 560.0f, 22.0f, 2.0f);
 	StartButton = MakeMenuButton(WidgetTree, TEXT("StartButton"), TEXT("開始遊戲"), true, 28);
 	StartButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleStartClicked);
-	AddSized(StartButton, 400.0f, 50.0f, 14.0f);
+	AddSized(StartButton, 400.0f, 46.0f, 10.0f);
 
 	MultiplayerButton = MakeMenuButton(WidgetTree, TEXT("MultiplayerButton"), TEXT("多人連線"), true, 28);
 	MultiplayerButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleMultiplayerClicked);
-	AddSized(MultiplayerButton, 400.0f, 50.0f, 12.0f);
+	AddSized(MultiplayerButton, 400.0f, 46.0f, 8.0f);
 
 	// NPC companion count row (team cap 4 incl. human players).
 	UHorizontalBox* CompanionRow = WidgetTree->ConstructWidget<UHorizontalBox>(
 		UHorizontalBox::StaticClass(), TEXT("CompanionRow"));
-	AddSized(CompanionRow, 640.0f, 50.0f, 14.0f);
+	AddSized(CompanionRow, 470.0f, 46.0f, 10.0f);
 
 	UButton* MinusButton = MakeMenuButton(WidgetTree, TEXT("CompanionMinusButton"), TEXT("-"), true, 28);
 	MinusButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleCompanionMinusClicked);
-	if (UHorizontalBoxSlot* MinusSlot = CompanionRow->AddChildToHorizontalBox(MinusButton))
+	USizeBox* MinusBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("CompanionMinusBox"));
+	MinusBox->SetWidthOverride(64.0f);
+	MinusBox->SetHeightOverride(46.0f);
+	MinusBox->AddChild(MinusButton);
+	if (UHorizontalBoxSlot* MinusSlot = CompanionRow->AddChildToHorizontalBox(MinusBox))
 	{
 		MinusSlot->SetPadding(FMargin(0.0f, 2.0f));
 		MinusSlot->SetVerticalAlignment(VAlign_Center);
 	}
 
-	CompanionLabel = MakeMenuLabel(WidgetTree, TEXT("CompanionLabel"), TEXT(""), 20, FLinearColor(0.85f,0.78f,0.62f,1.0f));
+	CompanionLabel = MakeMenuLabel(WidgetTree, TEXT("CompanionLabel"), TEXT(""), 18, FLinearColor(0.85f,0.78f,0.62f,1.0f));
 	CompanionLabel->SetJustification(ETextJustify::Center);
 	if (UHorizontalBoxSlot* LabelSlot = CompanionRow->AddChildToHorizontalBox(CompanionLabel))
 	{
@@ -172,7 +176,11 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 
 	UButton* PlusButton = MakeMenuButton(WidgetTree, TEXT("CompanionPlusButton"), TEXT("+"), true, 28);
 	PlusButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleCompanionPlusClicked);
-	if (UHorizontalBoxSlot* PlusSlot = CompanionRow->AddChildToHorizontalBox(PlusButton))
+	USizeBox* PlusBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("CompanionPlusBox"));
+	PlusBox->SetWidthOverride(64.0f);
+	PlusBox->SetHeightOverride(46.0f);
+	PlusBox->AddChild(PlusButton);
+	if (UHorizontalBoxSlot* PlusSlot = CompanionRow->AddChildToHorizontalBox(PlusBox))
 	{
 		PlusSlot->SetPadding(FMargin(0.0f, 2.0f));
 		PlusSlot->SetVerticalAlignment(VAlign_Center);
@@ -181,7 +189,7 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 
 	QuitButton = MakeMenuButton(WidgetTree, TEXT("QuitButton"), TEXT("結束遊戲"), true, 28);
 	QuitButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleQuitClicked);
-	AddSized(QuitButton, 400.0f, 50.0f, 12.0f);
+	AddSized(QuitButton, 400.0f, 46.0f, 8.0f);
 
 	return Super::RebuildWidget();
 }
@@ -206,7 +214,7 @@ void UNightmareMainMenuWidget::RefreshCompanionLabel()
 	if (CompanionLabel)
 	{
 		CompanionLabel->SetText(FText::FromString(FString::Printf(
-			TEXT("NPC 隊友：%d 人（上限 4 人含真人）"), CompanionCount)));
+			TEXT("NPC 隊友：%d（上限4含真人）"), CompanionCount)));
 	}
 }
 void UNightmareMainMenuWidget::HandleCompanionMinusClicked()
