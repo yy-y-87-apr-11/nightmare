@@ -21,7 +21,11 @@ class USpringArmComponent;
 class UInputMappingContext;
 class UInputAction;
 class UStaticMeshComponent;
+class USkeletalMeshComponent;
+class UAnimSequence;
 class ANightmareProjectileActor;
+class UNightmareWeaponComponent;
+class UNightmareAmmoComponent;
 
 /**
  * Dev Character: components + Enhanced Input + P10 select/use + P11 jump + P13 fire projectile + C1 camera view.
@@ -43,7 +47,16 @@ public:
 	void TryCollectNearbyPickups();
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
+	void TryUseInventorySlot(int32 SlotIndex);
 	void TryUseSelectedInventorySlot();
+
+	/** HUD toast for pickup/use feedback (local player only). */
+	void ShowHudToast(const FString& Text, const FLinearColor& Color);
+	/** Large phase-entry announcement on this pawn's HUD (local only). */
+	void ShowHudAnnouncement(const FString& Title, const FString& Subtitle, const FLinearColor& Color);
+	/** TouchInstant item applied to this pawn: toast name + effect. */
+	void NotifyTouchItemApplied(const FNightmareItemDef& Def);
+	UNightmareInventoryComponent* GetInventory() const { return Inventory; }
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void SelectInventorySlot(int32 SlotIndex);
@@ -58,6 +71,9 @@ public:
 	UNightmareMatchComponent* GetNightmareMatch() const { return Match; }
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
+	UNightmareStaminaComponent* GetNightmareStamina() const { return Stamina; }
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
 	UNightmarePlayerEffectComponent* GetPlayerEffects() const { return PlayerEffects; }
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
@@ -66,9 +82,126 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
 	static float ComputeLookPitchInput(float MouseY, bool bInvertY);
 
-	/** P13: spawns configured projectile along view direction. */
+	/**
+	 * Skeletal locomotion clip selection (pure, unit-tested).
+	 * Priority: Roll > Jump (airborne + landing tail) > Walk/Run/Idle.
+	 * Jump is one procedural clip (Scripts/add_jump_clip.py: crouch
+	 * push-off, extension, rising tuck, apex, descent reach, landing
+	 * absorption, recover to Aim) scrubbed by vertical velocity.
+	 */
+	enum class ELocomotionAnim : uint8 { Idle, Walk, Run, Jump, Roll };
+	/** Jump clip timeline: airborne phase scrubs [0, Touchdown],
+	 * landing timer plays [Touchdown, End]. Keep in sync with
+	 * Scripts/add_jump_clip.py KEYS. */
+	static constexpr float JumpClipTouchdownTime = 1.15f;
+	static constexpr float JumpClipEndTime = 1.42f;
+	/** Future roll/dodge: state reserved, not yet bound to input. When
+	 * implemented, TryStartRoll(Direction) sets RollUntilTime and the
+	 * displacement is applied via CharacterMovement velocity, so the
+	 * locomotion state machine below needs no restructuring. */
+	bool TryStartRoll(const FVector& Direction);
+	bool IsRolling() const;
+	/** Actor-space roll rotation for the mesh visual (pure,
+	 * unit-tested). The actor keeps facing the aim yaw during a
+	 * roll, so the somersault axis is derived from the world roll
+	 * direction relative to that yaw: at Alpha 0.25 the body's up
+	 * vector has toppled onto the roll direction (forward, strafe
+	 * and back rolls all read correctly), Alpha 0.5 is upside
+	 * down, Alpha 0/1 identity. Compose with the mesh base yaw. */
+	static FQuat ComputeRollVisualQuat(float Alpha, float ActorYawDegrees,
+		const FVector& RollDirection);
+	float GetRollCooldownRemaining() const;
+	int32 GetRollsPerformed() const { return RollsPerformed; }
+	UNightmareWeaponComponent* GetWeapon() const { return Weapon; }
+	void NotifyProjectileHitEnemy();
+	static ELocomotionAnim SelectLocomotionAnim(float Speed2D, bool bAirborne);
+	static ELocomotionAnim SelectLocomotionAnim(float Speed2D, bool bAirborne,
+		bool bRolling, bool bLanding);
+	/** Airborne jump-clip position from vertical velocity: takeoff
+	 * (Vz=+JumpZ) -> 0 crouch-push, apex (Vz=0) -> mid tuck,
+	 * touchdown speed (Vz=-JumpZ) -> JumpClipTouchdownTime; faster
+	 * falls clamp at the reach pose. Pure, unit-tested. */
+	static float ComputeJumpClipTime(float VerticalVelocity, float JumpZVelocity);
+	/** Landing-tail clip position from time since touchdown. */
+	static float ComputeLandClipTime(float LandElapsed, float LandDuration);
+	/** Landing-tail duration scaled by impact speed (soft hop vs
+	 * full-height fall), seconds. */
+	static float ComputeLandDuration(float ImpactSpeed);
+	/** True while the landing-absorption tail is playing. */
+	bool IsLanding() const;
+	/** Current jump-clip position while Jump is selected, else -1. */
+	float GetJumpClipPosition() const { return CurrentJumpClipPosition; }
+
+	/** True when the MakeHuman survivor skeletal visual is active (not the static fallback). */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
+	bool IsSkeletalVisualActive() const { return bSkeletalVisual; }
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
+	FString GetCurrentAnimName() const;
+
+	/** Capture/preview only: drive locomotion anim as if moving at this speed (-1 = off). */
+	void SetAnimPreviewSpeed(float Speed) { AnimPreviewSpeed = Speed; }
+
+	/** Capture/preview only: hold the airborne jump clip scrubbed to
+	 * this vertical velocity (0 = apex tuck). Unpossessed preview
+	 * pawns get no movement tick in the menu phase, so a real Jump()
+	 * never leaves the ground; real jump physics/clip phase are
+	 * proven by the acceptance harness on the possessed pawn. */
+	void SetAnimPreviewJumpVelocity(float Vz) { AnimPreviewJumpVelocity = Vz; }
+
+	/**
+	 * GASP 8-way locomotion (2026-12-24, batch 3). Retargeted
+	 * Game Animation Sample clips with the Aim upper body baked in
+	 * live only in the agent clone (gitignored Epic sample content);
+	 * every clip pointer is nullable and selection falls back to the
+	 * legacy Aim/AimWalk/Jump clips when absent, so a fresh clone
+	 * without those assets behaves exactly as before. Clips are
+	 * in-place (root motion disabled, force root lock); CMC owns
+	 * displacement, play rate scales by measured clip speed.
+	 * Direction is the velocity sector relative to actor (aim) yaw:
+	 * the body always faces the mouse, so strafing/backpedalling
+	 * now plays matching legwork instead of forward AimWalk.
+	 */
+	enum class EGaspDirection : uint8 { F, FL, FR, LL, RR, BL, BR, B };
+	/** Sector for actor-space velocity (Forward, Right cm/s), with
+	 * hysteresis around Previous so boundary strafing does not
+	 * restart clips every tick. Pure, unit-tested. */
+	static EGaspDirection SelectGaspDirection(float LocalForward,
+		float LocalRight, EGaspDirection Previous);
+	/** Measured root-travel speed (cm/s at play rate 1) per clip,
+	 * from pose sampling the retargeted clips. Pure, unit-tested. */
+	static float GaspClipSpeed(bool bRun, EGaspDirection Direction);
+	/** Play rate matching ground speed to clip speed, clamped. */
+	static float ComputeGaspPlayRate(float Speed2D, bool bRun,
+		EGaspDirection Direction);
+	/** Landing-tail scrub window inside the GASP land clip
+	 * (touchdown ~0.5s, absorption, recovered ~1.25s). */
+	static constexpr float GaspLandScrubStart = 0.45f;
+	static constexpr float GaspLandScrubEnd = 1.25f;
+	/** True when at least the GASP walk/run set loaded. */
+	bool IsGaspLocomotionAvailable() const { return bGaspAvailable; }
+	/** Capture/preview only: actor-space velocity override
+	 * (X = forward, Y = right cm/s); ZeroVector = off. */
+	void SetAnimPreviewVelocity(const FVector& LocalVelocity)
+	{
+		AnimPreviewVelocity = LocalVelocity;
+	}
+	/** Capture/preview only: hold the GASP crouch-idle clip. There
+	 * is no gameplay crouch input yet; this only proves the clip. */
+	void SetAnimPreviewCrouch(bool bCrouch) { bAnimPreviewCrouch = bCrouch; }
+	/** Capture/preview only: hold the landing scrub at this alpha
+	 * (0..1); negative = off. */
+	void SetAnimPreviewLandAlpha(float Alpha) { AnimPreviewLandAlpha = Alpha; }
+
+	/** P13: spawns configured projectile along view direction.
+	 * Consumes one magazine round; empty/reloading cannot fire. */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void TryFireProjectile();
+	/** Right mouse button: reload magazine (reserve unlimited). */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
+	void TryReload();
+	UNightmareAmmoComponent* GetAmmo() const { return Ammo; }
+	UFUNCTION(Server, Reliable) void ServerFireProjectile(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation);
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
 	float GetProjectileSpeed() const { return ProjectileSpeed; }
@@ -118,13 +251,15 @@ protected:
 	void Look(const FInputActionValue& Value);
 	void StartJump();
 	void StopJump();
-	void SelectSlot0();
-	void SelectSlot1();
-	void SelectSlot2();
+	void UseSlot0();
+	void UseSlot1();
+	void UseSlot2();
+	void StartRoll();
 	void DrawDevStatusHud();
 	void EnsureStatusHudWidget();
 	void RefreshStatusHud();
 	void ClampSelectedInventorySlot();
+	void UpdateSkeletalAnimation();
 	void SyncProjectileDefaultsFromBaselines();
 	bool IsGameplaySimulationActive() const;
 
@@ -216,20 +351,76 @@ protected:
 	TObjectPtr<UInputAction> CollectAction;
 
 	UPROPERTY()
-	TObjectPtr<UInputAction> UseSelectedSlotAction;
+	TObjectPtr<UInputAction> UseSlot0Action;
 
 	UPROPERTY()
-	TObjectPtr<UInputAction> SelectSlot0Action;
+	TObjectPtr<UInputAction> UseSlot1Action;
 
 	UPROPERTY()
-	TObjectPtr<UInputAction> SelectSlot1Action;
-
-	UPROPERTY()
-	TObjectPtr<UInputAction> SelectSlot2Action;
+	TObjectPtr<UInputAction> UseSlot2Action;
 
 	UPROPERTY()
 	TObjectPtr<UInputAction> FireAction;
 
 	UPROPERTY()
 	TObjectPtr<UInputAction> ToggleViewAction;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> RollAction;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> ReloadAction;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Weapon")
+	TObjectPtr<UNightmareWeaponComponent> Weapon;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Weapon")
+	TObjectPtr<UNightmareAmmoComponent> Ammo;
+	float FireCooldownRemaining = 0.0f;
+
+	// Skeletal visual (MakeHuman survivor). Clips loaded in the constructor
+	// when present. The GLB imports as three skinned meshes sharing one
+	// 53-bone skeleton: body (GetMesh, leader) + clothing/shoes followers
+	// driven by leader pose, so only the body component plays animations.
+	bool bSkeletalVisual = false;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Dev")
+	TObjectPtr<USkeletalMeshComponent> SurvivorClothingMesh;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Dev")
+	TObjectPtr<USkeletalMeshComponent> SurvivorShoesMesh;
+	float AnimPreviewSpeed = -1.0f;
+	float AnimPreviewJumpVelocity = -99999.0f; // sentinel: off
+	FVector AnimPreviewVelocity = FVector::ZeroVector; // preview only
+	bool bAnimPreviewCrouch = false; // preview only
+	float AnimPreviewLandAlpha = -1.0f; // preview only, <0 = off
+	// GASP clips (agent-clone local, gitignored); all nullable with
+	// legacy-clip fallback per selection branch. Index order matches
+	// EGaspDirection: F, FL, FR, LL, RR, BL, BR, B.
+	bool bGaspAvailable = false;
+	EGaspDirection CurrentGaspDirection = EGaspDirection::F;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimGaspWalk[8];
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimGaspRun[8];
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimGaspIdle;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimGaspCrouchIdle;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimGaspFall;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimGaspLand;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimIdle;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimAim;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimAimWalk;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimWalk;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimRun;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimJump; // procedural Jump clip
+	float LandStartTime = -1.0f;
+	float LandDuration = 0.27f;
+	bool bWasAirborne = false;
+	float LastAirborneVelocityZ = 0.0f;
+	float CurrentJumpClipPosition = -1.0f;
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimRoll; // RollTuck tucked-ball clip
+	float RollUntilTime = -1.0f;
+	float RollStartTime = -1.0f;
+	float RollCooldownUntilTime = -1.0f;
+	int32 RollsPerformed = 0;
+	FVector RollDirection = FVector::ZeroVector;
+	FVector LastMoveInputDirection = FVector::ZeroVector;
+	void UpdateRollVisual();
+	UPROPERTY() TObjectPtr<UAnimSequence> CurrentAnim;
 };

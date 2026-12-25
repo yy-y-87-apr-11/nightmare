@@ -6,7 +6,38 @@ param(
     [string]$OutName = "capture.png",
     [string]$Loc = "-2500,-2500,1500",
     [string]$Rot = "-30,45,0",
-    [int]$TimeoutSeconds = 180
+    [int]$TimeoutSeconds = 180,
+    # Spawn Stamina/Speed/Jump pickups in a row on the lot (hover height,
+    # frozen spin) + 180cm reference column, log PICKUPCAP mesh/bounds.
+    [switch]$Pickups,
+    # Spawn walk/run players + shamble/attack enemies in a row and log
+    # ANIMCAP limb-bone samples proving skeletal animation playback.
+    [switch]$Anim,
+    # Disable fog in the capture only (fence top-down verification).
+    [switch]$NoFog,
+    [switch]$Companions,
+    # HUD viewport screenshot: filled inventory + toast (UMG).
+    [switch]$Hud,
+    [switch]$Weapon,
+    [switch]$WeaponPose,
+    [switch]$Menu,
+    [switch]$Settlement,
+    # Viewport screenshot from the player camera at spawn (gameplay fog).
+    [switch]$FogView,
+    [switch]$PlayerView,
+    [switch]$FirstPerson,
+    # Viewport screenshot from the player camera south of the pickup
+    # row facing north (label billboards aim at the player camera).
+    [switch]$LabelView,
+    # Fill item spawner to alive cap + log DISPERSEDCAP locations.
+    [switch]$Dispersed,
+    [switch]$Strafe,
+    [int]$Gasp = 0,
+    [switch]$Perf,
+    [int]$ResX = 0,
+    [int]$ResY = 0,
+    [double]$Delay = 5.0,
+    [double]$RollOffset = 0.33
 )
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -27,15 +58,89 @@ $Args = @(
     "-NightmareCapture",
     "-abslog=`"$LogPath`""
 )
+if ($Pickups) {
+    $env:NIGHTMARE_CAPTURE_PICKUPS = "1"
+    if ($Loc -eq "-2500,-2500,1500") { $Loc = "460,-1010,320" }
+    if ($Rot -eq "-30,45,0") { $Rot = "-16,90,0" }
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_PICKUPS -ErrorAction SilentlyContinue
+}
+if ($NoFog) {
+    $env:NIGHTMARE_CAPTURE_NOFOG = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_NOFOG -ErrorAction SilentlyContinue
+}
+if ($Anim) {
+    $env:NIGHTMARE_CAPTURE_ANIM = "1"
+    if ($Loc -eq "-2500,-2500,1500") { $Loc = "0,-1020,280" }
+    if ($Rot -eq "-30,45,0") { $Rot = "-6,90,0" }
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_ANIM -ErrorAction SilentlyContinue
+}
+if ($Gasp -gt 0) {
+    $env:NIGHTMARE_CAPTURE_GASP = "$Gasp"
+    $env:NIGHTMARE_CAPTURE_ANIM = "1"
+    if ($Loc -eq "-2500,-2500,1500") { $Loc = "0,-2350,430" }
+    if ($Rot -eq "-30,45,0") { $Rot = "-9,90,0" }
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_GASP -ErrorAction SilentlyContinue
+}
+if ($Companions) {
+    $env:NIGHTMARE_CAPTURE_COMPANIONS = "1"
+    if ($Loc -eq "-2500,-2500,1500") { $Loc = "0,-1500,420" }
+    if ($Rot -eq "-30,45,0") { $Rot = "-14,90,0" }
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_COMPANIONS -ErrorAction SilentlyContinue
+}
+if ($WeaponPose) { $env:NIGHTMARE_CAPTURE_WEAPON_POSE = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_WEAPON_POSE -ErrorAction SilentlyContinue }
+if ($Weapon -or $WeaponPose) {
+    $env:NIGHTMARE_CAPTURE_WEAPON = "1"
+    if ($Loc -eq "-2500,-2500,1500") { $Loc = "100,-1250,300" }
+    if ($Rot -eq "-30,45,0") { $Rot = "-6,90,0" }
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_WEAPON -ErrorAction SilentlyContinue
+}
+if ($Menu) {
+    $env:NIGHTMARE_CAPTURE_MENU = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_MENU -ErrorAction SilentlyContinue
+}
+if ($Settlement) {
+    $env:NIGHTMARE_CAPTURE_SETTLEMENT = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_SETTLEMENT -ErrorAction SilentlyContinue
+}
+if ($Hud) {
+    $env:NIGHTMARE_CAPTURE_HUD = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_HUD -ErrorAction SilentlyContinue
+}
+if ($FogView) { $env:NIGHTMARE_CAPTURE_FOGVIEW = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_FOGVIEW -ErrorAction SilentlyContinue }
+if ($PlayerView) { $env:NIGHTMARE_CAPTURE_PLAYERVIEW = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_PLAYERVIEW -ErrorAction SilentlyContinue }
+if ($FirstPerson) { $env:NIGHTMARE_CAPTURE_FIRSTPERSON = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_FIRSTPERSON -ErrorAction SilentlyContinue }
+if ($LabelView) { $env:NIGHTMARE_CAPTURE_LABELVIEW = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_LABELVIEW -ErrorAction SilentlyContinue }
+if ($Dispersed) { $env:NIGHTMARE_CAPTURE_DISPERSED = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_DISPERSED -ErrorAction SilentlyContinue }
+if ($Strafe) { $env:NIGHTMARE_CAPTURE_STRAFE = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_STRAFE -ErrorAction SilentlyContinue }
+if ($Perf) { $env:NIGHTMARE_CAPTURE_PERF = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_PERF -ErrorAction SilentlyContinue }
+$env:NIGHTMARE_CAPTURE_DELAY = "$Delay"
+$env:NIGHTMARE_CAPTURE_ROLL_OFFSET = "$RollOffset"
 $env:NIGHTMARE_CAPTURE_PATH = $OutPath
 $env:NIGHTMARE_CAPTURE_LOC = $Loc
 $env:NIGHTMARE_CAPTURE_ROT = $Rot
-Write-Host "Launching capture: $OutPath loc=$Loc rot=$Rot"
+if ($ResX -gt 0 -and $ResY -gt 0) {
+    $Args += "-ResX=$ResX"
+    $Args += "-ResY=$ResY"
+    $Args += "-windowed"
+}
+Write-Host "Launching capture: $OutPath loc=$Loc rot=$Rot res=${ResX}x${ResY}"
 $Proc = Start-Process -FilePath $EditorExe -ArgumentList $Args -PassThru
 if (-not $Proc.WaitForExit($TimeoutSeconds * 1000)) {
     Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue
     Write-Host "CAPTURE TIMEOUT"
     exit 1
+}
+if ((Test-Path $LogPath)) {
+    Select-String -Path $LogPath -Pattern "PICKUPCAP|ANIMCAP|JUMPCAP|COMPANIONCAP|HUDCAP|HUDTOAST|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
 }
 if (Test-Path $OutPath) {
     $Item = Get-Item $OutPath

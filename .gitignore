@@ -80,3 +80,19 @@ Tools/uv/cache/
 Tools/uv/python/
 Tools/uv/bin/*.tmp
 
+
+# Fab / marketplace assets: local agent clone only, never commit
+# (Fab Standard License prohibits standalone redistribution)
+Content/WesterTown/
+Content/StonePineForest/
+Content/Advanced_AI_SpawnSystem/
+Content/sA_Megapack_v1/
+# Epic Game Animation Sample prototype (source + retargeted): agent clone only
+Content/Art/Characters/GASPPrototype/
+Content/OldWest/
+Content/MC_Sample/
+Content/DirtGrimeFree/
+Content/Art/Decals/Megascans/
+Content/Art/Materials/WesternLocal/
+Content/SampleAnimationPack/
+Content/Art/Characters/SampleAnimRetargeted/

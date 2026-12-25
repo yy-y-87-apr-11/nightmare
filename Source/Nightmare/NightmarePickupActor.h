@@ -13,6 +13,10 @@ class UNightmarePlayerEffectComponent;
 class USceneComponent;
 class UStaticMeshComponent;
 class USphereComponent;
+class UTextRenderComponent;
+class UPointLightComponent;
+class UDecalComponent;
+class UMaterialInstanceDynamic;
 class ACharacter;
 
 /**
@@ -57,6 +61,7 @@ public:
 
 protected:
 	void MarkCollectedAndHide();
+	void RefreshVisual();
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<USceneComponent> SceneRoot;
@@ -64,8 +69,33 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<UStaticMeshComponent> GrayboxMesh;
 
+	// Extra parts of multi-mesh props (medical_box lid/handle/latch,
+	// lubricant_spray pipe/tape), attached under GrayboxMesh so the
+	// yaw spin and collect-hide apply to the whole prop.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	TArray<TObjectPtr<UStaticMeshComponent>> VisualPartComponents;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<USphereComponent> TouchSphere;
+
+	/** Overhead effect label: "+STA +25" green / "-SPD x0.40 (6s)" red,
+	 *  readable before touching the item. Billboards to the camera. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	TObjectPtr<UTextRenderComponent> EffectLabel;
+
+	/** Green/red halo matching the label so buff vs debuff reads
+	 *  through fog before the text is legible. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	TObjectPtr<UPointLightComponent> EffectGlow;
+
+	/** Ground ring decal under the hovering prop (batch 4): consistent
+	 * rim marker in fog, tinted by effect semantics. Projection only,
+	 * no collision. Material is the self-made CC0 item_ring decal. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	TObjectPtr<UDecalComponent> GroundRing;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> RingMid;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Pickup")
 	FNightmareItemDef ItemDef;

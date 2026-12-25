@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "NightmareCameraViewTypes.h"
 #include "NightmareItemTypes.h"
+#include "NightmareRoundTypes.h"
 #include "NightmareHudTypes.generated.h"
 
 namespace NightmareHudDefaults
@@ -78,12 +79,41 @@ struct NIGHTMARE_API FNightmareHudInventorySlot
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	FLinearColor FrameColor;
 
+	/** Item name (醫療箱/鏽罐/噴霧罐). Empty when unoccupied. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString ItemName;
+
+	/** Icon glyph (+ / >> / ^). Empty when unoccupied. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString IconGlyph;
+
+	/** Full effect label, e.g. "-SPD x0.40 (6s)". Empty when unoccupied. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString Label;
+
+	/** Slot-sized label, e.g. "+25" / "x0.40". */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString ShortLabel;
+
+	/** Green = beneficial, red = harmful, gray = neutral. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FLinearColor LabelColor;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	bool bBeneficial;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	bool bHarmful;
+
 	FNightmareHudInventorySlot()
 		: bOccupied(false)
 		, bSelected(false)
 		, EffectType(ENightmareItemEffectType::Stamina)
 		, FillColor(FLinearColor::Black)
 		, FrameColor(FLinearColor::Black)
+		, LabelColor(FLinearColor::White)
+		, bBeneficial(false)
+		, bHarmful(false)
 	{
 	}
 };
@@ -102,12 +132,41 @@ struct NIGHTMARE_API FNightmareHudStatusIcon
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	bool bActive;
 
+	/** Icon glyph drawn inside the status box (>> / ^ / O / ! / V). */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString Glyph;
+
+	/** Short caption under the glyph (加速/跳躍/生存/威脅/視角). */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString Caption;
+
 	FNightmareHudStatusIcon()
 		: Kind(ENightmareHudStatusIconKind::Speed)
 		, Color(FLinearColor::Black)
 		, bActive(false)
 	{
 	}
+};
+
+/** One teammate row for the left-side ledger (NPC or human). */
+USTRUCT(BlueprintType)
+struct NIGHTMARE_API FNightmareHudTeammate
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString Name;
+
+	/** 0..1 stamina fraction; 0 = down/dead (stamina latch). */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	float StaminaRatio = 1.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	bool bAlive = true;
+
+	/** Occupied inventory slots (0..3), shown as pips. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	int32 ItemCount = 0;
 };
 
 USTRUCT(BlueprintType)
@@ -133,6 +192,10 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	TArray<ENightmareItemEffectType> InventoryEffects;
 
+	/** Rolled def per slot (valid where InventoryOccupied), for labels. */
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	TArray<FNightmareItemDef> InventoryDefs;
+
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	int32 SelectedInventorySlot;
 
@@ -157,6 +220,20 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	float SurviveDurationSeconds;
 
+	/** Authoritative round clock (GameMode on host, GameState on clients). */
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	float RoundElapsedSeconds;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	float RoundDurationSeconds;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	ENightmareRoundPhase RoundPhase;
+
+	/** Show the top-centre countdown + phase label (Playing only). */
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	bool bRoundClockActive;
+
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	bool bHasEnemySpawner;
 
@@ -172,6 +249,16 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	ENightmareCameraShoulder CameraShoulder;
 
+	/** Magazine state (reserve unlimited). */
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	int32 AmmoInMagazine;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	int32 MagazineCapacity;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	bool bReloading;
+
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	float ProjectileSpeed;
 
@@ -183,6 +270,10 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	bool bTestMode;
+
+	/** Teammates for the left-side status ledger (max 3 rows drawn). */
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	TArray<FNightmareHudTeammate> Teammates;
 
 	FNightmareHudBuildInput()
 		: StaminaCurrent(0.0f)
@@ -197,11 +288,18 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 		, MatchState(ENightmareMatchState::Playing)
 		, MatchElapsedSeconds(0.0f)
 		, SurviveDurationSeconds(0.0f)
+		, RoundElapsedSeconds(0.0f)
+		, RoundDurationSeconds(NightmareRound::SurviveDurationSeconds)
+		, RoundPhase(ENightmareRoundPhase::Exploration)
+		, bRoundClockActive(false)
 		, bHasEnemySpawner(false)
 		, EnemyAliveCount(0)
 		, EnemyNextSpawnSeconds(-1.0f)
 		, CameraViewMode(ENightmareCameraViewMode::ThirdPerson)
 		, CameraShoulder(ENightmareCameraShoulder::Right)
+		, AmmoInMagazine(0)
+		, MagazineCapacity(0)
+		, bReloading(false)
 		, ProjectileSpeed(0.0f)
 		, ProjectileDamage(0.0f)
 		, bTestMode(false)
@@ -217,11 +315,50 @@ struct NIGHTMARE_API FNightmareHudSnapshot
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	TArray<FNightmareHudStaminaBlock> StaminaBlocks;
 
+	/** Continuous health-bar fill 0..1 (the pips alone read as "wrong":
+	 *  10 coarse steps plus 4 never-filled reserved pips). */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	float StaminaRatio;
+
+	/** e.g. "體力 823 / 1000". */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString StaminaText;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FLinearColor StaminaBarColor;
+
+	/** Countdown label "m:ss" (300 - elapsed) and current phase name. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString CountdownText;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString PhaseText;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FLinearColor CountdownColor;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	bool bShowRoundClock;
+
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	TArray<FNightmareHudInventorySlot> InventorySlots;
 
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	TArray<FNightmareHudStatusIcon> StatusIcons;
+
+	/** Selected slot inspection line, e.g. "[1] -SPD x0.40 (6s)  F use". */
+	/** e.g. "彈匣 8 / 8", empty/reloading prompts included. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString AmmoText;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FLinearColor AmmoColor;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FString SelectedItemLabel;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	FLinearColor SelectedItemColor;
 
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	TArray<FString> TestLines;
@@ -229,8 +366,38 @@ struct NIGHTMARE_API FNightmareHudSnapshot
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	bool bTestMode;
 
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	TArray<FNightmareHudTeammate> Teammates;
+
+	/** Magazine state mirrored for the pip row (AmmoText stays the label). */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	int32 AmmoInMagazine = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	int32 MagazineCapacity = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	bool bReloading = false;
+
+	/** Round progress 0..1; drives the blood-moon medallion shadow. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	float RoundProgress = 0.0f;
+
+	/** C fade logic: urgent states pin HUD opacity to 1, calm fades. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	bool bUrgent = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	float TargetHudOpacity = 1.0f;
+
 	FNightmareHudSnapshot()
-		: bTestMode(false)
+		: StaminaRatio(0.0f)
+		, StaminaBarColor(FLinearColor::White)
+		, CountdownColor(FLinearColor::White)
+		, bShowRoundClock(false)
+		, AmmoColor(FLinearColor::White)
+		, SelectedItemColor(FLinearColor::White)
+		, bTestMode(false)
 	{
 	}
 };

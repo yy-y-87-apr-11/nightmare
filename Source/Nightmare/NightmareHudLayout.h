@@ -50,6 +50,12 @@ public:
 		const TArray<ENightmareItemEffectType>& Effects,
 		int32 SelectedIndex);
 
+	/** Same, with rolled defs so slots carry effect labels/colors. */
+	static TArray<FNightmareHudInventorySlot> BuildInventorySlots(
+		const TArray<bool>& Occupied,
+		const TArray<FNightmareItemDef>& Defs,
+		int32 SelectedIndex);
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|HUD")
 	static void ApplyInventoryToInput(
 		UPARAM(ref) FNightmareHudBuildInput& Input,
@@ -65,6 +71,27 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
 	static FNightmareHudSnapshot BuildSnapshot(const FNightmareHudBuildInput& Input);
 
+	/** Continuous bar fill 0..1; 0 when Max <= 0 or Current <= 0. */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
+	static float StaminaRatio(float Current, float Max);
+
+	/** Bar colour by ratio: dried blood when low, bright blood when full. */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
+	static FLinearColor StaminaBarColorForRatio(float Ratio);
+
+	/** Countdown colour: parchment, brass under 60s, blood under 30s. */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
+	static FLinearColor CountdownColorForRemaining(float RemainingSeconds);
+
 	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
 	static int32 CountFilledStaminaBlocks(const TArray<FNightmareHudStaminaBlock>& Blocks);
+
+	/** C fade logic target opacity: calm ledger recedes, urgent pins. */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
+	static float HudTargetOpacity(bool bUrgent);
+
+	/** Urgency for fade logic: low stamina, empty/reloading magazine,
+	 *  active threat, or a teammate down. Pure for spec coverage. */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|HUD")
+	static bool IsHudUrgent(const FNightmareHudBuildInput& Input, float StaminaRatio);
 };

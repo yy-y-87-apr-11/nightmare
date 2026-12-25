@@ -1,0 +1,482 @@
+Nightmare 美術優化前置作業與素材門檻追蹤
+建立日期：2026-12-24
+狀態說明：[已用] 已在專案中使用；[候選] 尚未採用；[待確認] 需查版本/授權/效能；[阻塞] 目前不能用；[不採用] 已排除或與方向不符。
+
+====================================================================
+一、總原則與門檻
+====================================================================
+
+1. 美術方向：月霧西部哥德生存恐怖。
+   - L4D2：敵我剪影、暖冷對比、燈光引導、混亂中可讀。
+   - 血源詛咒：哥德建築語彙、鐵件/石材/皮革/黃銅、血紅點綴、UI 儀式感。
+   - 惡靈古堡：潮濕黑暗、PBR 微細節、可信生活道具、室內陳設與物品呈現。
+   - 不複製三款遊戲的模型、貼圖、角色、Logo、字型、音樂、音效或專有名詞。
+
+2. 素材門檻欄位（每一項採用前都要確認）：
+   - UE 版本：必須支援 UE 5.8；只支援較舊版本者不硬塞。
+   - 授權：商用、改作、cooked 發行、原始檔再散布、署名、UE-only、AI 生成申報。
+   - 存放位置：CC0/原創可進 repo；Fab/Mixamo/Epic 內容原始檔只留本地 agent clone 或 cooked 遊戲，不進公開 repo。
+   - 帳號門檻：是否需 Epic/Adobe/itch 帳號、是否需使用者本人下載或安裝。
+   - 效能門檻：三角面、貼圖尺寸、材質數、骨骼數、動畫數、Niagara 粒子、陰影投射燈數、載入時間、cooked 體積。
+   - 風格門檻：與西部哥德方向一致；不一致時寧可不用，並明確回報使用者，不勉強拼貼。
+   - 驗證門檻：build、Automation Tests、acceptance、固定視角抓圖校兩遍、使用者 PIE 一次確認後才 push 里程碑。
+
+3. ZBrush 使用邊界：
+   - 適合：哥德浮雕、墓碑、鐵門紋飾、岩石、破損石板、感染者骨質增生、Hover 膜翼/骨架附件、結算印章。
+   - 風險：批次程序雕刻容易粗糙；HUD 細框、圖示、招牌字、精細 UI 不以 ZBrush 為唯一工具。
+   - 若 ZBrush 成品在遊戲實際尺寸下粗糙或與其他美術不一致，停止使用該件，改用繪圖/向量/材質/模型路線，並回報原因。
+   - 來源必須誠實標示：ZBrush 實跑、OBJ 渲染貼圖、程序繪製、CC0、Fab、原創建模不可混稱。
+
+4. 繪圖工具狀態：
+   - [待確認] 使用者電腦是否有 Blender、Substance Painter、Photoshop、Krita、Affinity 或其他繪圖工具；使用者表示會再找。
+   - [已知] 助理目前 VM 沒有 Blender；有 Python/PIL/ffmpeg，可做程序材質、decal、圖示草稿、圖集與批次檢查。
+   - HUD 圖示與 UI 細節優先用向量/繪圖工具或 UE UMG 材質完成，不用粗糙浮雕硬撐。
+
+====================================================================
+二、前置作業追蹤
+====================================================================
+
+[已連線] nightmare-agent 連線
+- 2026-12-24 02:15 已連線，SSH whoami 為 laptop-1kvutb9r\nightmare-agent，身分正確。
+- agent clone 有大量本地未提交變更與未追蹤素材/腳本；施工前需先對齊本地 repo 與 agent clone，不可覆寫。
+
+[已加入收藏庫-待建立專案] Game Animation Sample（GASP）
+- 官方 Fab：https://www.fab.com/listings/880e319a-a59e-4ed2-b268-b32dac7fa016
+- 2026-12-24 助理已實測未登入下載：免費，但點「添加到我的庫」會導向 Epic Games 登入頁；沒有直接下載連結。
+- 頁面顯示：Epic Games 發行、UE 5.4-5.9、Complete project、Standard License、UE-only、500+ animations、UE5 Mannequin Skeleton runtime retargeting。
+- 檔案大小頁面未顯示；第三方資料估計約 5.5-6 GB，採用前以實際下載為準。
+- 門檻：需使用者 Epic 帳號加入收藏庫並下載/建立專案；原始內容不進公開 repo；只取需要的動畫/Control Rig/架構，不整包塞進 Nightmare。
+- 用途：八方向 locomotion、Motion Matching 參考、traversal、Control Rig、動畫 retarget 原型。
+- 狀態：使用者 2026-12-24 已加入收藏庫；尚待建立獨立專案到 D:\DDD\agent\GameAnimationSample，供 agent 盤點與精選 migrate，不整包加入 Nightmare。
+
+[已下載-待啟用驗證] MetaHuman Creator Core Data
+- 用途：MetaHuman 倖存者原型，與現有 MakeHuman 升級版同場景對照。
+- 安裝路徑：Epic Games Launcher -> Library -> UE 5.8 Options -> 勾選 MetaHuman Creator Core Data -> Apply；再於專案啟用 MetaHuman Creator plugin。
+- 門檻：需 Epic 帳號與網路下載；可能需重啟 Editor；角色效能、頭髮、服裝、打包體積需實測。
+- 授權：MetaHuman 併入 UE 授權；年營收門檻與條款採用前再核對官方頁面。
+- 狀態：使用者 2026-12-24 已下載完畢；待在 Nightmare 啟用 MetaHuman Creator plugin 並建立原型角色驗證。
+
+[待確認] Fab 收藏庫可用性
+- 使用者已提供兩張收藏庫截圖；大多不支援 UE 5.8。
+- 已知不能用於 5.8：Zombie Movement and Modular（<=5.7）、動畫初學者內容包（<=5.2）、Smoke Builder、Megascans 草叢。
+- 已匯入/已用：Western Desert Town 精選內容；Stone Pine Forest、Advanced AI Spawn System 等本地資料夾曾加入專案並被 gitignore，需在 agent 連線後核對實際引用與 cooked 影響。
+- 其他收藏項目未逐項查版本前，一律標 [待確認]，不得講成可直接用。
+
+[待確認] 角色路線決策
+- A：MetaHuman 倖存者原型。
+- B：現有 MakeHuman 倖存者升級（頭髮、服裝、材質、配件）。
+- 決策方式：同場景、同燈光、同姿勢、同動畫抓圖；量測效能與打包體積後由使用者選。
+- NPC 需個體差異，不複製玩家外觀。
+
+====================================================================
+三、目前已使用素材與工具
+====================================================================
+
+[已用] Western Desert Town（Fab，本地 agent clone）
+- 用途：Hotel、CommonHouse1、GeneralStore/Storage 候選建築、燈籠、井、木桶、箱、麻袋、牛奶罐、仙人掌、枯樹、灌木、岩石、遠景岩體、部分地面/岩石材質。
+- 門檻：Fab 授權；原始檔只留本地，不 commit 公開 repo；精選 migrate 約 430 檔/1.23GB，載入與 cooked 體積需持續量測。
+- 風格處理：保留西部木造量體，後續以哥德鐵件、招牌、燈光、decal 與陳設統一，不新增不相干建築。
+
+[已用] Poly Haven CC0 道具
+- Barrel_01、old_tyre、wooden_crate_01、Shelf_01、metal_trash_can、cardboard_box_01、trashbag、plastic_crate_01。
+- covered_car、street_lamp_01、modular_chainlink_fence、rollershutter_door、hanging_industrial_lamp、industrial_wall_lamp。
+- medical_box、can_rusted、lubricant_spray（可互動物件）。
+- bolt_action_rifle_7_62（玩家/NPC 持槍）。
+- 門檻：CC0，可商用/改作/再散布；仍需檢查比例、材質、Nanite usage flag、碰撞與風格一致性。
+
+[已用] ambientCG CC0 PBR 材質
+- Asphalt025C、Concrete034、Bricks059、MetalPlates013、PaintedMetal004。
+- 門檻：CC0；UE 使用 NormalDX；貼圖尺寸與 tiling 密度需近景驗證，避免遠看變純色或近看重複。
+
+[已用] 程序地面/污漬/水窪/枯草皮材質
+- M_GroundSoilWorld、M_GroundStreetWorld、M_GroundPathWorld、M_GroundWoodWorld。
+- M_GroundStain、M_GroundDust、M_GroundPuddle、M_GroundStainDecal、M_DryGrassTurf。
+- 門檻：原創程序材質；需檢查 shader compile、ISM/Nanite usage flag、濃霧下可讀性與效能。
+
+[已用] MakeHuman/MPFB2 倖存者 survivor_suited.glb
+- 53 骨、約 35k tris、Idle/Walk/Run、後續加入 Aim/AimWalk、RollTuck、Jump。
+- 門檻：MakeHuman 輸出與系統素材 CC0；Walk 為 CMU mocap；目前光頭西裝通用感強，需升級或與 MetaHuman 對照後決策。
+
+[已用] Polyy.AI CC0 感染者 zombie_ragged / zombie_runner
+- 52 骨 Mixamo 命名 rig、PBR、Idle/Shamble/Drag/Reach/Attack。
+- 門檻：CC0；需做服裝/材質/姿態變體，Hover 與 Walk 必須一眼可辨。
+
+[已用-備援] Mint CC0 靜態模型
+- post-apocalyptic-survivor、realistic-zombie-man。
+- 門檻：靜態無骨骼/無動畫；只能作外觀參考或綁骨候選，不可充當已動畫角色。
+
+[已用-備援] Quaternius Zombie_Basic
+- CC0；卡通感較強，不作正式寫實感染者主模型。
+
+[已用] ZBrush 哥德五母題
+- PointedArch、RoseWindow、ThornVine、BloodDrop、HudCorner。
+- 門檻：ZBrush 實跑 OBJ；Height/Normal 由 render_gothic_maps.py 從 OBJ 正投影渲染，非 ZBrush 內烘焙。
+- 後續：HUD 重設計時重新評估是否保留、縮小、細化或淘汰；粗糙就不用。
+
+[已用] ZBrush 地形物件
+- RockCluster、RubbleSlab、MesaSilhouette、GravelCluster、CrackedEarthSlab。
+- 門檻：原創 ZBrush 實跑；材質與比例需與 Western 岩石統一；ISM/LOD/cull distance 需量測。
+
+[已用] 字型
+- Pirata One、Cinzel、Noto Serif TC Bold subset；SIL OFL 1.1。
+- 門檻：新增 UI 中文字後重建 subset，避免豆腐字；打包需 stage ThirdParty/Fonts。
+
+[已用] 原創音樂與音效
+- 音樂三軌與 11 個 SFX 為程序生成；使用者曾判聲音復古並擱置，音樂工具另行處理，不列入本美術批次完成宣稱。
+
+====================================================================
+四、Fab 收藏庫截圖盤點
+====================================================================
+
+截圖一：
+- Twinmotion 後院資產包 1 [待確認：版本/授權/風格；現代後院，與西部哥德可能不一致]
+- Twinmotion 後院資產包 2 [待確認：同上]
+- Twinmotion 帶姿勢的人類：運動 [待確認：人物姿勢/授權/骨骼；現代服裝可能不一致]
+- Twinmotion 娛樂資產包 1 [待確認：室內道具可能可用，但需查版本與風格]
+- UAV MQ-1 Predator (West) [不採用：現代軍用無人機，與場景不一致]
+- UE4All：樞軸建築 [待確認：名稱截斷，需查完整名稱/版本]
+- UE4All：城市 [待確認：現代城市，與目前場景不一致，除非只取材質/道具]
+- Western Desert Town [已用]
+- Zombie Movement and Modular [阻塞：只支援 UE <=5.7]
+
+截圖二：
+- 4 IN 1 Modular Research Facility [待確認：科幻研究設施，風格可能不一致]
+- 開放世界演示集 [待確認：Epic sample，需查 5.8 與授權]
+- 動畫初學者內容包 [阻塞：只支援 UE <=5.2]
+- 採石場合集 [待確認：岩石/地形可能可用，需查版本、體積、風格]
+- 城市示例：建築 [待確認：City Sample 建築，體積與效能門檻高]
+- Advanced AI Spawn System [已加入本地資料夾；非美術主素材，需查實際引用]
+- Advanced Puzzle Constructor [待確認：玩法工具，非本批美術]
+- Animation Compression Library [待確認：plugin，需查 5.8]
+- BungeeMan [待確認：物理/動畫參考，非正式角色]
+- City Subway Tunnel [待確認：地鐵場景，與西部小鎮不一致；只可能取材質/燈光參考]
+- DEMoCap Live Link [待確認：動捕工具，需硬體/帳號/版本]
+- Fab UE Plugin [工具：需查 5.8；用於 Fab 匯入]
+- Horse Starter Kit [待確認：馬匹可能作後院敘事，但需查版本、動畫、效能與玩法需求]
+- Lyra Starter Game [待確認：Epic sample，架構/動畫參考；原始內容不進公開 repo]
+- Megascans：草叢 [阻塞：無法導入 5.8]
+- Niagara Mega VFX Pack vol. 1 [待確認：VFX 候選，需查 5.8、授權、粒子效能]
+- Quixel Bridge [工具：需查 5.8 與 Megascans 授權現況]
+- Runtime Audio Importer [工具：非美術主素材]
+- Shader Optimization Tool [工具：效能候選，需查 5.8]
+- Smoke Builder [阻塞：無法導入 5.8]
+- Stone Pine Forest [已加入本地資料夾；需查實際引用、版本、效能與風格]
+- Stylized Egypt [不採用：風格化埃及，與寫實西部哥德不一致]
+- Sunset - Modular Medieval Bridge（名稱截斷）[待確認：中世紀橋樑可能有哥德元素，但需查完整名稱/版本/風格]
+- Sword and Shield First Person [待確認：第一人稱武器/動畫參考，需查版本與授權]
+
+====================================================================
+五、候選素材與取得路線
+====================================================================
+
+[候選] Poly Haven / ambientCG 新增 CC0
+- 用途：木材、石材、布料、皮革、鏽鐵、牆面、地面、HDR、室內道具。
+- 門檻：CC0；下載前記錄來源 URL、解析度、檔案大小；優先 1K/2K，不盲目用 8K。
+
+[候選] Game Animation Sample
+- 見第二節；需 Epic 帳號下載。
+
+[候選] MetaHuman
+- 見第二節；需 Core Data、plugin、Epic 帳號與網路。
+
+[候選] Mixamo
+- 用途：補 locomotion、受擊、死亡、撿取、使用、敵人攻擊。
+- 門檻：需 Adobe 帳號；可商用於遊戲，但原始檔不可再散布/不進公開 repo；下載清單由助理指定，使用者下載或授權後處理。
+
+[候選] itch.io Scary Zombie Pack
+- 已知：CC0 宣稱、寫實破敗、約 264k tris，需減面至 15-30k 並做 LOD，貼圖 4K 降 2K。
+- 門檻：AI 生成模型上 Steam 需申報；動畫含 Mixamo 痕跡，建議只用模型並 retarget Polyy/CC0 動畫；採用前再核授權原文。
+
+[候選] Niagara Mega VFX Pack vol. 1
+- 用途：霧、火、煙、命中、階段特效。
+- 門檻：先查 UE 5.8、授權、粒子數與 shader 成本；不因已收藏就硬塞。
+
+[候選] 採石場合集 / Stone Pine Forest / Sunset Medieval Bridge
+- 用途：岩石、枯樹、遠景、哥德橋樑/石材。
+- 門檻：查版本、體積、風格、LOD、碰撞與 cooked 影響後才決定。
+
+[不採用或暫緩]
+- 現代城市、地鐵、研究設施、無人機、埃及風格化素材：與目前西部哥德場景不一致，除非只取單一材質/道具且能完全改色改材質。
+- 付費素材：先不買；免費路線做不到時，列價格、授權、替代方案請使用者批准。
+
+====================================================================
+六、批次前置條件
+====================================================================
+
+第 0 批（前置與基準）可離線先做：
+- 本 txt 清冊、HUD 布局方案、Art Bible 草案、固定抓圖矩陣、素材門檻表。
+- 等 agent 連線後：核對本地 Content 實際引用、Fab 資料夾、cooked 體積、效能基準。
+
+第 1 批（場景燈光/材質/陳設）前置：
+- agent 連線、whoami 正確、Editor 狀態確認。
+- 不需 GASP/MetaHuman 先完成。
+
+第 2 批（選單/HUD/結算）前置：
+- HUD 布局方向選定；繪圖工具狀態確認；字型 subset 流程確認。
+- ZBrush 框飾可保留、細化或淘汰，以實際尺寸抓圖判定。
+
+第 3 批（角色/動畫）前置：
+- GASP 下載狀態確認。
+- MetaHuman Core Data 安裝狀態確認。
+- 若走 Mixamo，需使用者 Adobe 帳號下載指定 clips。
+
+第 4 批（互動物件/VFX）前置：
+- Niagara 候選素材版本/授權/效能確認；或全用 UE Niagara 原創製作。
+
+第 5 批（效能/打包）前置：
+- 真 1080p PIE profile、cooked 體積、載入時間、Fab 本地素材清單完整。
+
+====================================================================
+七、待使用者回覆/確認清單
+====================================================================
+
+1. 網路恢復並可連 nightmare-agent 時告知。
+2. Game Animation Sample 是否已加入 Epic 收藏庫/下載；若已下載，告知位置。
+3. MetaHuman Creator Core Data 是否已在 UE 5.8 安裝選項中勾選並完成下載。
+4. 電腦上可用的繪圖/建模工具：Blender、Substance Painter、Photoshop、Krita、Affinity 或其他。
+5. HUD 已定案：A 旅店清冊式為主 + B 血月圓章 + C 淡出邏輯。
+6. 角色替換已授權：現行角色為 MVP，若有更好且整體風格一致者，可直接替換，不需逐次詢問；仍需抓圖/效能驗證後交付。
+
+====================================================================
+八、Fab UE 5.8 免費素材搜尋（2026-12-24）
+====================================================================
+
+重要：Fab 清單抓取文字不顯示版本/授權 metadata。以下分「內文明示 5.8」與「未驗證，需在頁面核對版本/授權欄」。加入收藏庫前確認授權不是 Reference Only；原始檔不進公開 repo。
+
+[候選-內文明示5.8] Blood Decals - 3 Free Realistic PBR Decals (4K)
+- 0 USD；UE 5.8 project；動脈噴濺/滴流/血池腳印；程序生成，Steam AI 申報需判斷；授權待核。
+- https://www.fab.com/listings/a4ffffd4-faa8-4e50-9ccd-278f1e7ec45c
+
+[候選-內文明示5.8] 20 Free Dirt & Grime Decals
+- 0 USD；UE 5.8 content project；靴印/泥濺/牆角灰塵/燭煙燻痕；合成素材，授權待核。
+- https://www.fab.com/listings/6a16a914-49ea-46a5-961d-478519f4d1ed
+
+[候選-內文明示5.8] RIGIPO AI Text to Animation - FREE Animations
+- 0 USD；UE 5.6/5.7/5.8；38 支，含 zombie idle/四方向 walk/dying；AI 生成動畫，Steam 需申報；優先序低於 GASP/MC mocap；授權待核。
+- https://www.fab.com/listings/06433d81-a8dc-45c8-8bfa-914efacbab97
+
+[候選-內文明示5.8] QuickMotion Lite - Instant GASP Character Setup
+- 0 USD；UE 5.8 only；Mannequin 骨骼一鍵 GASP playable；MetaHuman 需付費完整版；授權待核。
+- https://www.fab.com/listings/06483914-1294-4e04-a0ae-d9758bf02821
+
+[候選-低優先] StormCraft Lite / FeelKit Lite
+- 皆明示 5.8；濕面水窪與 game-feel plugin；與乾旱西部/多人複製需求不完全合，暫不先加。
+
+[候選-未驗證5.8-最高價值] Dekogon Old West VOL.1/2/3/4/5/6/7
+- 全部 0 USD；寫實西部道具近 400 meshes，VOL.1 室內家具、VOL.2 工具、VOL.5 小鎮道具、VOL.6 小鎮+工業、VOL.7 植被。
+- 內文只明示 Lumen UE 5.0+，未逐包證實 5.8 上限；歷史授權 UE-only、不可進公開 repo；只精選 migrate。
+- VOL.1 https://www.fab.com/listings/c65a8dd1-ec4c-409c-9919-5eda4f764772
+- VOL.2 https://www.fab.com/listings/e9700286-334e-4230-9de4-2d8db738fdeb
+- VOL.3 https://www.fab.com/listings/293a11b6-f1f7-4bcd-8bef-5f2bc10d9fd2
+- VOL.4 https://www.fab.com/listings/7ec26cda-15cf-4b62-ac9b-45f156676e51
+- VOL.5 https://www.fab.com/listings/216c3025-105f-44e0-ae16-756be31c452d
+- VOL.6 https://www.fab.com/listings/cde1beac-3971-47ce-86d2-73d6dc9b042d
+- VOL.7 https://www.fab.com/listings/78a6b75f-4687-4ba6-ab4b-d863d0af9491
+
+[候選-未驗證5.8] MC Sample Animation Pack（MoCap Central）
+- 0 USD；126 支 mocap、UE5 Mannequin、可 retarget MetaHuman，含 zombie/injured/crawl/combat/interaction。
+- 次級來源稱 5.0-5.8/Fab Standard，清單 metadata 待核；只精選 clips。
+- https://www.fab.com/listings/fba58a40-dc18-475a-b726-b04345f39697
+
+[候選-未驗證5.8] Paragon: Revenant（Epic Games）
+- 0 USD；亡靈西部槍手模型/動畫/FX；特殊感染者或造型參考候選。
+- 5.8 未明示；專屬骨骼與授權待核；不得用 PARAGON 商標宣傳，不搬角色身分進敘事。
+- https://www.fab.com/listings/a5f05f30-d6bd-48b4-9b41-5f3012c7e95d
+
+[候選-未驗證] Quixel Megascans 單件：Desert Western Cluster Rock Medium 05、Animal Skull
+- 0 USD 顯示；版本/授權/格式待核；逐件確認仍免費再加。
+- https://www.fab.com/listings/a5d13b13-f192-4d38-b2ab-78557c9f6e52
+- https://www.fab.com/listings/9d015984-3816-4289-b4c2-3680892a4aaf
+
+[不採用] Free Blood VFX（上限 5.4）、Medieval English Timber Town（5.5）、Gothic Raised Lookout Post（stylized/低解析）、Mono Halloween Icons、低多邊形/卡通/AI 角色、付費 horror/gothic 包（未提議購買）。
+
+[進度] MetaHuman 原型（2026-12-24）
+- Nightmare.uproject 已啟用 MetaHumanCharacter 與 PythonScriptPlugin，並同步 agent clone。
+- 已複製 Epic preset Walter 為 Content/Art/Characters/MetaHuman/SurvivorPrototype.uasset（約 10MB）。
+- Assembly 失敗原因：Character is not rigged；auto-rig/texture sources 需 Epic 帳號授權，agent 帳號觸發 device auth 並等待使用者核准，已停止程序避免空等。
+- 下一步：由使用者主帳號在 Editor 登入 Epic 後執行 auto-rig/build，或核准 device auth；完成後再接 GASP 動畫與服裝。
+
+[進度] 使用者前置完成（2026-12-24 02:35）
+- GameAnimationSample 已建立於 D:\DDD\agent\GameAnimationSample；agent 可讀，UE 5.8，約 6.95GB、3890 個 uasset。
+- Dekogon Old West VOL.1-6 已加入收藏庫，使用者確認支援 5.8；尚未下載/加入 Nightmare，待之後由使用者在 Launcher 加入專案或建立素材專案供精選 migrate。
+- MC Sample Animation Pack 已加入收藏庫，使用者確認支援 5.8；尚未下載/加入 Nightmare，待之後處理。
+- 20 Free Dirt & Grime Decals 已加入收藏庫，使用者確認支援 5.8；尚未下載/加入 Nightmare，待之後處理。
+- Blood Decals 免費版僅個人使用，不採用於商業專案；改找可商用免費替代或自製 CC0/程序血跡 decal。
+- 使用者先睡眠，授權能做的先做，其他之後再補；逐批進行不需叫醒，卡在帳號/下載/PIE 的項目列待補清單。
+
+[候選-血跡替代] Quixel Megascans 血跡 decal（首選）
+- 0 USD、Fab Standard License、可商用、寫實掃描；原始檔只留 agent clone，不進公開 repo。
+- High Velocity Blood Spatter https://www.fab.com/listings/d46a6c4f-8f65-444b-ac37-bcd2062a9663
+- Hand Smear https://www.fab.com/listings/c7c2c077-6765-4e8a-97f5-fc7222bb5c75
+- Blood Stain 0.25m https://www.fab.com/listings/b28be71e-db27-4b90-b822-3586319d8455
+- Blood Stain 1x1m（先確認 maps） https://www.fab.com/listings/1417c4cc-409a-40ef-999d-8dc0f607ffee
+- Blood Drops（先確認 maps） https://www.fab.com/listings/104cbcce-f9d7-4b90-a0c9-ac22f67950c9
+- 授權依據 https://quixel.com/license ；注意 Standard-Personal 可商用（營收門檻），Reference Only 才不可商用。
+[候選-血跡補位] 3DTexel 手工 CC0 血跡 decal（只挑 Handmade CC0） https://3dtexel.com/decals/?subcat=blood
+[自製] ambientCG Leaking CC0 基底 + Python/Pillow 程序遮罩做血池/拖痕/腳印/乾血 atlas，可進公開 repo。
+
+[盤點完成] Game Animation Sample（2026-12-24，batch 0）
+- 位置 D:\DDD\agent\GameAnimationSample，UE 5.8，Content 3,898 檔；agent 可讀。詳細清冊 docs/art_preproduction/gasp_inventory.md。
+- 主動畫集 UEFN Mannequin（SK_UEFN_Mannequin）：Walk/Run 各 450+、Crouch 431、Jump/Traversal 各 145、Interactions 187、MotionMatching PSD 169、Chooser 17。
+- 有：8 向 walk/run/crouch loops（解 strafe 缺口）、idle/turns、starts/stops/pivots、jump/fall/land、aim offset、slide、hurdle/mantle/vault/climb、bench/shove/tackle/takedown、ragdoll getup。
+- 沒有：reload、pickup/use、武器射擊、hit reaction、death、獨立 dodge roll（只有落地 roll 與 ragdoll 起身 roll）。這些靠 MC Sample 或自製。
+- Retarget：UE5 Manny/Quinn、UE4、Echo、TwinBlast、MetaHuman（RTG_UEFN_to_Metahuman_nrw/ovw）皆有 IK Rig + RTG；MetaHumans/Kellan 為已組裝參考角色。
+- 門檻：完整 Motion Matching 需啟用 PoseSearch/Chooser/MotionWarping 並重做 AnimBP；只挑 clips 則免新 plugin、需 retarget 與 root motion 檢查。Mover 路線與現有 CMC+Steam 多人不合，不採用。原始檔不進公開 repo，只精選 migrate 到 agent clone。
+
+[原型完成-本地] GASP -> 現行倖存者 retarget 原型（2026-12-24，batch 0/3）
+- 結論：可行且已端到端原型驗證，未接 gameplay、未 commit/push、未覆寫既有資產、未修改 GameAnimationSample。
+- 現行倖存者 Human_Skeleton（53 骨、UE5 式命名、無 IK/twist）；Nightmare 原本無任何 IK Rig/RTG，GASP 現成 RTG 只到 UE5/UE4/Echo/TwinBlast/MetaHuman，故新建 IK_Survivor_MakeHuman；apply_auto_generated_retarget_definition 自動匹配模板成功（retarget root pelvis、HandIK/FootIK goals）。
+- 警告：AssetTools.migrate_packages 不可控，9 個 package 遞移拉入 974 檔約 841MB（foley notify/audio/ABP/blendspace 連鎖），已全數刪除並驗證既有檔完好（Audio 14、Blueprints 6）。之後 GASP clips 一律走有界路線：精確複製 .uasset 保 package path + editor rename_directory。
+- 成果（agent clone 本地 Content/Art/Characters/GASPPrototype/，已加 .gitignore 並 check-ignore 驗證，原始檔與 retarget 成品皆不進公開 repo）：共 21 檔 22,307,569 bytes。SourceUEFN 11 檔 14,823,262 bytes（8 clips：stand idle/walk F/walk LL strafe/run F/run LL strafe/jump fall/jump land/crouch idle，皆 root motion + UEFN skeleton/preview mesh/source IK）；Rigs 2 檔（IK_Survivor_MakeHuman 47,418、RTG_UEFN_to_Survivor 20,273，含 LeftToe->LeftFoot 手動映射修正）；RetargetedSurvivor SV_* 8 檔 7,416,583 bytes，長度與 source 一致、root motion 保留、骨骼為 Human_Skeleton。
+- 驗證：fresh commandlet 21/21 資產載入成功、0 error 0 warning（agent Saved/LoopEngineering/gasp_verify.log；其餘 stage log 同目錄）。腳本備份於本機 repo Scripts/gasp_prototype_stage_b.py、gasp_prototype_stage_cd.py、gasp_prototype_stage_e.py、gasp_prototype_verify.py。
+- 未驗證：視覺品質（foot sliding、骨盆高度、手臂/手指姿態、strafe 方向語意）需 Editor 抓圖/PIE；root motion 與 CMC locomotion 的取捨（in-place 轉換與速度量測）未定；AnimBP、aim offset、starts/stops、crouch locomotion、cooked 體積、多人複製皆未做；MetaHuman 路線仍卡 Epic 授權，若之後換 MetaHuman，本 IK/RTG 為拋棄式原型。
+- 詳細證據：docs/art_preproduction/gasp_inventory.md「Prototype result」節。
+
+[完成-待PIE] 第 2 批 HUD/選單/結算 A+B+C（2026-12-24 夜間，使用者睡眠中授權先做）
+- A 旅店清冊式：HUD 由左上大框改左下清冊（體力條 328 寬 + 數值、3 格物品 74x70 + 預留格視覺「留」、選取行、5 個狀態圖示）；左側中段隊友列（圓章編號 + 隊友 N 物 x/3 + 細體力條，歸零轉紅淡出，資料來自 companion actor 體力/背包）；右下彈匣大數字 8/8 + 8 格刻度 + 彈匣/換彈匣中 caption；上方中央細長時鐘條。舊左上尖拱框退役，HudFrame 只剩準心菱形 + 四角細括號。
+- B 血月圓章：新增 GothicOrnament BloodMoon 模式（原創程序繪製，非 ZBrush；黃銅刻度環 + 血紅盤面 + 陰影盤隨回合進度橫移）。用於時鐘（月相=回合進度）、階段公告（血月置於標題上）、選單標題上方、結算面板上緣封印。
+- C 淡出邏輯：平靜時清冊/隊友/彈匣透明度 0.80、時鐘不低於 0.88；低體力（<=35%）、彈匣 <=2/換彈、敵人 >=6、隊友低體力/歸零時 pin 1.0；toast/公告期間 pin 1.0。NativeTick 平滑趨近；低體力血條另有緩脈動。邏輯在 HudLayout::IsHudUrgent/HudTargetOpacity，有 spec 覆蓋。
+- 選單：血月圓章、按鈕加大 440x50、底部操作提示（Cinzel 英文）、背景加西部小鎮天際線剪影（假立面屋頂/水塔/亮窗）+ 霧帶與月盤加強。Divider 改純程序黃銅線+血菱形（ZBrush 荊棘 sprite 在 UI 尺寸像綠色刮痕，退役於 divider）。
+- 結算：血月封印壓面板上緣、內側細黃銅框、移除綠色 divider 刮痕；評級/分數/擊殺/撿物/存活隊友/倒數/雙按鈕契約不變。
+- 字型：新增中文僅用子集既有字（隊友/物/歸零/留/彈匣/剩餘），未重建 subset、無豆腐字（抓圖確認）。
+- 驗證：agent clone（whoami laptop-1kvutb9r\nightmare-agent，Editor 未開）build 成功（首輪 416s、修正輪 44s）、Automation Tests LOGIC GATE SUCCEEDED（fail 0，含新增 batch2 ledger 3 項 spec）、Acceptance 38/38。抓圖 888x500（RenderOffScreen 上限，非真 1080p）：captures/batch2/batch2_hud.png、batch2_announce.png、batch2_menu_v2.png、batch2_settlement_v2.png；已親眼校兩輪（第一輪修正：血月過扁平/選單提示被裁/divider 綠痕/狀態圖示 caption 擠壓）。
+- 未驗證（待使用者 PIE）：真 1080p/720p/21:9/16:10 實際尺寸可讀性、淡出透明度體感、隊友列在真人多人（目前只有 NPC companion 資料，真人隊友未接）、換彈/低體力/隊友倒地即時狀態、選單天際線存在感、結算面板觀感。未 commit/push。
+
+[完成-待PIE] 第 1 批場景燈光/材質/陳設統一（2026-12-24 夜間，使用者睡眠中授權先做）
+- 範圍：只用既有 Western/CC0/ZBrush/程序材質；Dekogon/MC/decals 尚未下載、Megascans 血跡未加入，未新增付費/未知授權素材；Fab 原始檔仍只在 agent clone 本地。未 commit/push；玩法/碰撞/spawn/nav 未改。
+- 霧證據：實際程式 NightmareArtSubsystem 設定 density=0.50、StartDistance=250cm，capture log 明示 WESTERN fog density=0.500000 startDistance=250.000000。與先前定案 StartDistance=0 不符（250 為 2026-12-23 地面批加入的近距離清晰泡泡）。本批未改 density、未改 StartDistance；只把 inscattering 顏色由 (0.45,0.52,0.58) 加深為 (0.34,0.40,0.46) 降洗白，列待 PIE 判讀（若使用者要回 0，另批處理並抓圖對照）。
+- 燈光/色調：月光 directional 1.2->1.45（冷藍）、SkyLight 0.5->0.68；暖光改琥珀 (1,0.56,0.24)，燈籠 3200->2100、門廊/室內大池降強並新增 Hotel 左右室內池、CommonHouse 左右室內池、後院西側燈籠，室內不再單一爆白中心+黑角。PostProcess：飽和 0.38-0.42->0.56-0.60、對比 1.25->1.10、vignette 0.75->0.52、grain 0.5->0.30、fringe 0.6->0.22、曝光 bias -0.6->-0.35。
+- 地面圓盤：pale dust 60->18 個、尺寸 220-640->130-300cm 且更扁長；dark stain 80->52、180-560->130-380cm；水窪直徑 230-420->70-115cm（r1-r3 街景鏡面大白盤修正）；枯草皮 patch 500->190 片、220-460->150-280cm（r2/r3 後院 pale disc 修正）；街道/木板路邊新增 170 叢 ISM 草叢（無碰撞/無影）破除街道平板邊緣。Hotel 門廊暖光再由 6200->5000，降低招牌板 pale 過曝。
+- 物品可讀性：世界標籤 WorldSize 26->15、高度 +68->+56、霓虹綠/紅改柔和粉綠/珊瑚（語意不變）、glow 2500/320cm->1100/240cm。
+- 抓圖工具：新增 NIGHTMARE_CAPTURE_PLAYERVIEW（真玩家視角 viewport，pawn 位置/朝向由 env 指定），capture_scene.ps1 -PlayerView；另加 -FirstPerson（NIGHTMARE_CAPTURE_FIRSTPERSON）供室內 proof frame，避免 400cm spring arm 在室內被家具/牆壓縮進 pawn 本體。固定矩陣 hotel exterior/interior、common interior、backyard、street、item labels。SceneCapture 曝光 6 不代表實機，故本批以 player view 為準。
+- 驗證：agent clone whoami laptop-1kvutb9r\nightmare-agent、Editor 未開；最終 build 成功（build_20261224_042714，38s）、Automation Tests LOGIC GATE SUCCEEDED（test_20261224_042714，57s，fail 0）、Acceptance 38/38（acceptance_20261224_042903）。抓圖 captures/batch1_r1、batch1_r2、batch1_r3 各 6 張親眼校三輪：r1 過曝洗白/公告擋畫面/室內鏡頭卡家具/水窪鏡面盤，r2 回落亮度、加深霧色、縮水窪、延遲避公告；r3 室內 first-person 可讀（Hotel/CommonHouse 暖池與家具可辨）、物品標籤柔和可讀，但後院/街道 pale turf disc 與水窪鏡面橢圓仍明顯，再修為 r4 受影響視角複拍。r3 backyard/street 首拍 CubemapCapture GPUCrash，刪除舊輸出後單張重拍成功。
+- 材質編譯：capture log grep 無 ground material compile error；已知武器材質缺 Nanite usage flag 警告仍在（既有問題，非本批引入，待修）。
+- 未驗證（待使用者 PIE）：霧 StartDistance 250 vs 定案 0、inscattering 加深、整體亮度/飽和是否仍偏亮、HOTEL 招牌板暖光是否過曝、室內新燈池是否漏光到室外、真 1080p 幀時間（新增 5 盞無影點光）、後院/街道觀感。Dekogon/MC/decals 下載後可再做陳設精選批。
+
+[完成-待PIE] 第 4 批自製血跡/污垢 decal + 物品呈現（2026-12-24 夜間，使用者睡眠中授權先做）
+- 來源誠實：8 種血跡/污垢 + 物品光環全為原創程序生成（Scripts/generate_selfmade_decals.py，Python/Pillow/NumPy 固定 seed，noise/液滴/條紋/capsule 遮罩），CC0 自製，源 PNG 在 ThirdParty/CC0/SelfMadeDecals/（含 LICENSE.txt），接觸表 docs/art_preproduction/selfmade_decals_contact.png。未用被拒的個人使用 Fab Blood Decals 或其預覽、未用 Megascans（尚未加入）、未用 ZBrush；Dekogon/MC/decals 仍未下載。
+- 變體（1024 albedo RGBA + roughness + normal-ish，normal 由遮罩高度場梯度推導、非烘焙）：blood_splatter、blood_drips、blood_pool、blood_drag、blood_hand_smear、blood_footprints、blood_dry_stain、grime_streaks、item_ring。暗紅褐去飽和、羽化邊、濕潤中心低粗糙；第一輪接觸表修正滴流蟲形/手指過直/腳印過橢圓/光環過粗，場景第一輪再提亮色盤並拉高濕潤粗糙（原版在霧中呈黑斑）。
+- UE：Scripts/import_selfmade_decals.py 匯入 /Game/Art/Decals/ 9 個 deferred decal 材質（M_Decal*）+ 27 張貼圖；NightmareArtSubsystem 放置 25 個（log: WESTERN selfmade decals placed=25 missing=0）：Hotel/CommonHouse 門檻血池/拖痕/腳印、室內血池/乾污/噴濺、街道血池/噴濺/腳印、巷子拖痕/乾污、後院血池/拖痕/腳印/乾污、外牆滴流/手印抹痕/污垢條紋。只投影，不改碰撞/玩法/spawn；材質缺失時降級為無 decal。
+- 物品呈現：新增地面光環 decal（item_ring，Tint/OpacityScale MID，緩脈動、每件相位錯開）、glow 1100/240cm 改 800/210cm 並與光環共用柔和訊號色（綠/珊瑚紅/羊皮紙，語意不變）、標籤 1700cm 外隱藏且 WorldSize 隨距離 13-16。未改任何物品數值/生成/拾取規則。
+- 驗證：agent clone whoami laptop-1kvutb9r\nightmare-agent、Editor 未開；build 成功（build_20261224_044129，93.6s）、Automation Tests 200/200 Success（test_20261224_044129，Fail 0）；抓圖 captures/batch4_r1、batch4_r2（hotel/common/street/backyard/item labels，1280x720）親眼校兩輪：光環與標籤可讀、血跡在濃霧+暗地面上克制偏淡（非卡通、未過量），室內黑斑經兩輪對照確認為既有地面污漬非本批 decal。材質編譯無錯誤（capture log grep 無 Failed to compile；僅既有武器 Nanite usage warning 與 decal_blend_mode protected 預設值 warning）。
+- 未驗證（待使用者 PIE）：血跡在真 1080p/實際遊玩距離是否太淡或剛好、外牆滴流/手印在門廊燈光下的可讀性、光環脈動體感、標籤 17m 隱藏是否影響找物、decal 對角色/道具的投影邊界。未 commit/push。
+
+[完成-待PIE] 第 3 批角色動畫整合 GASP 八方向（2026-12-24 夜間，使用者睡眠中授權先做）
+- 來源誠實：動畫本體為 Epic Game Animation Sample（UEFN Mannequin Neutral 集）retarget 到現行 MakeHuman Human_Skeleton；上半身（spine_02 以上含雙臂/手指/頭頸）為既有 CC0 survivor_suitedAim 姿態常數烘焙（Scripts/gasp_batch3_bake_all.py，AnimDataController.set_bone_track_keys），下半身/骨盆為 GASP mocap。非 AnimBP、非 Motion Matching、未啟用 PoseSearch/Chooser/Mover 新 plugin。
+- 資產位置：原始 20 支 source clips 在 agent clone Content/Art/Characters/GASPPrototype/SourceUEFN/、retarget 原版 SV_* 在 RetargetedSurvivor/、烘焙版 SVA_* 在 RetargetedSurvivorAim/，全數 gitignored、只在 agent clone 本地，不進公開 repo。本批新增複製 12 支方向 clip（Walk/Run FL/FR/RR/BL/BR/B，有界檔案複製 + rename_directory + consolidate 重複 skeleton；FL 首輪 rename 失敗留下壞參照已刪除重做）。GameAnimationSample 原專案未修改。
+- Root motion 處置：量測 root travel 速度 walk F/FL/FR 226.5、LL/RR 203.9、B/BL/BR 169.9 cm/s；run 566.3/396.4/339.7 cm/s（Scripts/gasp_batch3_probe5.py pose 採樣）。SVA 版關閉 root motion、root track 烘焙常數保留骨盆高度（land 用觸地幀 t=0.59，其首幀 root 在 618cm 高），CMC 擁有位移、play rate = 地速/clip 速度 clamp 0.55-1.8。第一版 force_root_lock 到 ref pose 曾把身體沉 ~90cm，抓圖發現後已修正。
+- 整合方式：NightmareDevCharacter 既有 SelectLocomotionAnim 優先序不變（Roll > Jump/land > Walk/Run/Idle）；Walk/Run 依 actor（瞄準）座標速度 sector 選八方向 clip（含 30 度 hysteresis 防邊界重啟）；Idle 用 GASP stand idle；下降 Vz<-350 用 fall loop、上升/apex 維持既有程序 jump clip scrub；landing scrub GASP land clip 0.45-1.25s 段（尾巴至少 0.45s）；crouch idle 已載入但目前無蹲下輸入，只供 capture preview 證明 clip，未偷渡玩法。Roll 維持 RollTuck（GASP 無 dodge roll）；reload 無 clip（GASP 與既有皆無，維持瞄準姿態 + 計時）；aim 由烘焙上半身維持。所有 SVA 指標可為 null，fresh clone 無資產時逐分支 fallback 回 Aim/AimWalk/Jump 舊 clip，行為與整合前一致。動畫選擇為本地視覺（由複製速度/朝向推導），無新增複製狀態。
+- 驗證：agent clone（whoami laptop-1kvutb9r\nightmare-agent，Editor 未開，改檔前已備份 Saved/LoopEngineering/batch3_backup/ 與 batch3_retargeted_backup.zip）build 成功（164s）、Automation Tests 203 項 LOGIC GATE SUCCEEDED fail 0（新增 GASP direction/hysteresis/playrate 3 項 spec）、Acceptance 38/38（roll/jump/landing/reload 契約皆過）。抓圖 captures/batch3/：batch3_gasp_run8_r1/r2（八方向 run 列，log ANIMCAP 逐隻 clip 名與方向一致）、batch3_gasp_states_r1/r2（idle/crouch/fall/land/walk F/LL/B）；已親眼校兩輪（第一輪修正：相機被圍欄擋、root lock 沉身；第二輪確認站立跨步、雙手持槍瞄準、腳掌貼地、crouch 骨盆數據低於站立約 50cm）。
+- 未驗證（待使用者 PIE）：實際移動手感與 foot sliding（尤其 backpedal/strafe run 以 600cm/s 地速播放 340-396cm/s clip、play rate 1.51-1.77）、sector 切換 pop、idle 重心轉移與瞄準上半身僵硬程度、fall/land 切換時機、真人多人 simulated proxy 動畫、cooked 體積。未 commit/push。MetaHuman 路線仍卡 Epic 授權；若之後換 MetaHuman，本批 SVA 資產為拋棄式、整合程式的 sector/playrate/fallback 結構可沿用。
+
+[交接] 睡醒交接文件（2026-12-24 清晨盤點）
+- docs/art_preproduction/WAKEUP_HANDOFF_2026-12-24.md：第 0-4 批總覽、截圖路徑、證據、來源誠實、使用者待辦優先序、風險。
+- 效能/打包盤點：agent Content 2,312 檔/5,242MB；StonePineForest 3,137MB(60%，引用未核實)、WesterTown 1,229MB、sA_Megapack_v1 482MB、Art 312MB。本輪新增 GASPPrototype 65 檔/44.5MB、decal 資產 36 檔/9.5MB、MetaHuman prototype 9.5MB。
+- 最新驗證涵蓋全部批次：build_20261224_054502 成功、Tests 203 fail 0、Acceptance 38/38；本輪無新 PERFCAP，真 1080p PIE 未驗。
+- 已知警告：步槍 3 材質缺 Nanite usage flag（遊戲中可能 Default Material）+ 瞄準鏡 translucent on Nanite；decal_blend_mode protected warning。
+- 排程殘留 NightmareBatch1Cap4 已確認為我方並刪除驗證。
+- 本機/agent clone 未對齊（agent HEAD 80b7f99 較舊、202 項變更），commit 前先定同步策略。未 commit/push。
+
+[進度] 2026-12-24 19:09 使用者回報
+- MetaHuman Joints Only rig 已完成；UE Optimized assembly 因可用記憶體僅1.225GiB（需10GiB）取消。人物先延後，買設備需要時間。
+- Dekogon/MC/Dirt decals 使用者表示已下載加入。agent clone 實查：Content/OldWest 871檔約9.84GB（VOL1/VOL5/VOL6/Shared，未見VOL2-4）、Content/MC_Sample 246檔約159MB；未找到 Dirt/Grime/Decal 資料夾，待確認加入位置。
+- Megascans 使用者看到疑似不合5.8訊息，待截圖/原文核對；Megascans decal 本質為FBX/glTF/貼圖組，Fab listing版本欄不合不等於貼圖不能匯入5.8。
+
+[盤點] Dekogon/MC 加入後唯讀盤點（2026-12-24 晚間，詳見 docs/art_preproduction/dekogon_mc_inventory.md）
+- OldWest 871檔/9.61GB：只有 VOL1(259檔/3.06GB 室內家具)+VOL5(267/3.69GB 小鎮道具)+VOL6(311/3.08GB 小鎮工業)+Shared(34)，VOL2-4 不在專案。貼圖391張約8.55GB(多15-42MB/張，推測4K)，mesh分無後綴版(0.1-0.9MB)與_NN_版(1-80MB，推測Nanite)。精選原則：無後綴版為主、貼圖cap 1K-2K、demo maps不進cook。
+- MC_Sample 246檔/159MB：Animations 126支/76.9MB(Undead4/Injured15/ProneCrawl3/Fight4/Drunk/Swagger/OrcHammer8向/Idle/Emotions/Dance等)，Demo角色MCUE5v2(UE5 Mannequin系骨骼)80MB只作retarget來源參考、本體不用。最高價值：Injured組、UndeadFours、ProneCrawl；無reload/pickup/death專用clip。
+- Dirt & Grime Decals 專案內找不到(今晚新增只有OldWest+MC)，待使用者確認加入位置或重新對Nightmare加入。
+- ⚠️ gitignore未涵蓋 Content/OldWest/ 與 Content/MC_Sample/(目前untracked)，commit前必須補ignore，Fab原始檔不可進公開repo。Content總量14.99GB，打包前引用審計必做。
+
+[離線準備] 2026-12-24 晚間使用者中斷網路，本機整理完成（未連PC/未跑UE/未commit）
+- 詳見 docs/art_preproduction/offline_prep_2026-12-24.md：Dekogon VOL1/5/6 精選放置計畫、MC 約20支 retarget 短名單、Dirt/Megascans decal 匯入腳本與放置計畫、程式-文件一致性檢查、PIE清單、回線後施工順序。
+- 更正舊記載：本機 .gitignore 已含 Content/OldWest/、Content/MC_Sample/、Content/DirtGrimeFree/、Content/Art/Decals/Megascans/（agent同步待回線確認）；Dirt 與 Megascans 血跡三件已在 D:\DDD\agent\FabLibrary，匯入腳本 Scripts/run_fablibrary_import.ps1 + import_fablibrary_decals.py 已備，是否已在agent執行待核對log。
+- 文件過時提醒：本檔第二節與 dekogon_mc_inventory.md 的早期狀態（GASP待建、Dekogon/MC/Dirt未下載、gitignore未涵蓋、MetaHuman待授權）已被後續進度取代，以末節為準；PROGRESS strafe 項已被GASP八方向取代、待PIE手感。
+
+[進行中-連線中斷] FabLibrary decals 整合（2026-12-24 19:23 起）
+- 資產已核實在 D:\DDD\agent\FabLibrary：20 Free Dirt & Grime Decals UE專案(Content/DirtGrimeFree,20 instances/textures,UE5.8)、Megascans Texture Sets 2K Blood Stain sg3bdgoc/Hand Smear se0wefxp/High Velocity Blood Spatter sfjjcfzp(BaseColor/Cavity/Gloss/Normal/Opacity/Roughness/Specular JPG+json)。QuickStart確認 deferred decal/Translucent、Opacity/Contrast/Tint/Roughness 參數、F06/F07 mud/tracked soil 含 normal。
+- 本機已準備：.gitignore 加 Content/DirtGrimeFree/ 與 Content/Art/Decals/Megascans/；Scripts/import_fablibrary_decals.py(Megascans匯入+Opacity材質+貼圖cap2048+Dirt cap/縮圖匯出)；Scripts/run_fablibrary_import.ps1(有界複製Instances/Materials/Textures,不含Maps/Showcase)；Scripts/run_fablibrary_captures.ps1；NightmareArtSubsystem 3d 段放置18個(Megascans牆面spatter/hand+地板stain、Dirt牆基/門檻/角落/街道/後院,SortOrder4,缺材質降級)。
+- 卡住：同步檔案時 PC 連線中斷，Tailscale status Connected 但 SSH proxy closed 多次重試失敗，推測 PC 睡眠/蓋螢幕。尚未同步到 agent、未匯入、未 build/test/acceptance/抓圖。PC 喚醒後依序同步4檔->run_fablibrary_import.ps1->看Dirt縮圖調整家族選擇->build/test/acceptance->captures兩輪。
+
+[2026-12-24 22:15 FabLibrary decal integration]
+- Imported on agent (whoami laptop-1kvutb9r\nightmare-agent, strict host key):
+  DirtGrimeFree bounded copy (Instances/Materials/Textures, 46 files 62.7MB,
+  no demo maps/showcase), Megascans BloodStain/HandSmear/BloodSpatter
+  deferred decal materials + 12 textures cap 2048. Both gitignored
+  (check-ignore verified), local-only, no commit/push.
+- Dirt families IDed from BC thumbs: use F01 corner dust, F02 base grime,
+  F09 soot, F07 mud (shrunk), F10 pale dust. AVOID F03/F05 outline halos,
+  F08 boot print, F04 sun streaks. (Initial F03/F05/F08 picks replaced.)
+- Placements: 21 FabLibrary spots (SortOrder 4) + wall projection box
+  deepened/recentred (porch recess) and floor box lowered in both 3c/3d;
+  log placed=21 missing=0. Gameplay/collision/spawn untouched.
+- Verify: build OK, automation 203 pass 0 fail, acceptance 38/38.
+  Captures r1-r6 in captures/fablibrary_r*/ (contact sheets). Floor/boardwalk
+  decals read restrained in fog; wall decals not clearly visible in captures
+  (pack walls may not receive decals / recessed) - PIE to judge. Several
+  capture shots GPU-crashed (battery) and were retaken; item_labels r1 missing.
+
+[2026-12-25 PIE feedback batch]
+- Ground: dust/turf radial discs removed, stains 52->20 smaller, puddle/hero decal shrunk; large-area world-material zones added (south apron, fronts, garden, stable floor).
+- Backyard: crop spheres replaced by soil ridges + bush clumps; Dekogon VOL5/6 props placed=7 log (Outhouse/Barrels/Crate/Bench/Farm_Tool/Toolbox/Saw_Blades, no NN).
+- Wall blood: deferred decals invisible on pack walls; surface-translucent planes placed=5 (Hotel x-1500/-700, CommonHouse x820/1500, stable back wall x1850). Capture proof pending GPU crash.
+- VRAM: pool 2000 config, cap_vram_textures capped=298 at 1024 (WesterTown/Dirt/Megascans/curated OldWest). Biggest: WesterTown rock textures 28-47MB each, OldWest 9.84GB total local, StonePineForest 3.14GB unreferenced audit pending.
+- Fog: gameplay density 0.50/start250 unchanged; variants + proposal in docs/art_preproduction/fog_proposal_2026-12-25.md.
+- Verify: build OK, tests 203 pass, acceptance pass36 fail1 companion collect timeout (rerun pending), ground capture OK, backyard/wall/fog captures GPU crash CubemapCapture.
+- HUD layout approved, animation/mouse-facing approved, MetaHuman deferred far later (user 2026-12-25).
+
+[2026-12-25 PIE fix2 + fog comparison + music]
+- Wall blood: removed projected facade drips/hand/grime (floating), surface planes flush ~2cm, hand 54x60cm, spatter 175-190cm, lit material opacity 0.52/0.58 desaturated/darkened. r2 close captures dark/sign-dominated; visibility in PIE still to judge.
+- Gun: rifle parts SetForceDisableNanite(true) (imported materials lack Nanite usage flag, same guard as pickups), hidden-in-game false. Weapon row capture GPU-crashed CubemapCapture r2; gun visible small in fog player-view shots. Idle/walk/aim close proof unverified.
+- Backyard garden: plain grey slabs -> segmented timber-edged beds, western dirt/wood materials, low soil mounds. r2 top-down readable segmented, dark.
+- Fog comparison capture-only A start250 no red / B start200 no red / C start200 shallow red / D start225 shallow red, same camera captures/pie25_fix2_r2/. Gameplay fog unchanged density0.50 start250.
+- Music: Stable Audio three-segment imported /Game/Audio music_menu loop 33.64s, music_gameplay loop 50.60s, music_ending once 24.10s from 14s offset (~10.1s), crossfade 0.7s, failure ending volume 0.35 vs won 0.75. Original full track untouched. Build/tests/acceptance 38/38; MUSIC switch log not in NullRHI acceptance, audible PIE unverified.
+
+[2026-12-25 fog gameplay applied]
+- User approved extinction 4->6 + shallow red. Implemented in round tuning anchors: t0 ext4.0/red0, t60 4.4/0.2, t150 5.0/0.5, t240 5.6/0.8, t300 6.0/1.0; inscattering lerps baseline (0.34,0.40,0.46) to shallow red (0.40,0.34,0.38).
+- Density multiplier frozen at 1.0 (density 0.50 baseline): saturated knob, avoids double-ramping with extinction. RestoreRoundVisuals restores density/extinction/inscattering baselines.
+- Verify agent whoami laptop-1kvutb9r\nightmare-agent, Editor not open before: build OK, Automation Tests 203 pass fail 0, Acceptance 38/38.
+- Captures through real FlowGameMode path captures/fog_gameplay/contact.png: t0 density0.500 extinction4.000 inscat(0.34,0.40,0.46); t240 density0.500 extinction5.600 inscat(0.39,0.35,0.40). Late frame visibly thicker/darker, buildings recede, characters/HUD readable; mean abs pixel diff 11.47.
+- Unverified: PIE feel over full round, true 1080p, multiplayer client fog (visuals applied by authority GameMode, pre-existing architecture), extinction 6.0 endpoint frame (t240=5.6 captured, t300 by tuning spec). No commit/push.
+
+PIE 2026-12-25 blood/red/gun/music fix (uncommitted):
+- Wall blood: planes moved beside signs into porch light, opacity hand 0.85/spatter 0.90, HDR red tint + faint opacity-masked emissive (fog washed lit blood out at ~10m), wet roughness 0.38 + normal. Hand 58x64 / 50x56cm.
+- Fog red: inscattering shallow red (0.40,0.34,0.38)->(0.52,0.30,0.32), moon lerp to (0.78,0.58,0.62); centre RGB 99.6/102.7/93.6 -> 106.7/99.5/88.3 at t240.
+- Gun: model is 123cm bolt-action; stock hidden + thin barrel read as short gun. Uniform 1.18x (145cm), grip offset 29->34cm.
+- Music settlement: dip 0.35s + silence 0.45s + ending fade-in 0.12s at 13.85s beat, win vol 0.90 / failure 0.45. Log-verified in acceptance.
+- Floor/backyard unchanged (PIE OK). Build OK, Tests 203 pass, Acceptance 38/38. Captures captures/blood_red/contact.png.
+
+[2026-12-25 commit + items/keys/red]
+- Commit d3fb13c (local only, NO push): art batch 119 files; Fab/Epic assets gitignored agent-only, captures/bulk ThirdParty excluded.
+- 2F items: Hotel second-floor zone added (weight 10, indoor phase), forced roll if none alive upstairs; spawner traces/snaps to real slab (log floorZ=603 hoverZ=713 at xy -1174,741), fallback ground if no slab. Root cause was every zone returning ground ItemHoverZ.
+- Number keys 1/2/3 now use item directly; F select/use two-step removed; HUD help + pickup toast updated.
+- Red tone stronger: inscattering end (0.52,0.30,0.32)->(0.62,0.28,0.30), moon (0.78,0.58,0.62)->(0.86,0.54,0.58), luminance ~unchanged; centre RGB R-G 7.3->12.6 at t240, no light pollution in capture.
+- Verify: Build OK, Automation Tests 203 pass, Acceptance 37/38 twice (known hover crosshair flake), captures captures/items_keys_red/contact.png.
+- PIE fix3 (2026-12-25, fast lane): gun seated below right wrist + forestock pulled toward hand_l + right offset for player-view visibility; wall blood spatter shrunk 215->130cm and moved inward (was extending past corner, floating in fog; recessed-wall attempt was porch-occluded and reverted); settlement music dip 0.15s + silence 1.10s + failure vol 0.25/win 0.80 (PIE log proved switch already happened at vol 0.45, transition was imperceptible); HUD selected-item label F使用 -> 按N使用 (missed line, not stale build: hashes/DLL verified synced). Build+203 tests+acceptance 38/38 before fast-lane switch. Captures captures/pie25_fix3/; hotel oblique + gun closeup GPU-crashed, PIE judgement pending.
+
+[2026-12-25 SOP + docs update]
+- Three-tier SOP approved by user: fast lane (params/color/position/volume: build + one target capture/log, report <15min, no full tests/acceptance/matrix); normal batch (related tests + affected acceptance); milestone only (full tests/acceptance/two capture rounds before commit/push/PIE batch).
+- Rationale: tests/acceptance keep growing; full runs make small tweaks hard to accept. Verification strength proportional to side-effect risk, not change size.
+- State: commit d3fb13c local no push; 2F items/number-key direct use/red stronger/gun-blood-music fix3 uncommitted, PIE judgement pending. Floor/backyard approved final.
+
+[2026-12-25 PIE fix4 fast lane]
+- Wall blood planes removed entirely (porch facade is an opening, not a wall; planes floated twice). Hero blood now projected floor spatter/hand at porch thresholds; log fablibrary placed=19, wall planes=0. Hotel oblique capture: no floating red streak.
+- Gun: rifle axis aligned through both hand bones (trigger grip in right palm, forestock to left palm, yaw/pitch clamped near aim); removed right/down offset + weak pull that left curled hands gripping air. Side capture barrel passes through hands; close palm contact still PIE judgement (capture dark).
+- Ending music quieter under victory SFX: victory 0.80->0.45, failure 0.25->0.18, dip/silence unchanged.
+- Build succeeded (SkipTests, fast lane); no full tests/acceptance. Captures captures/pie25_fix4/. Uncommitted/unpushed.
+
+[2026-12-25 Free Animation Pack rifle mocap]
+- User added to agent clone Content/SampleAnimationPack (2026-12-25 18:09). No license file in package; Fab listing states free-to-use prototyping/commercial, UE5 Mannequin, 120fps. Loads in UE 5.8 (probe exit 0).
+- Rifle clips: AS_F_Rifle_Idle_01, AS_F_ADS_Rifle_Idle_01, rifle/ADS walk F/B/L/R (10 total, in-place).
+- Retargeted SVR_* to survivor via IK_Mannequin/SKM_Quinn -> IK_Survivor_MakeHuman, output Content/Art/Characters/SampleAnimRetargeted. Both dirs gitignored (check-ignore verified in capture run output tail may trim; .gitignore synced).
+- Integration: ADS idle, ADS walk (8-way sector mapped to 4), rifle walk at run speed; weapon follows hand line, procedural grip yields. Fallback GASP when absent. Build succeeded, no full suite (fast lane).
+- Captures captures/rifle_mocap/contact.png; log ANIMCAP SVR_AS_F_Rifle_Walk_F_Loop. Unverified: PIE feel, fingers closeup, reload (pack has none), female proportions on male survivor.
+
+- 2026-12-25 stopped hands: ADS_Rifle_Idle_01 (8.217s) lowers both hands off rifle late in loop (capture idle_late10 left); Rifle_Idle_01 (17.208s) low-ready keeps both hands on rifle (right). Gameplay stopped clip changed ADS idle -> rifle idle, 0.30s pose crossfade on clip change. Captures captures/idle_hands/.
+
+[2026-12-25 rifle mocap rollback + gun placement]
+- Free Animation Pack full-body mocap integration REVERTED: clips carry root-bone XY travel despite in-place label; loop seam + root-travel lock fought capsule/camera (camera lag/snap, head vibration, strafe/back reverting to low-ready). Lesson: mocap as upper-body pose reference only; measure root travel + loop seam before integrating.
+- Selective rollback to d3fb13c: removed mocap load/ADS state machine/pose crossfade/root lock from DevCharacter; kept 2F items, number-key use, red grade, floor blood, ending music, fog extinction. GASP locomotion restored; movement/jump PIE-confirmed normal.
+- Gun placement fix (weapon only): GripRoot was socket-attached to hand_r while Tick drove world transform, double-applying hand displacement. Fix: detach on first Tick drive, pure world transform, grip point X=-34cm on IK right wrist, left wrist under forestock, barrel horizontal. Build ok; moving stability PIE pending.
+- JTW Monster Anim: Skeleton Thrall = personal use only, EXCLUDED for Steam commercial. Paragon: Revenant = player character candidate (undead western gunslinger), not enemy zombie; UE5.8 support unconfirmed, no Paragon trademark use. Striated Patagium / Whirlwind_Phantom = AI-generated static, no skeleton, high rigging cost.
+- Rule (user 2026-12-25): models/animation - find existing reference first (GASP/MC/Fab/reference), do not guess; roll is the exception.

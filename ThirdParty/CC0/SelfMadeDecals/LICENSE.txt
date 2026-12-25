@@ -1,0 +1,20 @@
+Self-made blood/grime decal textures for Nightmare (batch 4, 2026-12-24)
+
+Source honesty: every PNG in this folder was generated procedurally
+by Scripts/generate_selfmade_decals.py (Python/Pillow/NumPy, fixed
+seeds) from mathematical noise, droplet, streak and capsule masks.
+No external image, photograph, scan, marketplace preview or reference
+asset was used or traced. In particular these are NOT the Fab
+"Blood Decals" pack (rejected: free tier is personal-use only), NOT
+Quixel Megascans (not added yet), and NOT ZBrush output.
+
+License: CC0 1.0 Universal (public domain dedication) by the project.
+Use, copy, modify and redistribute for any purpose, including
+commercial games, without attribution.
+
+Variants (each with _albedo RGBA, _rough, _normal maps, 1024x1024):
+blood_splatter, blood_drips, blood_pool, blood_drag,
+blood_hand_smear, blood_footprints, blood_dry_stain, grime_streaks,
+item_ring (tintable pickup ground ring).
+UE import: Scripts/import_selfmade_decals.py creates deferred-decal
+materials under /Game/Art/Decals.

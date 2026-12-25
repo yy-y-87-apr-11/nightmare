@@ -6,9 +6,15 @@
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Animation/AnimSequence.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "Engine/Engine.h"
+#include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/SpringArmComponent.h"
@@ -20,16 +26,23 @@
 #include "NightmareEnemySpawner.h"
 #include "NightmareFlowGameMode.h"
 #include "NightmareFlowPlayerController.h"
+#include "NightmareGameState.h"
 #include "NightmareHudLayout.h"
 #include "NightmareHudWidget.h"
+#include "NightmareItemPresentation.h"
 #include "NightmareInventoryComponent.h"
 #include "NightmareItemInstance.h"
 #include "NightmareMatchComponent.h"
 #include "NightmarePickupActor.h"
 #include "NightmarePlayerEffectComponent.h"
 #include "NightmareProjectileActor.h"
+#include "NightmareAmmoComponent.h"
+#include "NightmareCompanionActor.h"
+#include "NightmareSfxSubsystem.h"
+#include "NightmareSkeletalAnim.h"
 #include "NightmareSpawnScheduler.h"
 #include "NightmareStaminaComponent.h"
+#include "NightmareWeaponComponent.h"
 #include "UObject/ConstructorHelpers.h"
 
 ANightmareDevCharacter::ANightmareDevCharacter()
@@ -52,11 +65,24 @@ ANightmareDevCharacter::ANightmareDevCharacter()
 	ThirdPersonSocketOffset = FVector(0.0f, 70.0f, 55.0f);
 	FirstPersonEyeOffset = FVector(12.0f, 0.0f, 64.0f);
 
+	// Facing contract (2026-12-23, both camera views): the body
+	// always faces the mouse/camera aim yaw, never the WASD
+	// movement direction, so strafing/backpedalling cannot put
+	// the torso across the bullet path. PlayerController drives
+	// actor yaw from control rotation every tick (FaceRotation),
+	// on the ground, airborne, and while rolling; movement input
+	// only translates. Pitch/roll stay off so aiming up/down
+	// does not tilt the body. ApplyCameraView() below re-applies
+	// the same pair from the view pose, keeping one source of
+	// truth if a future view ever needs different facing.
 	bUseControllerRotationPitch = false;
-	bUseControllerRotationYaw = false;
+	bUseControllerRotationYaw = true;
 	bUseControllerRotationRoll = false;
 
-	GetCharacterMovement()->bOrientRotationToMovement = true;
+	GetCharacterMovement()->bOrientRotationToMovement = false;
+	// RotationRate only steers orient-to-movement / desired-
+	// rotation turns, both off now; kept as the documented turn
+	// speed if either is ever re-enabled.
 	GetCharacterMovement()->RotationRate = FRotator(0.0f, 540.0f, 0.0f);
 	GetCharacterMovement()->JumpZVelocity = 700.0f;
 	GetCharacterMovement()->AirControl = 0.35f;
@@ -93,12 +119,435 @@ ANightmareDevCharacter::ANightmareDevCharacter()
 		GrayboxHead->SetStaticMesh(CubeMesh.Object);
 	}
 
+	// Skeletal visual: realistic MakeHuman survivor (CC0, 53-bone rig,
+	// photo-textured shirt/jeans/shoes; Idle/Walk/Run clips, Walk is CMU
+	// mocap). Replaces the cartoon Quaternius Lis. The GLB imports as
+	// three skinned meshes on one skeleton: body is the leader, clothing
+	// and shoes follow its pose. Capsule collision and movement are
+	// unchanged; all visual components are NoCollision.
+	SurvivorClothingMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("SurvivorClothingMesh"));
+	SurvivorClothingMesh->SetupAttachment(GetCapsuleComponent());
+	SurvivorClothingMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SurvivorClothingMesh->SetVisibility(false);
+	SurvivorShoesMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("SurvivorShoesMesh"));
+	SurvivorShoesMesh->SetupAttachment(GetCapsuleComponent());
+	SurvivorShoesMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SurvivorShoesMesh->SetVisibility(false);
+	{
+		const TCHAR* Base = TEXT("/Game/Art/Characters/survivor_suited/survivor_suited/SkeletalMeshes/");
+		USkeletalMesh* BodyAsset = LoadObject<USkeletalMesh>(nullptr,
+			*(FString(Base) + TEXT("Human.Human")));
+		USkeletalMesh* ClothingAsset = LoadObject<USkeletalMesh>(nullptr,
+			*(FString(Base) + TEXT("Human_male_casualsuit01.Human_male_casualsuit01")));
+		USkeletalMesh* ShoesAsset = LoadObject<USkeletalMesh>(nullptr,
+			*(FString(Base) + TEXT("Human_shoes01.Human_shoes01")));
+		AnimIdle = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedIdle.survivor_suitedIdle")));
+		AnimWalk = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedWalk.survivor_suitedWalk")));
+		AnimAim = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedAim.survivor_suitedAim")));
+		AnimAimWalk = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedAimWalk.survivor_suitedAimWalk")));
+		AnimRun = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedRun.survivor_suitedRun")));
+		AnimRoll = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedRollTuck.survivor_suitedRollTuck")));
+		// Procedural jump clip (Scripts/add_jump_clip.py); nullptr
+		// until the GLB is re-imported, airborne then falls back to Aim.
+		AnimJump = NightmareSkeletalAnim::LoadAnim(*(FString(Base) + TEXT("survivor_suitedJump.survivor_suitedJump")));
+		// GASP 8-way set (batch 3): Epic sample content retargeted
+		// onto Human_Skeleton with the Aim upper body baked in,
+		// agent-clone local only (gitignored, never in the public
+		// repo). LoadAnim returns nullptr on a fresh clone and every
+		// selection branch falls back to the legacy clips above.
+		{
+			const TCHAR* GaspBase = TEXT("/Game/Art/Characters/GASPPrototype/RetargetedSurvivorAim/");
+			const TCHAR* DirNames[8] = {TEXT("F"), TEXT("FL"), TEXT("FR"),
+				TEXT("LL"), TEXT("RR"), TEXT("BL"), TEXT("BR"), TEXT("B")};
+			int32 LoadedGait = 0;
+			for (int32 Index = 0; Index < 8; ++Index)
+			{
+				const FString WalkName = FString::Printf(
+					TEXT("SVA_M_Neutral_Walk_Loop_%s"), DirNames[Index]);
+				const FString RunName = FString::Printf(
+					TEXT("SVA_M_Neutral_Run_Loop_%s"), DirNames[Index]);
+				AnimGaspWalk[Index] = NightmareSkeletalAnim::LoadAnim(
+					*(FString(GaspBase) + WalkName + TEXT(".") + WalkName));
+				AnimGaspRun[Index] = NightmareSkeletalAnim::LoadAnim(
+					*(FString(GaspBase) + RunName + TEXT(".") + RunName));
+				LoadedGait += (AnimGaspWalk[Index] ? 1 : 0)
+					+ (AnimGaspRun[Index] ? 1 : 0);
+			}
+			auto LoadGasp = [GaspBase](const TCHAR* Name)
+			{
+				return NightmareSkeletalAnim::LoadAnim(
+					*(FString(GaspBase) + Name + TEXT(".") + Name));
+			};
+			AnimGaspIdle = LoadGasp(TEXT("SVA_M_Neutral_Stand_Idle_Loop"));
+			AnimGaspCrouchIdle = LoadGasp(TEXT("SVA_M_Neutral_Crouch_Idle_Loop"));
+			AnimGaspFall = LoadGasp(TEXT("SVA_M_Neutral_Jump_Loop_Fall"));
+			AnimGaspLand = LoadGasp(TEXT("SVA_M_Neutral_Jump_F_Land_Stand_Light_Lfoot"));
+			bGaspAvailable = LoadedGait == 16;
+		}
+		if (BodyAsset && ClothingAsset && ShoesAsset && AnimIdle && AnimWalk && AnimRun)
+		{
+			bSkeletalVisual = true;
+			USkeletalMeshComponent* BodyMesh = GetMesh();
+			BodyMesh->SetSkeletalMesh(BodyAsset);
+			BodyMesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+			BodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			BodyMesh->SetVisibility(true);
+			// Capsule half-height is 88cm; the model is ~193cm tall, so
+			// 0.93 scale puts a ~180cm survivor's feet at -88.
+			BodyMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -88.0f));
+			BodyMesh->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+			BodyMesh->SetRelativeScale3D(FVector(0.93f));
+			// Mild warm desaturation under the L4D2 grade; keep the photo
+			// textures readable (no cartoon-style dark tint).
+			NightmareSkeletalAnim::ApplyTint(BodyMesh, FLinearColor(1.05f, 0.98f, 0.88f));
+			for (auto [Follower, Asset] : {TPair<USkeletalMeshComponent*, USkeletalMesh*>{SurvivorClothingMesh, ClothingAsset},
+										   TPair<USkeletalMeshComponent*, USkeletalMesh*>{SurvivorShoesMesh, ShoesAsset}})
+			{
+				Follower->SetSkeletalMesh(Asset);
+				Follower->SetRelativeLocation(BodyMesh->GetRelativeLocation());
+				Follower->SetRelativeRotation(BodyMesh->GetRelativeRotation());
+				Follower->SetRelativeScale3D(BodyMesh->GetRelativeScale3D());
+				Follower->SetLeaderPoseComponent(BodyMesh);
+				Follower->SetVisibility(true);
+				NightmareSkeletalAnim::ApplyTint(Follower, FLinearColor(1.05f, 0.98f, 0.88f));
+			}
+			GrayboxBody->SetVisibility(false);
+			GrayboxHead->SetVisibility(false);
+		}
+		else if (UStaticMesh* RM = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Art/Characters/post_apocalyptic_survivor/post-apocalyptic-survivor/StaticMeshes/post-apocalyptic-survivor.post-apocalyptic-survivor")))
+		{
+			// Fallback only: Mint static survivor (no skeleton) if the
+			// skeletal assets have not been imported in this clone.
+			GrayboxBody->SetStaticMesh(RM);
+			GrayboxBody->SetVisibility(true);
+			GrayboxBody->SetRelativeLocation(FVector(0, 0, 2));
+			GrayboxBody->SetRelativeRotation(FRotator(0, -90, 0));
+			GrayboxBody->SetRelativeScale3D(FVector(0.95f));
+			GrayboxHead->SetVisibility(false);
+			GetMesh()->SetVisibility(false);
+		}
+	}
+
 	Stamina = CreateDefaultSubobject<UNightmareStaminaComponent>(TEXT("NightmareStamina"));
 	Inventory = CreateDefaultSubobject<UNightmareInventoryComponent>(TEXT("NightmareInventory"));
 	Match = CreateDefaultSubobject<UNightmareMatchComponent>(TEXT("NightmareMatch"));
 	PlayerEffects = CreateDefaultSubobject<UNightmarePlayerEffectComponent>(TEXT("NightmarePlayerEffects"));
+	Ammo = CreateDefaultSubobject<UNightmareAmmoComponent>(TEXT("NightmareAmmo"));
+	Weapon = CreateDefaultSubobject<UNightmareWeaponComponent>(TEXT("NightmareWeapon"));
 
 	ApplyCameraView();
+}
+
+ANightmareDevCharacter::ELocomotionAnim ANightmareDevCharacter::SelectLocomotionAnim(
+	float Speed2D, bool bAirborne)
+{
+	return SelectLocomotionAnim(Speed2D, bAirborne, false, false);
+}
+
+ANightmareDevCharacter::ELocomotionAnim ANightmareDevCharacter::SelectLocomotionAnim(
+	float Speed2D, bool bAirborne, bool bRolling, bool bLanding)
+{
+	// Priority: Roll > Jump (airborne + landing tail) > ground gait.
+	if (bRolling)
+	{
+		return ELocomotionAnim::Roll;
+	}
+	if (bAirborne || bLanding)
+	{
+		return ELocomotionAnim::Jump;
+	}
+	if (Speed2D < 20.0f)
+	{
+		return ELocomotionAnim::Idle;
+	}
+	if (Speed2D < 320.0f)
+	{
+		return ELocomotionAnim::Walk;
+	}
+	return ELocomotionAnim::Run;
+}
+
+ANightmareDevCharacter::EGaspDirection
+ANightmareDevCharacter::SelectGaspDirection(float LocalForward,
+	float LocalRight, EGaspDirection Previous)
+{
+	// Angle from actor forward, positive toward actor right.
+	// Sectors are 45 degrees wide centered on F/FR/RR/BR/B/BL/LL/FL.
+	const float AngleDeg = FMath::RadiansToDegrees(
+		FMath::Atan2(LocalRight, LocalForward));
+	auto SectorCenter = [](EGaspDirection Dir) -> float
+	{
+		switch (Dir)
+		{
+		case EGaspDirection::F: return 0.0f;
+		case EGaspDirection::FR: return 45.0f;
+		case EGaspDirection::RR: return 90.0f;
+		case EGaspDirection::BR: return 135.0f;
+		case EGaspDirection::B: return 180.0f;
+		case EGaspDirection::BL: return -135.0f;
+		case EGaspDirection::LL: return -90.0f;
+		case EGaspDirection::FL: return -45.0f;
+		}
+		return 0.0f;
+	};
+	// Hysteresis: keep the current sector until the velocity angle
+	// is clearly inside a neighbour (30 > 22.5 half-sector), so
+	// diagonal boundary movement does not restart clips per tick.
+	const float DeltaFromPrevious = FMath::Abs(FMath::FindDeltaAngleDegrees(
+		SectorCenter(Previous), AngleDeg));
+	if (DeltaFromPrevious <= 30.0f)
+	{
+		return Previous;
+	}
+	const int32 Sector = FMath::RoundToInt(AngleDeg / 45.0f);
+	switch (((Sector % 8) + 8) % 8)
+	{
+	case 0: return EGaspDirection::F;
+	case 1: return EGaspDirection::FR;
+	case 2: return EGaspDirection::RR;
+	case 3: return EGaspDirection::BR;
+	case 4: return EGaspDirection::B;
+	case 5: return EGaspDirection::BL;
+	case 6: return EGaspDirection::LL;
+	default: return EGaspDirection::FL;
+	}
+}
+
+float ANightmareDevCharacter::GaspClipSpeed(bool bRun, EGaspDirection Direction)
+{
+	// Measured 2026-12-24 by sampling root travel of the retargeted
+	// clips (Scripts/gasp_batch3_probe5.py): forward-biased gaits
+	// are fastest, backpedal slowest, matching the source mocap.
+	// Index order: F, FL, FR, LL, RR, BL, BR, B.
+	static constexpr float WalkSpeeds[8] = {
+		226.5f, 226.5f, 226.5f, 203.9f, 203.9f, 169.9f, 169.9f, 169.9f};
+	static constexpr float RunSpeeds[8] = {
+		566.3f, 566.3f, 566.3f, 396.4f, 396.4f, 339.7f, 339.7f, 339.7f};
+	const int32 Index = FMath::Clamp(static_cast<int32>(Direction), 0, 7);
+	return bRun ? RunSpeeds[Index] : WalkSpeeds[Index];
+}
+
+float ANightmareDevCharacter::ComputeGaspPlayRate(float Speed2D, bool bRun,
+	EGaspDirection Direction)
+{
+	// CMC speed is direction-independent (600 cm/s baseline), so
+	// backpedal/strafe run clips play faster than authored; the
+	// clamp keeps leg cadence sane at the cost of some foot slide
+	// rather than frantic legs. PIE feel still to be judged.
+	return FMath::Clamp(Speed2D / GaspClipSpeed(bRun, Direction),
+		0.55f, 1.8f);
+}
+
+float ANightmareDevCharacter::ComputeJumpClipTime(float VerticalVelocity, float JumpZVelocity)
+{
+	const float Denominator = JumpZVelocity > 1.0f ? JumpZVelocity : 700.0f;
+	const float Normalized = FMath::Clamp(VerticalVelocity / Denominator, -1.0f, 1.0f);
+	return (1.0f - Normalized) * 0.5f * JumpClipTouchdownTime;
+}
+
+float ANightmareDevCharacter::ComputeLandClipTime(float LandElapsed, float InLandDuration)
+{
+	const float Alpha = FMath::Clamp(
+		LandElapsed / FMath::Max(InLandDuration, 0.01f), 0.0f, 1.0f);
+	return JumpClipTouchdownTime + Alpha * (JumpClipEndTime - JumpClipTouchdownTime);
+}
+
+float ANightmareDevCharacter::ComputeLandDuration(float ImpactSpeed)
+{
+	// Soft hop absorbs fast; a full-height fall takes longer to
+	// cushion and recover. Absorption peak sits mid-tail either way.
+	const float Alpha = FMath::Clamp((ImpactSpeed - 300.0f) / 600.0f, 0.0f, 1.0f);
+	return FMath::Lerp(0.20f, 0.34f, Alpha);
+}
+
+bool ANightmareDevCharacter::IsLanding() const
+{
+	if (LandStartTime < 0.0f || !GetWorld())
+	{
+		return false;
+	}
+	if (GetCharacterMovement() && GetCharacterMovement()->IsFalling())
+	{
+		return false;
+	}
+	return GetWorld()->GetTimeSeconds() - LandStartTime < LandDuration;
+}
+
+FString ANightmareDevCharacter::GetCurrentAnimName() const
+{
+	return CurrentAnim ? CurrentAnim->GetName() : FString(TEXT("<none>"));
+}
+
+void ANightmareDevCharacter::UpdateSkeletalAnimation()
+{
+	USkeletalMeshComponent* BodyMesh = GetMesh();
+	if (!BodyMesh)
+	{
+		return;
+	}
+	// Actor-space velocity drives the GASP direction sector: the
+	// body always faces the aim yaw, so movement direction relative
+	// to facing is what the legs must show. Preview overrides are
+	// capture-only. Selection is a local visual derived from
+	// replicated velocity/rotation; no new replicated state, so
+	// simulated proxies animate the same way as before.
+	const FVector WorldVelocity = GetVelocity();
+	float LocalForward = FVector::DotProduct(WorldVelocity,
+		GetActorForwardVector());
+	float LocalRight = FVector::DotProduct(WorldVelocity,
+		GetActorRightVector());
+	float Speed = WorldVelocity.Size2D();
+	const bool bPreviewVelocity = !AnimPreviewVelocity.IsNearlyZero();
+	if (bPreviewVelocity)
+	{
+		LocalForward = AnimPreviewVelocity.X;
+		LocalRight = AnimPreviewVelocity.Y;
+		Speed = AnimPreviewVelocity.Size2D();
+	}
+	else if (AnimPreviewSpeed >= 0.0f)
+	{
+		Speed = FMath::Max(Speed, AnimPreviewSpeed);
+		LocalForward = Speed;
+		LocalRight = 0.0f;
+	}
+	if (Speed >= 20.0f)
+	{
+		CurrentGaspDirection = SelectGaspDirection(LocalForward,
+			LocalRight, CurrentGaspDirection);
+	}
+	const bool bPreviewJump = AnimPreviewJumpVelocity > -90000.0f;
+	const bool bAirborne = bPreviewJump
+		|| (GetCharacterMovement() && GetCharacterMovement()->IsFalling()
+			&& AnimPreviewSpeed < 0.0f && !bPreviewVelocity);
+	const float VerticalVelocity = bPreviewJump
+		? AnimPreviewJumpVelocity : WorldVelocity.Z;
+	// Touchdown edge: start the landing-absorption tail, scaled by
+	// the last airborne fall speed. Preview/capture driving must not
+	// trigger it, and a roll already owns the visual if one is active.
+	const float Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+	if (bAirborne)
+	{
+		LastAirborneVelocityZ = WorldVelocity.Z;
+	}
+	else if (bWasAirborne && AnimPreviewSpeed < 0.0f
+		&& !bPreviewVelocity && !IsRolling())
+	{
+		LandStartTime = Now;
+		LandDuration = ComputeLandDuration(FMath::Abs(LastAirborneVelocityZ));
+		if (AnimGaspLand)
+		{
+			// The GASP land scrub window (touchdown to recovered)
+			// needs more time than the legacy tail to read.
+			LandDuration = FMath::Max(LandDuration, 0.45f);
+		}
+	}
+	bWasAirborne = bAirborne;
+	const bool bPreviewLand = AnimPreviewLandAlpha >= 0.0f;
+	const bool bLanding = bPreviewLand || (!bAirborne && IsLanding());
+	UAnimSequence* Clip = AnimIdle;
+	float PlayRate = 1.0f;
+	CurrentJumpClipPosition = -1.0f;
+	switch (SelectLocomotionAnim(Speed, bAirborne, IsRolling(), bLanding))
+	{
+	case ELocomotionAnim::Jump:
+	{
+		// Descending fast: GASP fall loop (aim upper body baked in)
+		// instead of holding the jump clip's reach pose. Rising and
+		// apex keep the scrubbed procedural jump clip contract.
+		if (bAirborne && VerticalVelocity < -350.0f && AnimGaspFall)
+		{
+			Clip = AnimGaspFall;
+			break;
+		}
+		// Landing tail: scrub the GASP land clip's touchdown-to-
+		// recovered window when present.
+		if (!bAirborne && AnimGaspLand)
+		{
+			const float Alpha = bPreviewLand
+				? FMath::Clamp(AnimPreviewLandAlpha, 0.0f, 1.0f)
+				: FMath::Clamp((Now - LandStartTime)
+					/ FMath::Max(LandDuration, 0.01f), 0.0f, 1.0f);
+			CurrentJumpClipPosition = FMath::Lerp(GaspLandScrubStart,
+				GaspLandScrubEnd, Alpha);
+			UAnimSequence* Current = CurrentAnim;
+			NightmareSkeletalAnim::ScrubClip(BodyMesh, AnimGaspLand,
+				CurrentJumpClipPosition, Current);
+			CurrentAnim = Current;
+			return;
+		}
+		// Scrub the jump clip by phase instead of free-running it:
+		// airborne position follows vertical velocity (crouch-push ->
+		// extension -> tuck -> reach), landing plays the absorption
+		// tail. Without the imported clip, fall back to Aim (never a
+		// stiff idle/T pose in the air).
+		if (!AnimJump)
+		{
+			Clip = AnimAim ? AnimAim : AnimIdle;
+			break;
+		}
+		const float JumpZ = GetCharacterMovement()
+			? GetCharacterMovement()->JumpZVelocity : 700.0f;
+		CurrentJumpClipPosition = bAirborne
+			? ComputeJumpClipTime(VerticalVelocity, JumpZ)
+			: ComputeLandClipTime(Now - LandStartTime, LandDuration);
+		UAnimSequence* Current = CurrentAnim;
+		NightmareSkeletalAnim::ScrubClip(BodyMesh, AnimJump,
+			CurrentJumpClipPosition, Current);
+		CurrentAnim = Current;
+		return;
+	}
+	case ELocomotionAnim::Walk:
+	case ELocomotionAnim::Run:
+	{
+		const bool bRun = Speed >= 320.0f;
+		UAnimSequence* GaspClip = bRun
+			? AnimGaspRun[static_cast<int32>(CurrentGaspDirection)]
+			: AnimGaspWalk[static_cast<int32>(CurrentGaspDirection)];
+		if (GaspClip)
+		{
+			Clip = GaspClip;
+			PlayRate = ComputeGaspPlayRate(Speed, bRun,
+				CurrentGaspDirection);
+		}
+		else if (bRun)
+		{
+			// Legacy fallback: hand-keyed Run bends limbs
+			// implausibly; reuse the CMU mocap AimWalk faster.
+			Clip = AnimAimWalk ? AnimAimWalk : AnimWalk;
+			PlayRate = FMath::Clamp(Speed / 300.0f, 1.4f, 2.2f);
+		}
+		else
+		{
+			Clip = AnimAimWalk ? AnimAimWalk : AnimWalk;
+			PlayRate = FMath::Clamp(Speed / 220.0f, 0.6f, 1.6f);
+		}
+		break;
+	}
+	case ELocomotionAnim::Roll:
+		// Tucked-ball pose (knees to chest, arms hugging shins, chin
+		// tucked); clip is 2.5s, rate maps it onto the 0.65s roll.
+		// GASP has no dodge roll; the existing clip stays.
+		Clip = AnimRoll ? AnimRoll : (AnimAimWalk ? AnimAimWalk : AnimWalk);
+		PlayRate = AnimRoll ? (2.5f / 0.65f) : 1.6f;
+		break;
+	default:
+		// Idle: GASP stand idle (weight shift, aim upper body baked
+		// in) or the preview-only crouch idle; legacy Aim fallback.
+		if (bAnimPreviewCrouch && AnimGaspCrouchIdle)
+		{
+			Clip = AnimGaspCrouchIdle;
+		}
+		else
+		{
+			Clip = AnimGaspIdle ? AnimGaspIdle
+				: (AnimAim ? AnimAim : AnimIdle);
+		}
+		break;
+	}
+	UAnimSequence* Current = CurrentAnim;
+	NightmareSkeletalAnim::PlayLoopIfChanged(BodyMesh, Clip, PlayRate, Current);
+	CurrentAnim = Current;
+
 }
 
 float ANightmareDevCharacter::ComputeLookPitchInput(float MouseY, bool bInvertY)
@@ -133,7 +582,16 @@ void ANightmareDevCharacter::ResetForNewRound()
 	{
 		PlayerEffects->ClearAllEffects(GetCharacterMovement());
 	}
+	if (Ammo)
+	{
+		Ammo->ResetAmmo();
+	}
+	FireCooldownRemaining = 0.0f;
 	SelectedInventorySlot = 0;
+	LandStartTime = -1.0f;
+	bWasAirborne = false;
+	CurrentJumpClipPosition = -1.0f;
+
 	ClampSelectedInventorySlot();
 	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
 	{
@@ -165,6 +623,18 @@ void ANightmareDevCharacter::ApplyCameraView()
 	{
 		GrayboxHead->SetOwnerNoSee(Pose.bHideOwnerMesh);
 	}
+	if (GetMesh())
+	{
+		GetMesh()->SetOwnerNoSee(Pose.bHideOwnerMesh);
+	}
+	if (SurvivorClothingMesh)
+	{
+		SurvivorClothingMesh->SetOwnerNoSee(Pose.bHideOwnerMesh);
+	}
+	if (SurvivorShoesMesh)
+	{
+		SurvivorShoesMesh->SetOwnerNoSee(Pose.bHideOwnerMesh);
+	}
 
 	bUseControllerRotationYaw = Pose.bUseControllerRotationYaw;
 	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
@@ -195,7 +665,7 @@ void ANightmareDevCharacter::SetCameraShoulder(ENightmareCameraShoulder NewShoul
 
 bool ANightmareDevCharacter::IsViewHidingOwnerMesh() const
 {
-	return GrayboxBody && GrayboxBody->bOwnerNoSee;
+	return (GrayboxBody && GrayboxBody->bOwnerNoSee) || (GetMesh() && GetMesh()->bOwnerNoSee);
 }
 
 void ANightmareDevCharacter::SetTestModeHud(bool bEnabled)
@@ -205,8 +675,7 @@ void ANightmareDevCharacter::SetTestModeHud(bool bEnabled)
 
 void ANightmareDevCharacter::EnsureInputAssets()
 {
-	if (MoveAction && LookAction && JumpAction && CollectAction && UseSelectedSlotAction && SelectSlot0Action
-		&& SelectSlot1Action && SelectSlot2Action && FireAction && ToggleViewAction && MappingContext)
+	if (MoveAction && LookAction && JumpAction && CollectAction && UseSlot0Action && UseSlot1Action && UseSlot2Action && FireAction && ToggleViewAction && RollAction && ReloadAction && MappingContext)
 	{
 		return;
 	}
@@ -223,23 +692,28 @@ void ANightmareDevCharacter::EnsureInputAssets()
 	CollectAction = NewObject<UInputAction>(this, TEXT("IA_DevCollect"), RF_Transient);
 	CollectAction->ValueType = EInputActionValueType::Boolean;
 
-	UseSelectedSlotAction = NewObject<UInputAction>(this, TEXT("IA_DevUseSelectedSlot"), RF_Transient);
-	UseSelectedSlotAction->ValueType = EInputActionValueType::Boolean;
+	// Number keys use the item directly (2026-12-25 user: simplify,
+	// no select-then-F two-step).
+	UseSlot0Action = NewObject<UInputAction>(this, TEXT("IA_DevUseSlot0"), RF_Transient);
+	UseSlot0Action->ValueType = EInputActionValueType::Boolean;
 
-	SelectSlot0Action = NewObject<UInputAction>(this, TEXT("IA_DevSelectSlot0"), RF_Transient);
-	SelectSlot0Action->ValueType = EInputActionValueType::Boolean;
+	UseSlot1Action = NewObject<UInputAction>(this, TEXT("IA_DevUseSlot1"), RF_Transient);
+	UseSlot1Action->ValueType = EInputActionValueType::Boolean;
 
-	SelectSlot1Action = NewObject<UInputAction>(this, TEXT("IA_DevSelectSlot1"), RF_Transient);
-	SelectSlot1Action->ValueType = EInputActionValueType::Boolean;
-
-	SelectSlot2Action = NewObject<UInputAction>(this, TEXT("IA_DevSelectSlot2"), RF_Transient);
-	SelectSlot2Action->ValueType = EInputActionValueType::Boolean;
+	UseSlot2Action = NewObject<UInputAction>(this, TEXT("IA_DevUseSlot2"), RF_Transient);
+	UseSlot2Action->ValueType = EInputActionValueType::Boolean;
 
 	FireAction = NewObject<UInputAction>(this, TEXT("IA_DevFire"), RF_Transient);
 	FireAction->ValueType = EInputActionValueType::Boolean;
 
 	ToggleViewAction = NewObject<UInputAction>(this, TEXT("IA_DevToggleView"), RF_Transient);
 	ToggleViewAction->ValueType = EInputActionValueType::Boolean;
+
+	RollAction = NewObject<UInputAction>(this, TEXT("IA_DevRoll"), RF_Transient);
+	RollAction->ValueType = EInputActionValueType::Boolean;
+
+	ReloadAction = NewObject<UInputAction>(this, TEXT("IA_DevReload"), RF_Transient);
+	ReloadAction->ValueType = EInputActionValueType::Boolean;
 
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Dev"), RF_Transient);
 
@@ -267,12 +741,14 @@ void ANightmareDevCharacter::EnsureInputAssets()
 	MappingContext->MapKey(LookAction, EKeys::Mouse2D);
 	MappingContext->MapKey(JumpAction, EKeys::SpaceBar);
 	MappingContext->MapKey(CollectAction, EKeys::E);
-	MappingContext->MapKey(UseSelectedSlotAction, EKeys::F);
-	MappingContext->MapKey(SelectSlot0Action, EKeys::One);
-	MappingContext->MapKey(SelectSlot1Action, EKeys::Two);
-	MappingContext->MapKey(SelectSlot2Action, EKeys::Three);
+	MappingContext->MapKey(UseSlot0Action, EKeys::One);
+	MappingContext->MapKey(UseSlot1Action, EKeys::Two);
+	MappingContext->MapKey(UseSlot2Action, EKeys::Three);
 	MappingContext->MapKey(FireAction, EKeys::LeftMouseButton);
 	MappingContext->MapKey(ToggleViewAction, EKeys::V);
+	MappingContext->MapKey(RollAction, EKeys::LeftShift);
+	MappingContext->MapKey(RollAction, EKeys::C);
+	MappingContext->MapKey(ReloadAction, EKeys::RightMouseButton);
 }
 
 void ANightmareDevCharacter::AddMappingContext()
@@ -304,6 +780,24 @@ void ANightmareDevCharacter::SyncProjectileDefaultsFromBaselines()
 void ANightmareDevCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+	if (bSkeletalVisual)
+	{
+		// Spawn must never show the bind/T pose: start the two-hand
+		// aim idle before the weapon attaches or the first frame
+		// renders (PIE 2026-12-25). GASP idle has the aim upper
+		// body baked in; legacy Aim is the fresh-clone fallback.
+		UAnimSequence* SpawnClip = AnimGaspIdle ? AnimGaspIdle : AnimAim;
+		UAnimSequence* Current = CurrentAnim;
+		NightmareSkeletalAnim::PlayLoopIfChanged(GetMesh(), SpawnClip, 1.0f, Current);
+		CurrentAnim = Current;
+		GetMesh()->RefreshBoneTransforms();
+		UE_LOG(LogTemp, Display, TEXT("SPAWNPOSE clip=%s gasp=%d aim=%d"),
+			*GetCurrentAnimName(), AnimGaspIdle ? 1 : 0, AnimAim ? 1 : 0);
+	}
+	if (bSkeletalVisual && Weapon)
+	{
+		Weapon->AttachToHand(GetMesh());
+	}
 	EnsureInputAssets();
 	ClampSelectedInventorySlot();
 	if (PlayerEffects)
@@ -336,7 +830,9 @@ void ANightmareDevCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	if (IsGameplaySimulationActive())
+	// Host authority: stamina/match/effects simulate only on the server
+	// (standalone counts as authority). Clients receive replicated state.
+	if (HasAuthority() && IsGameplaySimulationActive())
 	{
 		if (Stamina)
 		{
@@ -353,6 +849,33 @@ void ANightmareDevCharacter::Tick(float DeltaSeconds)
 	}
 
 	ClampSelectedInventorySlot();
+	FireCooldownRemaining = FMath::Max(0.0f, FireCooldownRemaining - DeltaSeconds);
+	if (Ammo)
+	{
+		Ammo->TickAmmo(DeltaSeconds);
+	}
+	UpdateRollVisual();
+	if (Weapon && FollowCamera)
+	{
+		Weapon->SetAimDirection(FollowCamera->GetComponentRotation().Vector());
+	}
+	if (bSkeletalVisual)
+	{
+		UpdateSkeletalAnimation();
+	}
+	// Procedural bob only for the static-mesh fallback (no skeleton).
+	else if (GrayboxBody && GrayboxBody->IsVisible())
+	{
+		const float Speed = GetVelocity().Size2D();
+		const float T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+		const float MoveAlpha = FMath::Clamp(Speed / 600.0f, 0.0f, 1.0f);
+		const float Bob = FMath::Sin(T * (6.0f + MoveAlpha * 10.0f)) * (2.0f + MoveAlpha * 8.0f);
+		const float Breathe = FMath::Sin(T * 1.6f) * 0.8f * (1.0f - MoveAlpha);
+		const float Lean = MoveAlpha * 10.0f + FMath::Sin(T * (6.0f + MoveAlpha * 10.0f) * 0.5f) * MoveAlpha * 2.0f;
+		const float Sway = FMath::Sin(T * (6.0f + MoveAlpha * 10.0f) * 0.5f) * (0.5f + MoveAlpha * 2.5f);
+		GrayboxBody->SetRelativeLocation(FVector(0, 0, 2 + Bob + Breathe));
+		GrayboxBody->SetRelativeRotation(FRotator(Lean, -90, Sway));
+	}
 
 	if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(GetController()))
 	{
@@ -374,19 +897,44 @@ void ANightmareDevCharacter::SelectInventorySlot(int32 SlotIndex)
 	ClampSelectedInventorySlot();
 }
 
-void ANightmareDevCharacter::SelectSlot0() { SelectInventorySlot(0); }
-void ANightmareDevCharacter::SelectSlot1() { SelectInventorySlot(1); }
-void ANightmareDevCharacter::SelectSlot2() { SelectInventorySlot(2); }
+void ANightmareDevCharacter::UseSlot0() { TryUseInventorySlot(0); }
+void ANightmareDevCharacter::UseSlot1() { TryUseInventorySlot(1); }
+void ANightmareDevCharacter::UseSlot2() { TryUseInventorySlot(2); }
 
 void ANightmareDevCharacter::StartJump() { Jump(); }
 void ANightmareDevCharacter::StopJump() { StopJumping(); }
 
-void ANightmareDevCharacter::TryFireProjectile()
+void ANightmareDevCharacter::TryReload()
 {
-	if (!IsGameplaySimulationActive())
+	if (!IsGameplaySimulationActive() || IsRolling() || !Ammo)
 	{
 		return;
 	}
+	if (Ammo->TryStartReload())
+	{
+		ShowHudToast(TEXT("換彈匣中…"), FLinearColor(0.85f, 0.78f, 0.62f, 1.0f));
+		UE_LOG(LogTemp, Display, TEXT("RELOAD start ammo=%d/%d"),
+			Ammo->GetAmmoInMagazine(), Ammo->MagazineCapacity);
+	}
+}
+
+void ANightmareDevCharacter::TryFireProjectile()
+{
+	if (!IsGameplaySimulationActive() || FireCooldownRemaining > 0.0f || IsRolling())
+	{
+		return;
+	}
+	// Magazine gate: empty or reloading cannot fire; prompt reload.
+	if (Ammo && !Ammo->TryConsumeRound())
+	{
+		if (Ammo->IsEmpty() && !Ammo->IsReloading())
+		{
+			ShowHudToast(TEXT("彈匣已空 — 按滑鼠右鍵換彈匣"),
+				FLinearColor(1.0f, 0.55f, 0.15f, 1.0f));
+		}
+		return;
+	}
+	FireCooldownRemaining = 0.32f; // bolt-action cadence
 
 	UWorld* World = GetWorld();
 	if (!World || !FollowCamera || !ProjectileClass)
@@ -395,8 +943,69 @@ void ANightmareDevCharacter::TryFireProjectile()
 	}
 
 	const FRotator AimRot = FollowCamera->GetComponentRotation();
-	const FVector Direction = AimRot.Vector();
-	const FVector SpawnLoc = FollowCamera->GetComponentLocation() + Direction * ProjectileSpawnForwardOffset;
+	const FVector CameraDirection = AimRot.Vector();
+	const FVector CameraLoc = FollowCamera->GetComponentLocation();
+	// Spawn at the rifle muzzle so tracer origin matches the held gun;
+	// fall back to camera-forward when the weapon asset is absent.
+	const FVector SpawnLoc = (Weapon && Weapon->IsAttached())
+		? Weapon->GetMuzzleLocation() + CameraDirection * 20.0f
+		: CameraLoc + CameraDirection * ProjectileSpawnForwardOffset;
+
+	// Crosshair convergence: the camera ray (screen centre) is offset
+	// ~70cm right / 55cm up from the pawn, the muzzle only ~16cm
+	// right, so a muzzle shot parallel to the camera ray passes ~54cm
+	// left of the crosshair point at any range — outside the enemy
+	// capsule (r=40) + projectile half-width (8). That is why centred
+	// shots at Hover enemies missed. Trace the crosshair ray and
+	// converge the muzzle ray onto its aim point (enemy capsule and
+	// level geometry block Visibility; pawns are skipped so a
+	// companion in front does not hijack the aim point). With no hit,
+	// converge on a far point so the correction fades with range.
+	FVector AimPoint = CameraLoc + CameraDirection * 8000.0f;
+	{
+		FCollisionQueryParams AimParams(SCENE_QUERY_STAT(NightmareCrosshairAim), false, this);
+		// Ignore every pawn up front: a multi-trace stops at the first
+		// blocking hit, so a companion in front would otherwise hide
+		// the enemy/wall behind them from the aim point search.
+		for (TActorIterator<APawn> It(World); It; ++It)
+		{
+			if (APawn* PawnActor = *It)
+			{
+				AimParams.AddIgnoredActor(PawnActor);
+			}
+		}
+		TArray<FHitResult> AimHits;
+		World->LineTraceMultiByChannel(
+			AimHits, CameraLoc, CameraLoc + CameraDirection * 12000.0f,
+			ECC_Visibility, AimParams);
+		for (const FHitResult& AimHit : AimHits)
+		{
+			if (!AimHit.bBlockingHit)
+			{
+				continue;
+			}
+			AActor* HitActor = AimHit.GetActor();
+			if (!HitActor || HitActor == this || HitActor->IsA<APawn>())
+			{
+				continue;
+			}
+			AimPoint = AimHit.ImpactPoint;
+			break;
+		}
+	}
+	const FVector Direction = ANightmareProjectileActor::ComputeConvergedAimDirection(
+		SpawnLoc, CameraDirection, AimPoint, true);
+	if (Weapon)
+	{
+		Weapon->PlayFireFX(Direction);
+	}
+	UNightmareSfxSubsystem::PlaySfxAtLocation(this, ENightmareSfx::RifleFire, SpawnLoc);
+	AddControllerPitchInput(-0.55f); // recoil kick (look pitch sign: up)
+	if (!HasAuthority())
+	{
+		ServerFireProjectile(FVector_NetQuantizeNormal(Direction), FVector_NetQuantize(SpawnLoc));
+		return;
+	}
 
 	FActorSpawnParameters Params;
 	Params.Owner = this;
@@ -406,7 +1015,7 @@ void ANightmareDevCharacter::TryFireProjectile()
 	ANightmareProjectileActor* Projectile = World->SpawnActor<ANightmareProjectileActor>(
 		ProjectileClass,
 		SpawnLoc,
-		AimRot,
+		Direction.Rotation(),
 		Params);
 	if (!Projectile)
 	{
@@ -446,12 +1055,74 @@ FNightmareHudBuildInput ANightmareDevCharacter::BuildHudInput() const
 	Input.MatchState = Match ? Match->GetMatchState() : ENightmareMatchState::Playing;
 	Input.MatchElapsedSeconds = Match ? Match->GetElapsedSeconds() : 0.0f;
 	Input.SurviveDurationSeconds = Match ? Match->GetSurviveDurationSeconds() : 0.0f;
+	// Round clock single source: GameMode on the authority (smooth,
+	// every frame), replicated GameState on clients (4 Hz sync is
+	// plenty for an m:ss label). The per-pawn MatchComponent clock is
+	// no longer what the player sees, so HUD countdown, phase label
+	// and the GameMode win check can never disagree.
+	Input.RoundDurationSeconds = NightmareRound::SurviveDurationSeconds;
+	if (const ANightmareFlowGameMode* FlowGM = GetWorld()
+		? GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>() : nullptr)
+	{
+		Input.RoundElapsedSeconds = FlowGM->GetRoundElapsedSeconds();
+		Input.RoundPhase = FlowGM->GetRoundPhase();
+		Input.bRoundClockActive = FlowGM->IsGameplayActive();
+	}
+	else if (const ANightmareGameState* GS = GetWorld()
+		? GetWorld()->GetGameState<ANightmareGameState>() : nullptr)
+	{
+		Input.RoundElapsedSeconds = GS->ElapsedSeconds;
+		if (GS->SurviveDurationSeconds > 0.0f)
+		{
+			Input.RoundDurationSeconds = GS->SurviveDurationSeconds;
+		}
+		Input.RoundPhase = GS->RoundPhase;
+		Input.bRoundClockActive = GS->FlowPhase == ENightmareFlowPhase::Playing;
+	}
 	Input.CameraViewMode = CameraViewMode;
 	Input.CameraShoulder = CameraShoulder;
+	Input.AmmoInMagazine = Ammo ? Ammo->GetAmmoInMagazine() : 0;
+	Input.MagazineCapacity = Ammo ? Ammo->MagazineCapacity : 0;
+	Input.bReloading = Ammo && Ammo->IsReloading();
 	Input.ProjectileSpeed = ProjectileSpeed;
 	Input.ProjectileDamage = ProjectileDamage;
 
 	UNightmareHudLayout::ApplyInventoryToInput(Input, Inventory, SelectedInventorySlot);
+
+	// Teammate ledger rows from companion actors (NPC teammates; human
+	// teammates have no companion actor yet and arrive via toast/labels).
+	if (GetWorld())
+	{
+		TArray<ANightmareCompanionActor*> Companions;
+		for (TActorIterator<ANightmareCompanionActor> It(GetWorld()); It; ++It)
+		{
+			Companions.Add(*It);
+		}
+		Companions.Sort([](const ANightmareCompanionActor& A, const ANightmareCompanionActor& B)
+		{
+			return A.GetSlotIndex() < B.GetSlotIndex();
+		});
+		for (ANightmareCompanionActor* Companion : Companions)
+		{
+			FNightmareHudTeammate Row;
+			Row.Name = FString::Printf(TEXT("隊友 %d"), Companion->GetSlotIndex());
+			const UNightmareStaminaComponent* MateStamina = Companion->GetStamina();
+			Row.StaminaRatio = (MateStamina && MateStamina->GetMaxStamina() > 0.0f)
+				? MateStamina->GetCurrentStamina() / MateStamina->GetMaxStamina() : 0.0f;
+			Row.bAlive = Row.StaminaRatio > 0.0f;
+			if (const UNightmareInventoryComponent* MateInv = Companion->GetInventory())
+			{
+				for (int32 Slot = 0; Slot < MateInv->GetSlotCount(); ++Slot)
+				{
+					if (MateInv->GetSlotItem(Slot))
+					{
+						++Row.ItemCount;
+					}
+				}
+			}
+			Input.Teammates.Add(Row);
+		}
+	}
 
 	if (const ANightmareDevGameMode* DevGM = Cast<ANightmareDevGameMode>(GetWorld() ? GetWorld()->GetAuthGameMode() : nullptr))
 	{
@@ -536,12 +1207,13 @@ void ANightmareDevCharacter::SetupPlayerInputComponent(UInputComponent* PlayerIn
 	EIC->BindAction(JumpAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::StartJump);
 	EIC->BindAction(JumpAction, ETriggerEvent::Completed, this, &ANightmareDevCharacter::StopJump);
 	EIC->BindAction(CollectAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::TryCollectNearbyPickups);
-	EIC->BindAction(UseSelectedSlotAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::TryUseSelectedInventorySlot);
-	EIC->BindAction(SelectSlot0Action, ETriggerEvent::Started, this, &ANightmareDevCharacter::SelectSlot0);
-	EIC->BindAction(SelectSlot1Action, ETriggerEvent::Started, this, &ANightmareDevCharacter::SelectSlot1);
-	EIC->BindAction(SelectSlot2Action, ETriggerEvent::Started, this, &ANightmareDevCharacter::SelectSlot2);
+	EIC->BindAction(UseSlot0Action, ETriggerEvent::Started, this, &ANightmareDevCharacter::UseSlot0);
+	EIC->BindAction(UseSlot1Action, ETriggerEvent::Started, this, &ANightmareDevCharacter::UseSlot1);
+	EIC->BindAction(UseSlot2Action, ETriggerEvent::Started, this, &ANightmareDevCharacter::UseSlot2);
 	EIC->BindAction(FireAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::TryFireProjectile);
 	EIC->BindAction(ToggleViewAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::ToggleCameraView);
+	EIC->BindAction(RollAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::StartRoll);
+	EIC->BindAction(ReloadAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::TryReload);
 }
 
 void ANightmareDevCharacter::Move(const FInputActionValue& Value)
@@ -557,6 +1229,11 @@ void ANightmareDevCharacter::Move(const FInputActionValue& Value)
 	const FVector Right = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
 	AddMovementInput(Forward, Axis.Y);
 	AddMovementInput(Right, Axis.X);
+	const FVector InputDir = Forward * Axis.Y + Right * Axis.X;
+	if (!InputDir.IsNearlyZero())
+	{
+		LastMoveInputDirection = InputDir.GetSafeNormal2D();
+	}
 }
 
 void ANightmareDevCharacter::Look(const FInputActionValue& Value)
@@ -579,6 +1256,7 @@ void ANightmareDevCharacter::TryCollectNearbyPickups()
 	const float RadiusSq = CollectRadius * CollectRadius;
 	int32 NearbyUncollected = 0;
 	int32 CollectedCount = 0;
+	TArray<FNightmareItemDef> CollectedDefs;
 	int32 RejectedFull = 0;
 	int32 RejectedTouchOnly = 0;
 
@@ -605,9 +1283,11 @@ void ANightmareDevCharacter::TryCollectNearbyPickups()
 			++RejectedFull;
 			continue;
 		}
+		const FNightmareItemDef DefBefore = Pickup->GetItemDef();
 		if (Pickup->TryCollectInto(Inventory))
 		{
 			++CollectedCount;
+			CollectedDefs.Add(DefBefore);
 		}
 		else if (Inventory->IsFull())
 		{
@@ -615,64 +1295,280 @@ void ANightmareDevCharacter::TryCollectNearbyPickups()
 		}
 	}
 
-	if (bTestModeHud && GEngine)
+	if (CollectedDefs.Num() > 0)
 	{
-		if (CollectedCount > 0)
+		FString Toast;
+		FLinearColor ToastColor = FLinearColor::White;
+		for (const FNightmareItemDef& Def : CollectedDefs)
 		{
-			GEngine->AddOnScreenDebugMessage(
-				200,
-				2.0f,
-				FColor::Green,
-				FString::Printf(TEXT("Collected %d item(s)"), CollectedCount));
+			const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(Def);
+			if (!Toast.IsEmpty()) { Toast += TEXT("、"); }
+			Toast += FString::Printf(TEXT("撿到 %s %s"), *Pres.ItemName, *Pres.Label);
+			ToastColor = Pres.Color;
 		}
-		else if (RejectedFull > 0 || (NearbyUncollected > 0 && Inventory->IsFull()))
-		{
-			GEngine->AddOnScreenDebugMessage(200, 1.5f, FColor::Orange, TEXT("Inventory full — cannot collect"));
-		}
-		else if (RejectedTouchOnly > 0 && CollectedCount == 0)
-		{
-			GEngine->AddOnScreenDebugMessage(200, 1.5f, FColor::Orange, TEXT("Nearby item is TouchInstant — walk into it"));
-		}
-		else
-		{
-			GEngine->AddOnScreenDebugMessage(200, 1.5f, FColor::Orange, TEXT("Nothing to collect"));
-		}
+		Toast += TEXT("（按 1/2/3 直接使用）");
+		UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::Pickup);
+		ShowHudToast(Toast, ToastColor);
+		RefreshStatusHud();
+	}
+	else if (RejectedFull > 0 || (NearbyUncollected > 0 && Inventory->IsFull()))
+	{
+		ShowHudToast(TEXT("物品欄已滿，無法撿取"), FLinearColor(1.0f, 0.55f, 0.15f, 1.0f));
+	}
+	else if (RejectedTouchOnly > 0)
+	{
+		ShowHudToast(TEXT("觸碰型物品：直接走過去觸碰"), FLinearColor(1.0f, 0.85f, 0.4f, 1.0f));
 	}
 }
 
 void ANightmareDevCharacter::TryUseSelectedInventorySlot()
 {
+	ClampSelectedInventorySlot();
+	TryUseInventorySlot(SelectedInventorySlot);
+}
+
+void ANightmareDevCharacter::TryUseInventorySlot(int32 SlotIndex)
+{
 	if (!Inventory || !Stamina)
 	{
 		return;
 	}
-
-	ClampSelectedInventorySlot();
-	const int32 SlotIndex = SelectedInventorySlot;
-	const float StaminaBefore = Stamina->GetCurrentStamina();
+	SelectInventorySlot(SlotIndex);
+	SlotIndex = SelectedInventorySlot;
+	const UNightmareItemInstance* Held = Inventory->GetSlotItem(SlotIndex);
+	const FNightmareItemDef HeldDef = Held ? Held->GetDef() : FNightmareItemDef();
 	const bool bUsed = Inventory->TryUseSlot(SlotIndex, Stamina, PlayerEffects);
-	if (bTestModeHud && GEngine)
+	if (bUsed)
 	{
-		if (bUsed)
+		UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::UseItem);
+		const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(HeldDef);
+		ShowHudToast(
+			FString::Printf(TEXT("使用 %s %s"), *Pres.ItemName, *Pres.Label), Pres.Color);
+	}
+	else
+	{
+		ShowHudToast(
+			FString::Printf(TEXT("欄位 %d 是空的"), SlotIndex + 1),
+			FLinearColor(1.0f, 0.55f, 0.15f, 1.0f));
+	}
+	RefreshStatusHud();
+}
+
+void ANightmareDevCharacter::ShowHudToast(const FString& Text, const FLinearColor& Color)
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+	EnsureStatusHudWidget();
+	if (StatusHudWidget)
+	{
+		StatusHudWidget->ShowToast(Text, Color);
+	}
+	UE_LOG(LogTemp, Display, TEXT("HUDTOAST %s"), *Text);
+}
+
+void ANightmareDevCharacter::ShowHudAnnouncement(
+	const FString& Title, const FString& Subtitle, const FLinearColor& Color)
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+	EnsureStatusHudWidget();
+	if (StatusHudWidget)
+	{
+		StatusHudWidget->ShowAnnouncement(Title, Subtitle, Color);
+	}
+	UE_LOG(LogTemp, Display, TEXT("HUDANNOUNCE %s | %s"), *Title, *Subtitle);
+}
+
+void ANightmareDevCharacter::NotifyTouchItemApplied(const FNightmareItemDef& Def)
+{
+	if (IsLocallyControlled())
+	{
+		UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::Pickup);
+	}
+	const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(Def);
+	ShowHudToast(
+		FString::Printf(TEXT("觸碰 %s %s"), *Pres.ItemName, *Pres.Label), Pres.Color);
+	RefreshStatusHud();
+}
+
+FQuat ANightmareDevCharacter::ComputeRollVisualQuat(
+	float Alpha, float ActorYawDegrees, const FVector& RollDirection)
+{
+	// Conjugate the forward somersault pitch by the yaw offset
+	// between aim facing and travel direction: pitch axis ends
+	// up perpendicular to RollDirection in actor space. Offset 0
+	// (roll toward the crosshair) reduces to the plain pitch.
+	const float YawOffset = RollDirection.Rotation().Yaw - ActorYawDegrees;
+	const FQuat YawQuat = FRotator(0.0f, YawOffset, 0.0f).Quaternion();
+	const FQuat PitchQuat = FRotator(-360.0f * Alpha, 0.0f, 0.0f).Quaternion();
+	return YawQuat * PitchQuat * YawQuat.Inverse();
+}
+
+bool ANightmareDevCharacter::TryStartRoll(const FVector& Direction)
+{
+	const float Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+	if (Direction.IsNearlyZero() || IsRolling() || Now < RollCooldownUntilTime
+		|| (!IsGameplaySimulationActive() && AnimPreviewSpeed < 0.0f))
+	{
+		return false;
+	}
+	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	{
+		if (Movement->IsFalling())
 		{
-			const float Delta = Stamina->GetCurrentStamina() - StaminaBefore;
-			GEngine->AddOnScreenDebugMessage(
-				201,
-				2.0f,
-				FColor::Green,
-				FString::Printf(
-					TEXT("Used slot%d  stamina %+0.1f -> %.1f"),
-					SlotIndex,
-					Delta,
-					Stamina->GetCurrentStamina()));
+			return false;
 		}
-		else
+	}
+	RollDirection = Direction.GetSafeNormal2D();
+	RollStartTime = Now;
+	RollUntilTime = Now + 0.65f;
+	RollCooldownUntilTime = Now + 1.05f;
+	++RollsPerformed;
+	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	{
+		Movement->Velocity = RollDirection * 1100.0f;
+	}
+	// Do NOT face the roll direction: the body always faces the
+	// aim yaw (see constructor). UpdateRollVisual pitches the
+	// mesh around the axis perpendicular to RollDirection, so
+	// strafe/back rolls still somersault toward travel while the
+	// actor (and gun) stay on the crosshair.
+	UNightmareSfxSubsystem::PlaySfxAtLocation(
+		this, ENightmareSfx::RollCloth, GetActorLocation());
+	UE_LOG(LogTemp, Display, TEXT("ROLL start dir=%s count=%d"),
+		*RollDirection.ToCompactString(), RollsPerformed);
+	return true;
+}
+
+bool ANightmareDevCharacter::IsRolling() const
+{
+	return RollUntilTime > 0.0f && GetWorld() && GetWorld()->GetTimeSeconds() < RollUntilTime;
+}
+
+float ANightmareDevCharacter::GetRollCooldownRemaining() const
+{
+	if (!GetWorld())
+	{
+		return 0.0f;
+	}
+	return FMath::Max(0.0f, RollCooldownUntilTime - GetWorld()->GetTimeSeconds());
+}
+
+void ANightmareDevCharacter::StartRoll()
+{
+	FVector Direction = LastMoveInputDirection;
+	if (Direction.IsNearlyZero() && Controller)
+	{
+		Direction = FRotator(0.0f, Controller->GetControlRotation().Yaw, 0.0f).Vector();
+	}
+	TryStartRoll(Direction);
+}
+
+void ANightmareDevCharacter::UpdateRollVisual()
+{
+	if (!bSkeletalVisual || !GetMesh())
+	{
+		return;
+	}
+	USkeletalMeshComponent* BodyMesh = GetMesh();
+	const FQuat BaseYaw = FRotator(0.0f, -90.0f, 0.0f).Quaternion();
+	if (Weapon)
+	{
+		Weapon->SetRollAlpha(IsRolling()
+			? FMath::Clamp((GetWorld()->GetTimeSeconds() - RollStartTime) / 0.65f, 0.0f, 1.0f)
+			: -1.0f);
+	}
+	if (!IsRolling())
+	{
+		// Restore rest transform once the roll ends.
+		if (BodyMesh->GetRelativeRotation() != FRotator(0.0f, -90.0f, 0.0f))
 		{
-			GEngine->AddOnScreenDebugMessage(
-				201,
-				1.5f,
-				FColor::Orange,
-				FString::Printf(TEXT("Use slot%d failed (empty?)"), SlotIndex));
+			BodyMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -88.0f));
+			BodyMesh->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+			for (USkeletalMeshComponent* Follower : {SurvivorClothingMesh, SurvivorShoesMesh})
+			{
+				if (Follower)
+				{
+					Follower->SetRelativeLocation(BodyMesh->GetRelativeLocation());
+					Follower->SetRelativeRotation(BodyMesh->GetRelativeRotation());
+				}
+			}
 		}
+		return;
+	}
+	const float Now = GetWorld()->GetTimeSeconds();
+	const float Alpha = FMath::Clamp((Now - RollStartTime) / 0.65f, 0.0f, 1.0f);
+	// Tucked-ball roll around the capsule centre. The actor faces
+	// the aim yaw, not the roll direction, so the pitch axis is
+	// the horizontal axis perpendicular to RollDirection (see
+	// ComputeRollVisualQuat, recomputed per tick so mouse turns
+	// mid-roll do not skew the somersault). Mesh origin offset
+	// counter-rotated so the body centre stays at capsule centre.
+	// Limbs play the RollTuck clip (knees to chest, arms hugging
+	// shins, chin tucked, rounded back), not straight-limb
+	// somersault.
+	const FQuat RollQuat = ComputeRollVisualQuat(
+		Alpha, GetActorRotation().Yaw, RollDirection);
+	const FQuat RelQuat = RollQuat * BaseYaw;
+	const FVector CenterOffset = RollQuat.RotateVector(FVector(0.0f, 0.0f, 88.0f));
+	BodyMesh->SetRelativeLocation(-CenterOffset);
+	BodyMesh->SetRelativeRotation(RelQuat.Rotator());
+	for (USkeletalMeshComponent* Follower : {SurvivorClothingMesh, SurvivorShoesMesh})
+	{
+		if (Follower)
+		{
+			Follower->SetRelativeLocation(BodyMesh->GetRelativeLocation());
+			Follower->SetRelativeRotation(BodyMesh->GetRelativeRotation());
+		}
+	}
+	// Keep roll velocity through the roll (friction / MaxWalkSpeed
+	// clamp would kill it, especially at low frame rates).
+	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	{
+		Movement->Velocity = RollDirection * 1100.0f + FVector(0, 0, Movement->Velocity.Z);
+	}
+}
+
+void ANightmareDevCharacter::NotifyProjectileHitEnemy()
+{
+	if (StatusHudWidget)
+	{
+		StatusHudWidget->ShowHitmarker();
+	}
+}
+
+void ANightmareDevCharacter::ServerFireProjectile_Implementation(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation)
+{
+	// Host spawns the replicated projectile; client aim is only a request.
+	if (!IsGameplaySimulationActive() || !ProjectileClass || !GetWorld())
+	{
+		return;
+	}
+	const FVector Dir = FVector(Direction).GetSafeNormal();
+	if (Dir.IsNearlyZero())
+	{
+		return;
+	}
+	// Reject spawn points far from the shooter (basic anti-teleport-shot).
+	if (FVector::Dist(FVector(SpawnLocation), GetActorLocation()) > 600.0f)
+	{
+		return;
+	}
+	FActorSpawnParameters Params;
+	Params.Owner = this;
+	Params.Instigator = this;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	UNightmareSfxSubsystem::PlaySfxAtLocation(
+		this, ENightmareSfx::RifleFire, FVector(SpawnLocation));
+	ANightmareProjectileActor* Projectile = GetWorld()->SpawnActor<ANightmareProjectileActor>(
+		ProjectileClass, FVector(SpawnLocation), Dir.Rotation(), Params);
+	if (Projectile)
+	{
+		Projectile->ConfigureProjectile(Dir, ProjectileSpeed, ProjectileDamage,
+			ProjectileTrajectory, ProjectileHalfExtents);
 	}
 }
