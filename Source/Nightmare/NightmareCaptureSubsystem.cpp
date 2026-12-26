@@ -222,6 +222,7 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	bAnimRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_ANIM")) == TEXT("1");
 	bCompanionRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_COMPANIONS")) == TEXT("1");
 	bRecoveryShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_COMPANION_RECOVERY")) == TEXT("1");
+	bPlayerRecoveryShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PLAYER_RECOVERY")) == TEXT("1");
 	bWeaponRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_WEAPON")) == TEXT("1");
 	if (bWeaponRow) { bAnimRow = true; }
 	GaspCaptureMode = FCString::Atoi(*FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_GASP")));
@@ -741,6 +742,136 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 			return;
 		}
 		if (Elapsed < CaptureDelay) { return; }
+		return;
+	}
+
+	if (bPlayerRecoveryShot && GetWorld())
+	{
+		auto PlayerRecoveryPath = [this](const TCHAR* Suffix) {
+			FString Path = CapturePath;
+			Path.RemoveFromEnd(TEXT(".png"));
+			return Path + Suffix + TEXT(".png");
+		};
+		auto FindPlayer = [this]() -> ANightmareDevCharacter* {
+			APlayerController* PC = GetWorld()->GetFirstPlayerController();
+			return PC ? Cast<ANightmareDevCharacter>(PC->GetPawn()) : nullptr;
+		};
+		if (RecoveryStage == 0 && Elapsed >= 1.0f)
+		{
+			ANightmareFlowGameMode* FlowGM =
+				Cast<ANightmareFlowGameMode>(GetWorld()->GetAuthGameMode());
+			APlayerController* PC = GetWorld()->GetFirstPlayerController();
+			if (FlowGM && PC)
+			{
+				FlowGM->StartGameplay(PC);
+				for (TActorIterator<ANightmareEnemySpawner> It(GetWorld()); It; ++It)
+				{
+					It->SetSpawningEnabled(false);
+				}
+				for (TActorIterator<ANightmareItemSpawner> It(GetWorld()); It; ++It)
+				{
+					It->SetSpawningEnabled(false);
+				}
+				if (ANightmareDevCharacter* Player = FindPlayer())
+				{
+					// Safe grounded spot near the east fence; one
+					// second of standing records it as last-safe.
+					Player->SetActorLocation(FVector(2000.0f, -950.0f, 190.0f),
+						false, nullptr, ETeleportType::TeleportPhysics);
+					Player->SetActorRotation(FRotator(0.0f, 0.0f, 0.0f));
+				}
+				for (const FVector& LightLoc : {FVector(2950.0f, -950.0f, 560.0f),
+						FVector(2000.0f, -950.0f, 560.0f)})
+				{
+					if (APointLight* WorkLight = GetWorld()->SpawnActor<APointLight>(
+							APointLight::StaticClass(), LightLoc, FRotator::ZeroRotator))
+					{
+						WorkLight->Tags.Add(TEXT("CaptureOnlyLight"));
+						if (UPointLightComponent* Light =
+							Cast<UPointLightComponent>(WorkLight->GetLightComponent()))
+						{
+							Light->SetLightColor(FLinearColor(1.0f, 0.95f, 0.85f));
+							Light->SetIntensity(160000.0f);
+							Light->SetAttenuationRadius(2200.0f);
+							Light->SetCastShadows(false);
+						}
+					}
+				}
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("PLAYERRECOVERYCAP capture-only work lights spawned (not gameplay)"));
+				RecoveryStage = 1;
+				RecoveryStageAt = Elapsed + 1.0f; // record safe ground
+			}
+		}
+		else if (RecoveryStage == 1 && Elapsed >= RecoveryStageAt)
+		{
+			if (ANightmareDevCharacter* Player = FindPlayer())
+			{
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("PLAYERRECOVERYCAP safe loc=%s hasSafe=%d safeLoc=%s"),
+					*Player->GetActorLocation().ToCompactString(),
+					Player->HasLastSafeGround() ? 1 : 0,
+					*Player->GetLastSafeGround().ToCompactString());
+				// Pause recovery for the outside frame, then place
+				// the player past the east fence (super-jump exit).
+				Player->SetBoundsRecoveryPausedForCapture(true);
+				if (UCharacterMovementComponent* Move = Player->GetCharacterMovement())
+				{
+					Move->StopMovementImmediately();
+					Move->SetMovementMode(MOVE_None);
+				}
+				Player->SetActorLocation(FVector(2950.0f, -950.0f, 190.0f),
+					false, nullptr, ETeleportType::TeleportPhysics);
+				Player->SetActorRotation(FRotator(0.0f, 180.0f, 0.0f));
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("PLAYERRECOVERYCAP placed outside loc=%s outside=%d recoveries=%d"),
+					*Player->GetActorLocation().ToCompactString(),
+					ANightmareDevCharacter::IsOutsidePlayBounds(
+						Player->GetActorLocation()) ? 1 : 0,
+					Player->GetBoundsRecoveries());
+			}
+			RecoveryStage = 2;
+			RecoveryStageAt = Elapsed + 2.5f; // texture streaming settle
+		}
+		else if (RecoveryStage == 2 && Elapsed >= RecoveryStageAt)
+		{
+			CaptureLocation = FVector(2380.0f, -950.0f, 380.0f);
+			CaptureRotation = FRotator(-14.0f, 0.0f, 0.0f); // look east
+			CaptureSceneToFile(PlayerRecoveryPath(TEXT("_1_outside")));
+			if (ANightmareDevCharacter* Player = FindPlayer())
+			{
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("PLAYERRECOVERYCAP shot1 loc=%s recoveries=%d"),
+					*Player->GetActorLocation().ToCompactString(),
+					Player->GetBoundsRecoveries());
+				if (UCharacterMovementComponent* Move = Player->GetCharacterMovement())
+				{
+					Move->SetMovementMode(MOVE_Walking);
+				}
+				Player->SetBoundsRecoveryPausedForCapture(false);
+			}
+			RecoveryStage = 3;
+			RecoveryStageAt = Elapsed + 0.5f;
+		}
+		else if (RecoveryStage == 3 && Elapsed >= RecoveryStageAt)
+		{
+			CaptureLocation = FVector(1350.0f, -950.0f, 380.0f);
+			CaptureRotation = FRotator(-14.0f, 0.0f, 0.0f); // look east at safe spot
+			CaptureSceneToFile(PlayerRecoveryPath(TEXT("_2_recovered")));
+			if (ANightmareDevCharacter* Player = FindPlayer())
+			{
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("PLAYERRECOVERYCAP shot2 loc=%s outside=%d recoveries=%d"),
+					*Player->GetActorLocation().ToCompactString(),
+					ANightmareDevCharacter::IsOutsidePlayBounds(
+						Player->GetActorLocation()) ? 1 : 0,
+					Player->GetBoundsRecoveries());
+			}
+			UE_LOG(LogNightmareCapture, Display, TEXT("PLAYERRECOVERYCAP sequence done"));
+			bActive = false;
+			UKismetSystemLibrary::QuitGame(GetWorld(), nullptr,
+				EQuitPreference::Quit, false);
+		}
 		return;
 	}
 	if (bRecoveryShot && GetWorld())

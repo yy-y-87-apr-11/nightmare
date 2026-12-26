@@ -38,6 +38,7 @@
 #include "NightmareProjectileActor.h"
 #include "NightmareAmmoComponent.h"
 #include "NightmareCompanionActor.h"
+#include "NightmareSceneLayout.h"
 #include "NightmareDestructibleCrate.h"
 #include "NightmareSfxSubsystem.h"
 #include "NightmareSkeletalAnim.h"
@@ -600,6 +601,9 @@ void ANightmareDevCharacter::ResetForNewRound()
 		Ammo->ResetAmmo();
 	}
 	FireCooldownRemaining = 0.0f;
+	LastSafeGround = FVector::ZeroVector;
+	bHasLastSafeGround = false;
+	BoundsRecoveryCooldown = 0.0f;
 	SelectedInventorySlot = 0;
 	LandStartTime = -1.0f;
 	bWasAirborne = false;
@@ -610,6 +614,92 @@ void ANightmareDevCharacter::ResetForNewRound()
 	{
 		Movement->StopMovementImmediately();
 	}
+}
+
+bool ANightmareDevCharacter::IsOutsidePlayBounds(const FVector& Location)
+{
+	namespace Layout = NightmareSceneLayout;
+	return FMath::Abs(Location.X) > Layout::PlayHalfExtentX
+		|| Location.Y < Layout::PlayMinY
+		|| Location.Y > Layout::PlayMaxY
+		|| Location.Z < Layout::GroundZ - 300.0f;
+}
+
+FVector ANightmareDevCharacter::ChooseBoundsRecoveryDestination(
+	const FVector& LastSafeGround, bool bHasLastSafeGround,
+	const FVector& Spawn)
+{
+	return bHasLastSafeGround ? LastSafeGround : Spawn;
+}
+
+void ANightmareDevCharacter::UpdateBoundsRecovery(float DeltaSeconds)
+{
+	BoundsRecoveryCooldown = FMath::Max(0.0f, BoundsRecoveryCooldown - DeltaSeconds);
+	if (bBoundsRecoveryPausedForCapture)
+	{
+		return;
+	}
+	if (IsOutsidePlayBounds(GetActorLocation()))
+	{
+		TryBoundsRecovery();
+		return;
+	}
+	// Record the last safe grounded spot inside the fence (120cm
+	// margin so recovery never lands pressed against the wall).
+	// Airborne positions are not recorded: a super-jump arc that
+	// leaves the map must return to where the player last stood,
+	// not to mid-air over the fence.
+	namespace Layout = NightmareSceneLayout;
+	const FVector Loc = GetActorLocation();
+	const UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (Move && Move->IsMovingOnGround()
+		&& FMath::Abs(Loc.X) <= Layout::PlayHalfExtentX - 120.0f
+		&& Loc.Y >= Layout::PlayMinY + 120.0f
+		&& Loc.Y <= Layout::PlayMaxY - 120.0f)
+	{
+		LastSafeGround = Loc;
+		bHasLastSafeGround = true;
+	}
+}
+
+bool ANightmareDevCharacter::TryBoundsRecovery()
+{
+	if (BoundsRecoveryCooldown > 0.0f || !IsOutsidePlayBounds(GetActorLocation()))
+	{
+		return false;
+	}
+	namespace Layout = NightmareSceneLayout;
+	const FVector From = GetActorLocation();
+	FVector Destination = ChooseBoundsRecoveryDestination(
+		LastSafeGround, bHasLastSafeGround, Layout::PlayerSpawn);
+	// Ground-snap from just above the capsule centre down, so a
+	// second-floor safe spot snaps to its own floor, not the roof.
+	if (UWorld* World = GetWorld())
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(NightmarePlayerRecovery), false, this);
+		if (World->LineTraceSingleByChannel(Hit,
+				Destination + FVector(0, 0, 50.0f),
+				Destination - FVector(0, 0, 400.0f), ECC_WorldStatic, Params))
+		{
+			const float HalfHeight = GetCapsuleComponent()
+				? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
+			Destination.Z = Hit.ImpactPoint.Z + HalfHeight + 2.0f;
+		}
+	}
+	if (UCharacterMovementComponent* Move = GetCharacterMovement())
+	{
+		Move->StopMovementImmediately();
+		Move->SetMovementMode(MOVE_Walking);
+	}
+	SetActorLocation(Destination, false, nullptr, ETeleportType::TeleportPhysics);
+	BoundsRecoveryCooldown = 2.0f;
+	++BoundsRecoveries;
+	UE_LOG(LogTemp, Warning,
+		TEXT("PLAYER_RECOVERY outside bounds from=%s to=%s safe=%d total=%d"),
+		*From.ToCompactString(), *Destination.ToCompactString(),
+		bHasLastSafeGround ? 1 : 0, BoundsRecoveries);
+	return true;
 }
 
 void ANightmareDevCharacter::ApplyCameraView()
@@ -882,6 +972,10 @@ void ANightmareDevCharacter::Tick(float DeltaSeconds)
 		}
 	}
 
+	if (HasAuthority())
+	{
+		UpdateBoundsRecovery(DeltaSeconds);
+	}
 	ClampSelectedInventorySlot();
 	FireCooldownRemaining = FMath::Max(0.0f, FireCooldownRemaining - DeltaSeconds);
 	if (Ammo)

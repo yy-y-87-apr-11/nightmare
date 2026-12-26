@@ -64,6 +64,26 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void ResetForNewRound();
 
+	/** Player bounds recovery (2026-12-26): a super-jump can clear
+	 * the 700cm boundary wall and strand the player outside the
+	 * fence with no way back. Same bounds as companion recovery:
+	 * X+/-2700, Y[-1900,2500], or below GroundZ-300. Pure. */
+	static bool IsOutsidePlayBounds(const FVector& Location);
+	/** Recovery destination: last safe grounded in-bounds spot,
+	 * else spawn. Pure, unit-tested. */
+	static FVector ChooseBoundsRecoveryDestination(
+		const FVector& LastSafeGround, bool bHasLastSafeGround,
+		const FVector& Spawn);
+	int32 GetBoundsRecoveries() const { return BoundsRecoveries; }
+	bool HasLastSafeGround() const { return bHasLastSafeGround; }
+	FVector GetLastSafeGround() const { return LastSafeGround; }
+	/** Capture only: hold recovery so the outside frame can be
+	 * photographed before the teleport fires. */
+	void SetBoundsRecoveryPausedForCapture(bool bPaused)
+	{
+		bBoundsRecoveryPausedForCapture = bPaused;
+	}
+
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
 	int32 GetSelectedInventorySlot() const { return SelectedInventorySlot; }
 
@@ -267,6 +287,8 @@ protected:
 	void UpdateSkeletalAnimation();
 	void SyncProjectileDefaultsFromBaselines();
 	bool IsGameplaySimulationActive() const;
+	void UpdateBoundsRecovery(float DeltaSeconds);
+	bool TryBoundsRecovery();
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<UNightmareStaminaComponent> Stamina;
@@ -382,6 +404,14 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Weapon")
 	TObjectPtr<UNightmareAmmoComponent> Ammo;
 	float FireCooldownRemaining = 0.0f;
+	// Bounds recovery state: last grounded in-bounds location
+	// (recorded every Tick while standing inside the fence with
+	// margin), short cooldown so one excursion teleports once.
+	FVector LastSafeGround = FVector::ZeroVector;
+	bool bHasLastSafeGround = false;
+	float BoundsRecoveryCooldown = 0.0f;
+	int32 BoundsRecoveries = 0;
+	bool bBoundsRecoveryPausedForCapture = false;
 
 	// Skeletal visual (MakeHuman survivor). Clips loaded in the constructor
 	// when present. The GLB imports as three skinned meshes sharing one

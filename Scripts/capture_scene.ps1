@@ -20,6 +20,8 @@ param(
     [switch]$Companions,
     # Companion bounds-recovery sequence: outside fence -> recovered.
     [switch]$CompanionRecovery,
+    # Player bounds-recovery sequence: outside fence -> last safe ground.
+    [switch]$PlayerRecovery,
     # HUD viewport screenshot: filled inventory + toast (UMG).
     [switch]$Hud,
     [switch]$Weapon,
@@ -107,6 +109,11 @@ if ($CompanionRecovery) {
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_COMPANION_RECOVERY -ErrorAction SilentlyContinue
 }
+if ($PlayerRecovery) {
+    $env:NIGHTMARE_CAPTURE_PLAYER_RECOVERY = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_PLAYER_RECOVERY -ErrorAction SilentlyContinue
+}
 if ($WeaponPose) { $env:NIGHTMARE_CAPTURE_WEAPON_POSE = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_WEAPON_POSE -ErrorAction SilentlyContinue }
 if ($Weapon -or $WeaponPose) {
     $env:NIGHTMARE_CAPTURE_WEAPON = "1"
@@ -156,9 +163,9 @@ if (-not $Proc.WaitForExit($TimeoutSeconds * 1000)) {
     exit 1
 }
 if ((Test-Path $LogPath)) {
-    Select-String -Path $LogPath -Pattern "PROPCAP|PROPSHOVE|FLOORTRACE|PROPLOC|PICKUPCAP|ANIMCAP|JUMPCAP|COMPANIONCAP|COMPANION_RECOVERY|RECOVERYCAP|HUDCAP|HUDTOAST|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
+    Select-String -Path $LogPath -Pattern "PROPCAP|PROPSHOVE|FLOORTRACE|PROPLOC|PICKUPCAP|ANIMCAP|JUMPCAP|COMPANIONCAP|COMPANION_RECOVERY|RECOVERYCAP|PLAYER_RECOVERY|PLAYERRECOVERYCAP|HUDCAP|HUDTOAST|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
 }
-if ($CompanionRecovery) {
+if ($CompanionRecovery -or $PlayerRecovery) {
     $SeqPath = $OutPath -replace '\.png$', '_2_recovered.png'
     if (Test-Path $SeqPath) {
         $Item = Get-Item $SeqPath

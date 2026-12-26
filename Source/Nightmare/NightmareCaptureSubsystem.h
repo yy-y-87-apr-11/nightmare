@@ -54,6 +54,12 @@ private:
 	// unfreeze so bounds recovery teleports it to the leader, shot
 	// _2_recovered. Log COMPANION_RECOVERY + RECOVERYCAP positions.
 	bool bRecoveryShot = false;
+	// NIGHTMARE_CAPTURE_PLAYER_RECOVERY=1: player stands at a safe
+	// grounded spot near the east fence (recorded), is placed
+	// outside with recovery paused (shot _1_outside), then
+	// unpaused so bounds recovery returns it to the safe spot
+	// (shot _2_recovered). Log PLAYER_RECOVERY + PLAYERRECOVERYCAP.
+	bool bPlayerRecoveryShot = false;
 	int32 RecoveryStage = 0;
 	float RecoveryStageAt = 0.0f;
 	bool bWeaponRow = false;

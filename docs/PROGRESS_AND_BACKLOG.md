@@ -148,3 +148,15 @@
 - 音樂先這樣不強求。
 - 物品大字明顯，除非精緻化/重製物品先這樣。
 - [ ] Reload 動畫（2026-12-25 納入待處理）：Free Animation Pack 無 reload；先找現成免費 UE5.8/UE5 Mannequin reload clip，授權乾淨，不自己猜。
+
+## 8. 2026-12-26 打包（完整包基準 1,543.2MB）
+
+- [x] 完整 Windows Shipping 包：`D:\DDD\agent\package-out\Windows`，**1,543.2MB／31 檔**（ucas 1,307.1MB、exe 163.1MB、DirectML＋ONNX 約 34MB、pak 10.8MB）。使用者已開包驗證：材質、音樂、文字都正常。
+- 更正：先前 1,013.9MB 是**不完整包**，「1 GiB 以下」結論不成立。根因三件：(1) `AssetManagerSettings` 誤寫 `DefaultEngine.ini`，UE 只讀 `DefaultGame.ini`，`PAL_NightmareCook`（893 件）從未被掃描，字串載入資產（音樂/sfx/OldWest/WesterTown/UI/Decals）全未 cook，畫面靠程序 fallback 撐；(2) 字型是 loose file（`ThirdParty/Fonts/*.ttf`，程式直讀），未 stage 進包，選單/HUD/loading 文字全空白；(3) 驗收只看體積與啟動、沒查每類資產件數。
+- 修復：`Config/DefaultGame.ini` 放 `AssetManagerSettings` label 掃描（`/Game/Map` AlwaysCook）＋保險 `DirectoriesToAlwaysCook` `/Game/Audio`、`/Game/UI`＋`MapsToCook=L_Dev`、IoStore/pak；字型 `DirectoriesToAlwaysStageAsNonUFS` 因路徑相對 Content 對專案根目錄 ThirdParty 未生效，改 `Scripts/package_minimal.ps1` 打包成功後確定性複製 4 支 ttf 進包。腳本：`package_closure_audit.py`、`package_cap_and_label.py`、`package_seeds.txt`、`package_minimal.ps1`。
+- 完整性實查（IoStore 清單，非 log 推測）：music 三支＋sfx 25（Audio 32）、OldWest 241、WesterTown 714、UI 32、Decals 98。**打包驗收固定查每類資產件數，任一類 0 不算完成。**
+- Cook 時間：完整 cook 1,661 件第一次 16 分 47 秒，在 1,645/1,661 因 Zen store 配額 507 Insufficient Storage 失敗（非磁碟滿）；加 `-nozenstore` 後增量重跑 3 分 53 秒成功。增量打包快，痛的是第一次全量。
+- 清理：OldWest 未引用 975 檔刪除釋放約 11.4GB（FabLibrary 原始包保留），引用貼圖 cap 1024。
+- [ ] 壓回 1GB（距 1 GiB 差約 519MB，未做）：貼圖 cap 512（WesterTown 714 項最大宗、效益最大、近看材質會糊）；停用 NNE/MetaHuman plugin 約省 34MB；shader archive SM5+SM6 只留 SM6 評估。
+- 注意：`Content/Map/PAL_NightmareCook.uasset` 只在 agent clone，二進位未隨 snapshot push；fresh clone 需重跑 `package_cap_and_label.py` 重建 label，或另行補推。Fab 資產與字型二進位不進公開 repo。
+- 玩家越界回收（2026-12-26 使用者回報：吃超級跳躍一跳出地圖回不來，隊友已有回收、玩家沒有）：玩家 Tick 追蹤界內落地安全位置（邊界內縮 120cm、空中不記錄），越界（X±2700、Y[-1900,2500] 外）或墜落地面下 300cm 時傳送回最後安全落地點（無紀錄回出生點）、地面吸附、清速度、2 秒冷卻；不改超級跳躍倍率。Log `PLAYER_RECOVERY`；抓圖序列 `NIGHTMARE_CAPTURE_PLAYER_RECOVERY=1`（界外→回收界內）；單元測試 `Nightmare.PlayerBounds`。
