@@ -17,11 +17,19 @@ public class Nightmare : ModuleRules
 			"EnhancedInput",
 			"UMG",
 			"Slate",
-			"SlateCore"
+			"SlateCore",
+			"AssetRegistry",
+			"OnlineSubsystem",
+			"OnlineSubsystemUtils"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
+			// NightmarePerfSubsystem: GRHIAdapterName (RHI) and
+			// FShaderPipelineCache (RenderCore) for the loading gate.
+			"RHI",
+			"RenderCore",
+			"PhysicsCore"
 		});
 
 		// Ensure Source/Nightmare is visible to files under Tests/.

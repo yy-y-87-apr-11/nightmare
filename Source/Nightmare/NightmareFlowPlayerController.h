@@ -6,11 +6,14 @@
 #include "GameFramework/PlayerController.h"
 #include "NightmareFlowTypes.h"
 #include "NightmareItemTypes.h"
+#include "NightmareSfxSubsystem.h"
 #include "NightmareFlowPlayerController.generated.h"
 
 class UNightmareMainMenuWidget;
 class UNightmareFailPopupWidget;
 class UNightmareFailPopupState;
+class UNightmareMultiplayerMenuWidget;
+class ACameraActor;
 
 /** Owns main-menu and fail-popup widgets; bridges UI to ANightmareFlowGameMode. */
 UCLASS()
@@ -56,6 +59,19 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
 	void TryDetectMatchFailed();
 
+	// Host-authority flow requests: clients ask, host (listen server) decides.
+	UFUNCTION(Server, Reliable) void ServerRequestStartGameplay();
+	UFUNCTION(Server, Reliable) void ServerRequestRestartRound();
+	UFUNCTION(Server, Reliable) void ServerRequestReturnToMenu();
+	UFUNCTION(Client, Reliable) void ClientSyncFlowPhase(ENightmareFlowPhase Phase);
+	UFUNCTION(Client, Reliable) void ClientEnterSpectator();
+	/** Round phase / horde surge announcement: large HUD announcement
+	 *  (title + phase/remaining subtitle + edge flash) + round cue. */
+	UFUNCTION(Client, Reliable) void ClientShowRoundAnnouncement(
+		const FString& Text, const FString& Subtitle, FLinearColor Color,
+		ENightmareRoundCue Cue, bool bPlayCue);
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow") bool IsSpectating() const { return bSpectating; }
+
 protected:
 	void EnsureMainMenuWidget();
 	void EnsureFailPopupWidget();
@@ -71,6 +87,11 @@ protected:
 
 	UFUNCTION()
 	void HandleReturnToMenuClicked();
+	UFUNCTION() void HandleMultiplayerClicked();
+	UFUNCTION() void HandleMultiplayerBackClicked();
+	UFUNCTION() void HandleCompanionCountChanged(int32 Count);
+	void EnsureMultiplayerWidget();
+	void SyncUiToPhase(ENightmareFlowPhase Phase);
 
 	void SetUiInputMode(bool bUiOnly);
 
@@ -79,6 +100,11 @@ protected:
 
 	UPROPERTY()
 	TObjectPtr<UNightmareFailPopupWidget> FailPopupWidget;
+	UPROPERTY() TObjectPtr<UNightmareMultiplayerMenuWidget> MultiplayerWidget;
+	UPROPERTY() TObjectPtr<ACameraActor> MenuCamera;
+	bool bSpectating = false;
+	ENightmareFlowPhase LastSyncedPhase = ENightmareFlowPhase::MainMenu;
+	bool bHasSyncedPhase = false;
 
 	UPROPERTY()
 	TObjectPtr<UNightmareFailPopupState> FailPopupState;

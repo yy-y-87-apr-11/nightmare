@@ -250,6 +250,21 @@ namespace
 					FLinearColor(0.80f, 0.82f, 0.86f, 0.96f),
 					FLinearColor(0.50f, 0.09f, 0.08f, 0.97f), P01);
 			Box(Center - FVector2D(R, R), FVector2D(R * 2.0f, R * 2.0f), Disc, R);
+			// Shade pooling at the lower limb + cold rim light upper
+			// left, so the seal reads as a lit disc, not a sticker.
+			Box(Center + FVector2D(-R * 0.60f, R * 0.40f), FVector2D(R * 1.20f, R * 0.50f),
+				FLinearColor(0.0f, 0.0f, 0.0f, 0.12f), R * 0.25f);
+			{
+				TArray<FVector2D> Rim;
+				for (int32 i = 0; i <= 24; ++i)
+				{
+					const float A = PI * (0.72f + 0.62f * i / 24.0f);
+					Rim.Add(Center + FVector2D(FMath::Cos(A), FMath::Sin(A)) * R * 0.97f);
+				}
+				Lines(Rim, FLinearColor(0.72f, 0.80f, 0.94f, bBlood ? 0.35f : 0.55f),
+					FMath::Max(1.2f, R * 0.05f));
+			}
+			Circle(Center, R * 1.16f, BrassDim, 1.0f, 64);
 			// Mottling so the disc is not a flat sticker.
 			Circle(Center, R * 0.88f, FLinearColor(0.0f, 0.0f, 0.0f, 0.35f), 1.2f, 56);
 			Circle(Center + FVector2D(-R * 0.34f, -R * 0.22f), R * 0.20f,
@@ -325,6 +340,49 @@ namespace
 			Diamond(Base + FVector2D(Lean * 0.55f, -66.0f * Flicker) * Scale,
 				7.0f * Scale, FLinearColor(1.0f, 0.88f, 0.55f, 0.95f), 1.5f);
 		}
+		// Panel dressing over the full rect: wood-plank seams, a warm
+		// sheen along the top edge, double brass rules and corner
+		// diamonds. Sits above the panel fill, below the content.
+		void PanelDressing(FVector2D Size) const
+		{
+			const float W = Size.X, H = Size.Y;
+			// Vertical plank seams + a faint grain speckle, kept well
+			// under text contrast.
+			for (float X = 56.0f; X < W - 24.0f; X += 56.0f)
+			{
+				Lines({FVector2D(X, 5.0f), FVector2D(X, H - 5.0f)},
+					FLinearColor(0.0f, 0.0f, 0.0f, 0.22f), 1.2f);
+				Lines({FVector2D(X + 1.5f, 5.0f), FVector2D(X + 1.5f, H - 5.0f)},
+					FLinearColor(0.85f, 0.62f, 0.30f, 0.05f), 1.0f);
+			}
+			// Candle sheen from the top, shade settling at the bottom.
+			Box(FVector2D(3.0f, 3.0f), FVector2D(W - 6.0f, FMath::Min(26.0f, H * 0.30f)),
+				FLinearColor(0.92f, 0.62f, 0.24f, 0.035f), 3.0f);
+			Box(FVector2D(3.0f, H - 3.0f - FMath::Min(22.0f, H * 0.26f)),
+				FVector2D(W - 6.0f, FMath::Min(22.0f, H * 0.26f)),
+				FLinearColor(0.0f, 0.0f, 0.0f, 0.20f), 3.0f);
+			// Double brass rules.
+			auto RuleRect = [this](float Inset, const FLinearColor& C, float Thick)
+			{
+				Lines({FVector2D(Inset, Inset), FVector2D(CanvasSize.X - Inset, Inset),
+					FVector2D(CanvasSize.X - Inset, CanvasSize.Y - Inset),
+					FVector2D(Inset, CanvasSize.Y - Inset),
+					FVector2D(Inset, Inset)}, C, Thick);
+			};
+			RuleRect(4.5f, Brass, 1.4f);
+			RuleRect(9.0f, BrassDim, 1.0f);
+			// Corner diamonds on the inner rule, blood heart.
+			const FVector2D Corners[4] = {
+				FVector2D(9.0f, 9.0f), FVector2D(W - 9.0f, 9.0f),
+				FVector2D(9.0f, H - 9.0f), FVector2D(W - 9.0f, H - 9.0f)};
+			for (const FVector2D& C : Corners)
+			{
+				Diamond(C, 5.5f, Brass, 1.3f);
+				Diamond(C, 2.2f, Blood, 1.4f);
+			}
+			// Seal diamond centred on the top rule.
+			Diamond(FVector2D(W * 0.5f, 4.5f), 5.0f, Blood, 1.5f);
+		}
 		void BloodDrip(FVector2D Top, float Len) const
 		{
 			Lines({Top, Top + FVector2D(0, Len)}, Blood, 2.5f);
@@ -372,6 +430,12 @@ int32 UNightmareGothicOrnamentWidget::NativePaint(const FPaintArgs& Args,
 	const float T = P.Time;
 	const float W = Size.X, H = Size.Y;
 
+	if (Mode == ENightmareGothicOrnamentMode::PanelFrame)
+	{
+		P.PanelDressing(Size);
+		return LayerId + 1;
+	}
+
 	if (Mode == ENightmareGothicOrnamentMode::BloodMoon)
 	{
 		const float R = FMath::Min(W, H) * 0.38f;
@@ -385,12 +449,20 @@ int32 UNightmareGothicOrnamentWidget::NativePaint(const FPaintArgs& Args,
 		// Procedural only: the ZBrush thorn sprite reads as a green
 		// scratch at divider size (batch 2 captures), so it is retired
 		// here in favour of brass rules + blood diamond.
-		P.Lines({FVector2D(0, CY), FVector2D(W * 0.40f, CY)}, BrassDim, 1.5f);
-		P.Lines({FVector2D(W * 0.60f, CY), FVector2D(W, CY)}, BrassDim, 1.5f);
-		P.Diamond(FVector2D(W * 0.5f, CY), 9.0f, Blood, 2.0f);
-		P.Diamond(FVector2D(W * 0.44f, CY), 5.0f, Brass, 1.3f);
-		P.Diamond(FVector2D(W * 0.56f, CY), 5.0f, Brass, 1.3f);
-		P.BloodDrip(FVector2D(W * 0.5f, CY + 8.0f), 6.0f);
+		// Double brass rules tapering into the seal diamond.
+		for (float Off : {-3.0f, 3.0f})
+		{
+			P.Lines({FVector2D(0, CY + Off), FVector2D(W * 0.405f, CY + Off)}, BrassDim, 1.2f);
+			P.Lines({FVector2D(W * 0.595f, CY + Off), FVector2D(W, CY + Off)}, BrassDim, 1.2f);
+		}
+		P.Lines({FVector2D(0, CY), FVector2D(W * 0.42f, CY)}, Brass, 1.4f);
+		P.Lines({FVector2D(W * 0.58f, CY), FVector2D(W, CY)}, Brass, 1.4f);
+		P.Diamond(FVector2D(W * 0.5f, CY), 10.0f, Brass, 1.6f);
+		P.Diamond(FVector2D(W * 0.5f, CY), 6.0f, Blood, 2.0f);
+		P.Diamond(FVector2D(W * 0.445f, CY), 4.5f, Brass, 1.3f);
+		P.Diamond(FVector2D(W * 0.555f, CY), 4.5f, Brass, 1.3f);
+		P.Diamond(FVector2D(6.0f, CY), 4.0f, BrassDim, 1.2f);
+		P.Diamond(FVector2D(W - 6.0f, CY), 4.0f, BrassDim, 1.2f);
 		return LayerId + 1;
 	}
 
@@ -424,13 +496,19 @@ int32 UNightmareGothicOrnamentWidget::NativePaint(const FPaintArgs& Args,
 	// sprites underneath are the existing ZBrush-baked motifs.
 	const float MoonBreath = 0.5f + 0.5f * FMath::Sin(T * 0.13f);
 	P.Box(FVector2D::ZeroVector, Size, FLinearColor(0.008f, 0.012f, 0.016f, 1.0f));
-	for (int32 i = 0; i < 24; ++i) // vertical gradient bands
+	for (int32 i = 0; i < 72; ++i) // vertical gradient, fine steps (no banding)
 	{
-		const float Band = i / 23.0f;
-		P.Box(FVector2D(0, H * Band), FVector2D(W, H / 24.0f + 1),
-			FLinearColor(0.010f + 0.020f * Band, 0.016f + 0.022f * Band,
-				0.020f + 0.018f * Band + 0.010f * MoonBreath * (1.0f - Band), 0.55f));
+		const float Band = i / 71.0f;
+		P.Box(FVector2D(0, H * Band), FVector2D(W, H / 72.0f + 1),
+			FLinearColor(0.008f + 0.016f * Band, 0.012f + 0.016f * Band,
+				0.018f + 0.014f * Band + 0.008f * MoonBreath * (1.0f - Band), 0.50f));
 	}
+	// Cold moonlight wash from the top corners, warm candle pools
+	// low: the warm/cold split the panels use, at backdrop scale.
+	P.Box(FVector2D(-W * 0.18f, -H * 0.42f), FVector2D(W * 0.62f, H * 0.72f),
+		FLinearColor(0.45f, 0.58f, 0.82f, 0.045f), H * 0.36f);
+	P.Box(FVector2D(W * 0.56f, -H * 0.42f), FVector2D(W * 0.62f, H * 0.72f),
+		FLinearColor(0.45f, 0.58f, 0.82f, 0.045f), H * 0.36f);
 	// Static grain kept sparse: the backdrop now repaints at 30 Hz,
 	// so per-paint element count matters (was 420 speckles).
 	P.Speckle(Size, 180, 0.10f);
@@ -480,7 +558,7 @@ int32 UNightmareGothicOrnamentWidget::NativePaint(const FPaintArgs& Args,
 		const float AX = Side == 0 ? W * 0.045f : W * 0.955f - AW;
 		const float AY = H * 0.10f;
 		if (P.Sprite(TEXT("PointedArch"), FVector2D(AX, AY),
-				FVector2D(AW, AH), 0.92f))
+				FVector2D(AW, AH), 0.55f))
 		{
 			P.Candle(FVector2D(AX + AW * 0.5f, H * 0.965f),
 				FMath::Clamp(H / 720.0f, 0.7f, 1.4f), Side == 0 ? 0.0f : 2.7f);
@@ -553,8 +631,8 @@ int32 UNightmareGothicOrnamentWidget::NativePaint(const FPaintArgs& Args,
 			{
 				const float Flick = 0.75f + 0.25f * FMath::Sin(T * 5.0f + BX + Win * 2.4f);
 				P.Box(FVector2D(BX + BW * (0.22f + Win * 0.26f), BaseY - BH * 0.62f),
-					FVector2D(9.0f, 14.0f),
-					FLinearColor(0.95f, 0.62f, 0.22f, 0.75f * Flick));
+					FVector2D(7.0f, 11.0f),
+					FLinearColor(0.95f, 0.62f, 0.22f, 0.55f * Flick));
 			}
 		}
 		// Water tower between the two building groups.

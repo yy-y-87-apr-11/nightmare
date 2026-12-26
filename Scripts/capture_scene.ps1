@@ -15,6 +15,8 @@ param(
     [switch]$Anim,
     # Disable fog in the capture only (fence top-down verification).
     [switch]$NoFog,
+    # Skip the temporary capture-only light: honest gameplay lighting.
+    [switch]$NoLight,
     [switch]$Companions,
     # HUD viewport screenshot: filled inventory + toast (UMG).
     [switch]$Hud,
@@ -34,6 +36,7 @@ param(
     [switch]$Strafe,
     [int]$Gasp = 0,
     [switch]$Perf,
+    [switch]$Props,
     [int]$ResX = 0,
     [int]$ResY = 0,
     [double]$Delay = 5.0,
@@ -69,6 +72,11 @@ if ($NoFog) {
     $env:NIGHTMARE_CAPTURE_NOFOG = "1"
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_NOFOG -ErrorAction SilentlyContinue
+}
+if ($NoLight) {
+    $env:NIGHTMARE_CAPTURE_NOLIGHT = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_NOLIGHT -ErrorAction SilentlyContinue
 }
 if ($Anim) {
     $env:NIGHTMARE_CAPTURE_ANIM = "1"
@@ -122,6 +130,7 @@ if ($LabelView) { $env:NIGHTMARE_CAPTURE_LABELVIEW = "1" } else { Remove-Item En
 if ($Dispersed) { $env:NIGHTMARE_CAPTURE_DISPERSED = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_DISPERSED -ErrorAction SilentlyContinue }
 if ($Strafe) { $env:NIGHTMARE_CAPTURE_STRAFE = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_STRAFE -ErrorAction SilentlyContinue }
 if ($Perf) { $env:NIGHTMARE_CAPTURE_PERF = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_PERF -ErrorAction SilentlyContinue }
+if ($Props) { $env:NIGHTMARE_CAPTURE_PROPS = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_PROPS -ErrorAction SilentlyContinue }
 $env:NIGHTMARE_CAPTURE_DELAY = "$Delay"
 $env:NIGHTMARE_CAPTURE_ROLL_OFFSET = "$RollOffset"
 $env:NIGHTMARE_CAPTURE_PATH = $OutPath
@@ -140,7 +149,7 @@ if (-not $Proc.WaitForExit($TimeoutSeconds * 1000)) {
     exit 1
 }
 if ((Test-Path $LogPath)) {
-    Select-String -Path $LogPath -Pattern "PICKUPCAP|ANIMCAP|JUMPCAP|COMPANIONCAP|HUDCAP|HUDTOAST|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
+    Select-String -Path $LogPath -Pattern "PROPCAP|PROPSHOVE|FLOORTRACE|PROPLOC|PICKUPCAP|ANIMCAP|JUMPCAP|COMPANIONCAP|HUDCAP|HUDTOAST|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
 }
 if (Test-Path $OutPath) {
     $Item = Get-Item $OutPath

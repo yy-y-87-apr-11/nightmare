@@ -39,6 +39,9 @@ private:
 	// limb motion, then capture the row.
 	void SpawnAnimVerificationRow(UWorld* World);
 	void SpawnCompanionVerificationRow(UWorld* World);
+	// NIGHTMARE_CAPTURE_CRATES=1: 3-shot pilot crate sequence
+	// (before / impulse-pushed / broken) to CapturePath suffixes.
+	void CaptureSceneToFile(const FString& Path);
 	void SampleAnimBones(const TCHAR* Phase);
 
 	bool bActive = false;
@@ -108,6 +111,19 @@ private:
 	// DeltaTime for two 6s phases (spawn facing facades, backyard
 	// facing south) after warmup; log PERFCAP avg/p50/p95/max ms.
 	// Pair with -ResX/-ResY to profile at a known resolution.
+	bool bCrateShot = false;
+	bool bPropShot = false;
+	int32 PropStage = 0;
+	float PropStageAt = 0.0f;
+	FVector PropStartLoc = FVector::ZeroVector;
+	FVector WalkStartLoc = FVector::ZeroVector;
+	FVector WalkDir = FVector(1, 0, 0);
+	bool bWalkActive = false;
+	bool bPropLightReady = false;
+	bool bWalkStarted = false;
+	int32 CrateStage = 0;
+	float CrateStageAt = 0.0f;
+	FVector CratePushStart = FVector::ZeroVector;
 	bool bPerfShot = false;
 	bool bPerfSetup = false;
 	int32 PerfPhase = 0;

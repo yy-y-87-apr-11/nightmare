@@ -1,0 +1,404 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+#include "NightmarePerfSubsystem.h"
+
+#include "Blueprint/UserWidget.h"
+#include "DynamicRHI.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/App.h"
+#include "Misc/CommandLine.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/Parse.h"
+#include "ShaderCompiler.h"
+#include "ShaderPipelineCache.h"
+#include "ContentStreaming.h"
+
+#include "NightmareLoadingGateWidget.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogNightmarePerf, Log, All);
+
+namespace
+{
+	// Gate timing: long enough to read as intentional, capped so a
+	// pathological stream/compile backlog can never trap the player.
+	constexpr float GateMinSeconds = 2.0f;
+	constexpr float GateMaxSeconds = 20.0f;
+	// Per-tick texture-streaming budget while the veil is up. Blocking
+	// briefly behind a loading screen is the point of the gate.
+	constexpr float GateStreamBudgetSeconds = 0.03f;
+	constexpr int32 GateViewportZOrder = 500; // above menu (100) / popup (200)
+
+	const TCHAR* PerfConfigSection = TEXT("NightmarePerf");
+	const TCHAR* PerfConfigKey = TEXT("Preset");
+}
+
+const TCHAR* UNightmarePerfSubsystem::PresetName(ENightmarePerfPreset Preset)
+{
+	switch (Preset)
+	{
+	case ENightmarePerfPreset::Low: return TEXT("low");
+	case ENightmarePerfPreset::High: return TEXT("high");
+	default: return TEXT("auto");
+	}
+}
+
+bool UNightmarePerfSubsystem::ParsePresetName(const FString& Text,
+	ENightmarePerfPreset& Out)
+{
+	const FString Lower = Text.TrimStartAndEnd().ToLower();
+	if (Lower == TEXT("low")) { Out = ENightmarePerfPreset::Low; return true; }
+	if (Lower == TEXT("high")) { Out = ENightmarePerfPreset::High; return true; }
+	if (Lower == TEXT("auto")) { Out = ENightmarePerfPreset::Auto; return true; }
+	return false;
+}
+
+ENightmarePerfPreset UNightmarePerfSubsystem::DecideAutoPreset(
+	const FString& AdapterName)
+{
+	// Heuristic only; the player can always override with the console
+	// command (persisted) or -NightmarePerf=. Targets the class of
+	// machine this project is known to struggle on (RTX 3060 Laptop
+	// 6GB measured ~19ms/frame at 720p before this preset) and weaker,
+	// while leaving stronger desktops on the full look.
+	const FString Name = AdapterName.ToLower();
+	static const TCHAR* LowMarkers[] = {
+		TEXT("intel"),            // integrated UHD / Iris / Arc iGPU class
+		TEXT("radeon(tm) graphics"), // AMD APU integrated
+		TEXT("radeon graphics"),
+		TEXT("vega"),
+		TEXT("gtx 16"),           // GTX 1650 / 1660 family
+		TEXT("gtx 10"),           // GTX 1050 / 1060 / 1070 / 1080 era
+		TEXT("rtx 3050"),
+		TEXT("rtx 3060"),         // incl. Laptop 6GB (dev machine class)
+		TEXT("rx 5500"),
+		TEXT("rx 5600"),
+		TEXT("rx 6400"),
+		TEXT("rx 6500"),
+	};
+	for (const TCHAR* Marker : LowMarkers)
+	{
+		if (Name.Contains(Marker))
+		{
+			return ENightmarePerfPreset::Low;
+		}
+	}
+	return ENightmarePerfPreset::High;
+}
+
+TArray<TPair<FString, FString>> UNightmarePerfSubsystem::GetPresetValues(
+	ENightmarePerfPreset Resolved)
+{
+	// Renderer console variables only -- no asset deletion/trimming,
+	// fog density/extinction and art direction untouched. Low keeps
+	// Lumen GI + volumetric fog (the mood) but makes each cheaper:
+	//  - ScreenPercentage 85: renders 1632x918 upscaled to 1080p.
+	//  - Volumetric fog froxel grid 16px/64z instead of 8px/128z:
+	//    ~1/8 the froxels, same fog look at survival-game distances.
+	//  - Lumen reflections off (GI stays): reflection probe gather is
+	//    a large slice of Lumen cost at 1080p; sky/specular fallback.
+	//  - VSM physical page pool halved + shadow map cap 1024.
+	//  - Bloom / motion blur / DOF quality down (postprocess already
+	//    carries grain+vignette; these are the expensive extras).
+	// High restores engine defaults for the same variables so toggling
+	// back is exact, not "whatever was set before".
+	const bool bLow = (Resolved == ENightmarePerfPreset::Low);
+	auto V = [](const TCHAR* Name, const TCHAR* Low, const TCHAR* High,
+		bool bUseLow)
+	{
+		return TPair<FString, FString>(Name, bUseLow ? Low : High);
+	};
+	return {
+		V(TEXT("r.ScreenPercentage"), TEXT("85"), TEXT("100"), bLow),
+		V(TEXT("r.VolumetricFog.GridPixelSize"), TEXT("16"), TEXT("8"), bLow),
+		V(TEXT("r.VolumetricFog.GridSizeZ"), TEXT("64"), TEXT("128"), bLow),
+		V(TEXT("r.Lumen.Reflections.Allow"), TEXT("0"), TEXT("1"), bLow),
+		V(TEXT("r.Lumen.ScreenProbeGather.DownsampleFactor"),
+			TEXT("16"), TEXT("8"), bLow),
+		V(TEXT("r.Shadow.Virtual.MaxPhysicalPages"),
+			TEXT("2048"), TEXT("4096"), bLow),
+		V(TEXT("r.Shadow.MaxResolution"), TEXT("1024"), TEXT("2048"), bLow),
+		V(TEXT("r.BloomQuality"), TEXT("3"), TEXT("5"), bLow),
+		V(TEXT("r.MotionBlurQuality"), TEXT("0"), TEXT("4"), bLow),
+		V(TEXT("r.DepthOfFieldQuality"), TEXT("0"), TEXT("2"), bLow),
+		// 2026-12-26 stat unit (RTX 3060 Laptop, Low already active):
+		// Frame 16.67 / GPU 14.59 / VRAM 4.64 of 5.10GB budget /
+		// 1038 draws at 946x687 render res (85% of the PIE viewport,
+		// not true 1080p). Three safe Low-only trims, art untouched:
+		// 1) VRAM headroom: texture pool 2000->1600MB (config value
+		//    is the High restore). Streaming may soften far textures
+		//    under pressure instead of spiking VRAM past budget.
+		V(TEXT("r.Streaming.PoolSize"), TEXT("1600"), TEXT("2000"), bLow),
+		// 2) Draw/LOD: fog already hides the far field, so pull view
+		//    distance in 15% and bias skeletal LOD one step (small
+		//    on-screen characters) against the 1038-draw frame.
+		V(TEXT("r.ViewDistanceScale"), TEXT("0.85"), TEXT("1"), bLow),
+		V(TEXT("r.SkeletalMeshLODBias"), TEXT("1"), TEXT("0"), bLow),
+		// 3) Post/translucency: Lumen reflections are already off on
+		//    Low, so SSR fallback gather is pure cost; halve the
+		//    translucency lighting volume (fog/particles are coarse).
+		V(TEXT("r.SSR.Quality"), TEXT("0"), TEXT("3"), bLow),
+		V(TEXT("r.TranslucencyLightingVolume.Dim"),
+			TEXT("32"), TEXT("64"), bLow),
+	};
+}
+
+void UNightmarePerfSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+
+	PresetCommand = IConsoleManager::Get().RegisterConsoleCommand(
+		TEXT("NightmarePerfPreset"),
+		TEXT("NightmarePerfPreset low|high|auto -- apply + persist the "
+			"quality preset (no argument prints the current preset)."),
+		FConsoleCommandWithArgsDelegate::CreateUObject(
+			this, &UNightmarePerfSubsystem::HandlePresetCommand),
+		ECVF_Default);
+
+	// 1) Command line (not persisted; PERFCAP A/B, support override).
+	FString CmdPreset;
+	if (FParse::Value(FCommandLine::Get(), TEXT("NightmarePerf="), CmdPreset))
+	{
+		ENightmarePerfPreset Parsed;
+		if (ParsePresetName(CmdPreset, Parsed))
+		{
+			ApplyPreset(Parsed, TEXT("commandline"));
+			StartGateIfNeeded();
+			return;
+		}
+		UE_LOG(LogNightmarePerf, Warning,
+			TEXT("PERFPRESET ignoring invalid -NightmarePerf=%s"), *CmdPreset);
+	}
+
+	// 2) Saved player choice.
+	FString SavedPreset;
+	if (GConfig && GConfig->GetString(PerfConfigSection, PerfConfigKey,
+		SavedPreset, GGameUserSettingsIni))
+	{
+		ENightmarePerfPreset Parsed;
+		if (ParsePresetName(SavedPreset, Parsed))
+		{
+			ApplyPreset(Parsed, TEXT("saved"));
+			StartGateIfNeeded();
+			return;
+		}
+	}
+
+	// 3) Auto heuristic.
+	ApplyPreset(ENightmarePerfPreset::Auto, TEXT("auto"));
+	StartGateIfNeeded();
+}
+
+void UNightmarePerfSubsystem::Deinitialize()
+{
+	if (PresetCommand)
+	{
+		IConsoleManager::Get().UnregisterConsoleObject(PresetCommand);
+		PresetCommand = nullptr;
+	}
+	Super::Deinitialize();
+}
+
+void UNightmarePerfSubsystem::ApplyPreset(ENightmarePerfPreset Preset,
+	const TCHAR* Source)
+{
+	ResolvedPreset = (Preset == ENightmarePerfPreset::Auto)
+		? DecideAutoPreset(GRHIAdapterName)
+		: Preset;
+
+	UE_LOG(LogNightmarePerf, Display,
+		TEXT("PERFPRESET apply requested=%s resolved=%s source=%s adapter=%s"),
+		PresetName(Preset), PresetName(ResolvedPreset), Source,
+		*GRHIAdapterName);
+
+	for (const TPair<FString, FString>& Pair : GetPresetValues(ResolvedPreset))
+	{
+		if (IConsoleVariable* CVar =
+			IConsoleManager::Get().FindConsoleVariable(*Pair.Key))
+		{
+			CVar->Set(*Pair.Value, ECVF_SetByConsole);
+			UE_LOG(LogNightmarePerf, Display, TEXT("PERFPRESET %s=%s"),
+				*Pair.Key, *Pair.Value);
+		}
+		else
+		{
+			// Never silently pretend a knob exists on this engine build.
+			UE_LOG(LogNightmarePerf, Warning,
+				TEXT("PERFPRESET missing cvar %s (skipped)"), *Pair.Key);
+		}
+	}
+}
+
+void UNightmarePerfSubsystem::HandlePresetCommand(
+	const TArray<FString>& Args)
+{
+	if (Args.Num() == 0)
+	{
+		UE_LOG(LogNightmarePerf, Display,
+			TEXT("PERFPRESET current resolved=%s adapter=%s"),
+			PresetName(ResolvedPreset), *GRHIAdapterName);
+		return;
+	}
+	ENightmarePerfPreset Parsed;
+	if (!ParsePresetName(Args[0], Parsed))
+	{
+		UE_LOG(LogNightmarePerf, Warning,
+			TEXT("PERFPRESET usage: NightmarePerfPreset low|high|auto"));
+		return;
+	}
+	ApplyPreset(Parsed, TEXT("console"));
+	if (GConfig)
+	{
+		GConfig->SetString(PerfConfigSection, PerfConfigKey,
+			PresetName(Parsed), GGameUserSettingsIni);
+		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+}
+
+void UNightmarePerfSubsystem::StartGateIfNeeded()
+{
+	// Headless / automation runs must never sit behind a veil: capture
+	// and acceptance drive the menu programmatically, NullRHI has no
+	// shaders to warm, and a dedicated server has no menu at all.
+	const FString CmdLine = FCommandLine::Get();
+	const bool bSkip =
+		!FApp::CanEverRender()
+		|| IsRunningDedicatedServer()
+		|| FParse::Param(*CmdLine, TEXT("NightmareCapture"))
+		|| FParse::Param(*CmdLine, TEXT("NightmareAcceptance"))
+		|| FParse::Param(*CmdLine, TEXT("NightmareNoLoadingGate"));
+	if (bSkip)
+	{
+		bGateDone = true;
+		UE_LOG(LogNightmarePerf, Display,
+			TEXT("LOADINGGATE skipped (capture/acceptance/headless)"));
+		return;
+	}
+	bGatePending = true;
+}
+
+void UNightmarePerfSubsystem::Tick(float DeltaTime)
+{
+	if (bGatePending && !bGateActive)
+	{
+		UWorld* World = GetWorld();
+		APlayerController* PC = World ? World->GetFirstPlayerController()
+			: nullptr;
+		if (!World || !PC || !PC->IsLocalController())
+		{
+			return; // world/menu not up yet; keep waiting
+		}
+		GateWidget = CreateWidget<UNightmareLoadingGateWidget>(
+			PC, UNightmareLoadingGateWidget::StaticClass());
+		if (!GateWidget)
+		{
+			FinishGate(TEXT("widget-create-failed"));
+			return;
+		}
+		GateWidget->AddToViewport(GateViewportZOrder);
+		GateWidget->SetGateProgress(0.0f, TEXT("正在喚醒小鎮…"));
+		bGatePending = false;
+		bGateActive = true;
+		GateElapsed = 0.0f;
+		UE_LOG(LogNightmarePerf, Display, TEXT("LOADINGGATE shown"));
+		return;
+	}
+
+	if (!bGateActive)
+	{
+		return;
+	}
+
+	GateElapsed += DeltaTime;
+
+	// Stage 1: shader compile jobs (Editor/PIE first run; cooked
+	// builds ship precompiled shaders so this is usually already 0).
+	const int32 ShaderJobs = GShaderCompilingManager
+		? GShaderCompilingManager->GetNumRemainingJobs() : 0;
+	ShaderPeakJobs = FMath::Max(ShaderPeakJobs, ShaderJobs);
+	const float ShaderFrac = ShaderPeakJobs > 0
+		? 1.0f - float(ShaderJobs) / float(ShaderPeakJobs) : 1.0f;
+
+	// Stage 2: PSO precache, when enabled for the build.
+	const int32 PsoRemaining = FShaderPipelineCache::NumPrecompilesRemaining();
+	PsoPeakRemaining = FMath::Max(PsoPeakRemaining, PsoRemaining);
+	const float PsoFrac = PsoPeakRemaining > 0
+		? 1.0f - float(PsoRemaining) / float(PsoPeakRemaining) : 1.0f;
+
+	// Stage 3: texture streaming. Only burn the blocking budget once
+	// shaders are (nearly) done, so stages read in order on screen.
+	if (!bTexturesSettled && ShaderJobs == 0)
+	{
+		// Returns streaming requests still in flight; 0 == settled.
+		bTexturesSettled = IStreamingManager::Get().StreamAllResources(
+			GateStreamBudgetSeconds) == 0;
+	}
+
+	const float TimeFrac = FMath::Clamp(GateElapsed / GateMinSeconds, 0.0f, 1.0f);
+	float Progress = 0.45f * ShaderFrac + 0.15f * PsoFrac
+		+ 0.30f * (bTexturesSettled ? 1.0f : 0.0f) + 0.10f * TimeFrac;
+
+	FString Status;
+	if (ShaderJobs > 0)
+	{
+		Status = FString::Printf(TEXT("編譯著色器…（剩 %d）"), ShaderJobs);
+	}
+	else if (PsoRemaining > 0)
+	{
+		Status = FString::Printf(TEXT("預備管線…（剩 %d）"), PsoRemaining);
+	}
+	else if (!bTexturesSettled)
+	{
+		Status = TEXT("載入貼圖…");
+	}
+	else
+	{
+		Status = TEXT("月亮升起來了。");
+	}
+
+	const bool bWarm = ShaderJobs == 0 && PsoRemaining == 0 && bTexturesSettled;
+	if (bWarm && GateElapsed >= GateMinSeconds)
+	{
+		if (GateWidget)
+		{
+			GateWidget->SetGateProgress(1.0f, Status);
+		}
+		FinishGate(TEXT("warm"));
+		return;
+	}
+	if (GateElapsed >= GateMaxSeconds)
+	{
+		UE_LOG(LogNightmarePerf, Warning,
+			TEXT("LOADINGGATE cap hit shaderJobs=%d pso=%d texturesSettled=%d"),
+			ShaderJobs, PsoRemaining, bTexturesSettled ? 1 : 0);
+		FinishGate(TEXT("cap"));
+		return;
+	}
+
+	Progress = FMath::Min(Progress, 0.97f);
+	if (GateWidget)
+	{
+		GateWidget->SetGateProgress(Progress, Status);
+	}
+}
+
+void UNightmarePerfSubsystem::FinishGate(const TCHAR* Reason)
+{
+	if (GateWidget)
+	{
+		GateWidget->RemoveFromParent();
+		GateWidget = nullptr;
+	}
+	bGatePending = false;
+	bGateActive = false;
+	bGateDone = true;
+	UE_LOG(LogNightmarePerf, Display,
+		TEXT("LOADINGGATE done reason=%s elapsed=%.2fs"), Reason, GateElapsed);
+}
+
+TStatId UNightmarePerfSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UNightmarePerfSubsystem, STATGROUP_Tickables);
+}

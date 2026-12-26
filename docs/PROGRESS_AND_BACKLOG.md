@@ -134,3 +134,17 @@
 - 槍位置修復（只動槍）：根因 GripRoot socket-attached hand_r 又被 world transform 驅動，位移疊加漂離雙手。修法 Tick 首次驅動 detach，純 world transform，握把點（X=-34cm）落 IK 右手腕、左手托護木、槍管水平。Build 成功，移動中穩定性待 PIE。
 - 怪物／角色候選：JTW Monster Anim: Skeleton Thrall 只能個人使用，排除（Steam 商用不可）。Paragon: Revenant 當玩家角色候選（亡靈西部槍手），當敵方殭屍不吻合；5.8 支援未確認、不得用 Paragon 商標。Striated Patagium／Whirlwind_Phantom 為 AI 生成靜態模型，無骨骼，rigging 成本高。
 - 模型／動作規則（2026-12-25 使用者明定）：先找現成可參考的（GASP／MC／Fab／參考圖），不要自己猜；翻滾是特例。
+
+## 7. 2026-12-25 晚間 UI 重製批（進行中）
+- [ ] 角色蹲下（使用者 2026-12-25 納入待處理）：GASP crouch idle 已載入僅 preview；待做蹲下輸入、八方向 crouch locomotion、capsule 高度、持槍握持、移動速度/射擊規則、NPC/多人同步。模型/動作先找現成（GASP crouch loops），不自己猜。
+- [~] 選單/結算/HUD 美術風格重製：統一月霧西部哥德語彙（血月圓章、ZBrush 哥德母題、黃銅線、深色木/皮革面板、暖琥珀+冷月光），HUD 配置不重排（2026-12-25 定案），只精進材質/邊框/層級/一致性。Fab 資產只留 agent clone。
+
+## PIE 判讀 2026-12-25 20:28
+- 視角鎖死以槍為中心，穩到超過；跳躍/前後左右下半身自然。
+- 血跡看不出來，變彩蛋（接受現況）。
+- 霧+紅色調隨時間變化可以；卡頓歸因記憶體不足。
+- 二樓物品出現、高度正確、可撿。
+- 數字鍵直接使用 OK。
+- 音樂先這樣不強求。
+- 物品大字明顯，除非精緻化/重製物品先這樣。
+- [ ] Reload 動畫（2026-12-25 納入待處理）：Free Animation Pack 無 reload；先找現成免費 UE5.8/UE5 Mannequin reload clip，授權乾淨，不自己猜。

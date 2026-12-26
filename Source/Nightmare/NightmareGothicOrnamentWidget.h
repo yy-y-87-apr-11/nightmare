@@ -11,7 +11,11 @@ enum class ENightmareGothicOrnamentMode : uint8
 	HudFrame,
 	Divider,
 	/** B blood-moon medallion: phase/result symbol (batch 2). */
-	BloodMoon
+	BloodMoon,
+	/** Panel dressing (UI remake): double brass rules, corner
+	 *  diamonds, wood-plank seams and candle sheen over a panel rect.
+	 *  Original procedural drawing, not ZBrush work. */
+	PanelFrame
 };
 
 // Original gothic ornament (pointed arches, rose window, thorn vines,

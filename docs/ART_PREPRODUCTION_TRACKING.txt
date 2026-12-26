@@ -480,3 +480,12 @@ PIE 2026-12-25 blood/red/gun/music fix (uncommitted):
 - Gun placement fix (weapon only): GripRoot was socket-attached to hand_r while Tick drove world transform, double-applying hand displacement. Fix: detach on first Tick drive, pure world transform, grip point X=-34cm on IK right wrist, left wrist under forestock, barrel horizontal. Build ok; moving stability PIE pending.
 - JTW Monster Anim: Skeleton Thrall = personal use only, EXCLUDED for Steam commercial. Paragon: Revenant = player character candidate (undead western gunslinger), not enemy zombie; UE5.8 support unconfirmed, no Paragon trademark use. Striated Patagium / Whirlwind_Phantom = AI-generated static, no skeleton, high rigging cost.
 - Rule (user 2026-12-25): models/animation - find existing reference first (GASP/MC/Fab/reference), do not guess; roll is the exception.
+
+[2026-12-25 UI remake plan]
+- Crouch backlog: GASP crouch idle preview only; input/locomotion/capsule/grip/speed/sync pending.
+- Menu/settlement/HUD: unify blood-moon seal, ZBrush gothic motifs, brass rules, dark wood/leather panels, amber+moonlight palette. HUD layout fixed, art only.
+
+[2026-12-26 piano lobby cluster + natural clutter]
+- User PIE: piano embedded in bar counter at -1100,1240 ("how do you do business"), though grounded. Moved to Hotel east-wall lobby corner (-338,426,yaw86, floor GroundZ+120), bench askew offset (-488,448,yaw97), candlestick on piano top, armchair joins cluster (-605,218,yaw-128). Door path and bar clear.
+- Natural clutter principle (user 2026-12-26): lived-in spaces are order inside mess; props cluster with casual offsets/angles like a human placing them, not test-grid/even spacing; only hard rule is no interpenetration and floor/wall alignment by measured dimensions. Even test placement wastes effort.
+- Capture: NIGHTMARE_CAPTURE_NOLIGHT=1 / capture_scene.ps1 -NoLight skips temporary capture-only light for honest gameplay-lighting frames; capture-lit frames remain labelled.

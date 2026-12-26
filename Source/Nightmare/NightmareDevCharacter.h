@@ -244,6 +244,11 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	UFUNCTION()
+	void OnCapsuleHitProp(UPrimitiveComponent* HitComp, AActor* OtherActor,
+		UPrimitiveComponent* OtherComp, FVector NormalImpulse,
+		const FHitResult& Hit);
+	TMap<TWeakObjectPtr<AActor>, double> PropShoveCooldown;
 
 	void EnsureInputAssets();
 	void AddMappingContext();

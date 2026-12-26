@@ -26,6 +26,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "NightmareSceneLayout.h"
+#include "NightmareDestructibleCrate.h"
 #include "PhysicsEngine/BodySetup.h"
 
 #include <initializer_list>
@@ -76,7 +77,14 @@ void DisableCollision(UPrimitiveComponent* Comp)
 	if (Comp)
 	{
 		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Comp->SetCollisionResponseToAllChannels(ECR_Ignore);
 		Comp->SetCanEverAffectNavigation(false);
+		// Without recreating physics state the already-registered
+		// body kept blocking: carpet/rug prims logged as
+		// pass-through still formed an invisible frame on all
+		// four sides (PIE 2026-12-26, perimeter overlap probe
+		// still hit SM_Rug_01a after DisableCollision).
+		Comp->RecreatePhysicsState();
 	}
 }
 
@@ -227,7 +235,7 @@ bool IsDoorLeafName(const FString& LowerName)
 bool IsPassThroughName(const FString& LowerName)
 {
 	return NameContainsAny(LowerName,
-		{ TEXT("rug"), TEXT("curtain"), TEXT("decal"), TEXT("cobweb"),
+		{ TEXT("rug"), TEXT("carpet"), TEXT("curtain"), TEXT("decal"), TEXT("cobweb"),
 		  TEXT("dust"), TEXT("smoke"), TEXT("lightshaft"), TEXT("text"),
 		  TEXT("foliage"), TEXT("leaf"), TEXT("plant") });
 }
@@ -513,7 +521,154 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		else
 		{
 			DisableCollision(Comp);
+			Comp->SetCollisionProfileName(TEXT("NoCollision"));
+			Prop->SetActorEnableCollision(false);
+			UE_LOG(LogNightmareArt, Display,
+				TEXT("PROPLOC nocollision %s enabled=%d actorCollision=%d"),
+				MeshPath, (int32)Comp->GetCollisionEnabled(),
+				Prop->GetActorEnableCollision() ? 1 : 0);
 		}
+		UE_LOG(LogNightmareArt, Display, TEXT("PROPLOC static %s at (%.0f,%.0f,%.0f) size=(%.0fx%.0fx%.0f) origin=(%.0f,%.0f,%.0f)"), MeshPath, Loc.X, Loc.Y, SpawnLoc.Z, Mesh->GetBounds().BoxExtent.X*2, Mesh->GetBounds().BoxExtent.Y*2, Mesh->GetBounds().BoxExtent.Z*2, Mesh->GetBounds().Origin.X, Mesh->GetBounds().Origin.Y, Mesh->GetBounds().Origin.Z);
+		return true;
+	};
+
+	// Trace the real floor surface near a desired Z so props align
+	// to wall/floor by measured dimensions, not guessed GroundZ
+	// (PIE 2026-12-26 candelabra sunk / chest lost). Returns the
+	// upward-facing hit closest to DesiredZ, else DesiredZ.
+	auto TraceFloorZ = [&](const TCHAR* Label, float X, float Y,
+		float DesiredZ) -> float
+	{
+		TArray<FHitResult> Hits;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(NightmarePropFloor), false);
+		World->LineTraceMultiByChannel(Hits,
+			FVector(X, Y, DesiredZ + 700.0f),
+			FVector(X, Y, GroundZ - 80.0f), ECC_WorldStatic, Params);
+		float BestZ = DesiredZ;
+		float BestDelta = 1e9f;
+		FString BestActor;
+		for (const FHitResult& Hit : Hits)
+		{
+			if (Hit.ImpactNormal.Z < 0.7f) { continue; }
+			const float Delta = FMath::Abs(
+				static_cast<float>(Hit.ImpactPoint.Z) - DesiredZ);
+			if (Delta < BestDelta)
+			{
+				BestDelta = Delta;
+				BestZ = static_cast<float>(Hit.ImpactPoint.Z);
+				BestActor = Hit.GetActor() ? Hit.GetActor()->GetName() : TEXT("?");
+			}
+		}
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("FLOORTRACE %s xy=(%.0f,%.0f) desired=%.0f floor=%.0f delta=%.0f actor=%s hits=%d"),
+			Label, X, Y, DesiredZ, BestZ, BestDelta, *BestActor, Hits.Num());
+		return (BestDelta <= 220.0f) ? BestZ : DesiredZ;
+	};
+
+	// Movable physics prop (user 2026-12-25/26: Dekogon items
+	// must be pushable physics movable objects, mass is the
+	// parameter). Uses ANightmareDestructibleCrate as the generic
+	// physics-prop actor (static mesh component root -- the
+	// proven render path; box-root+attached mesh rendered
+	// nothing) with effectively infinite health, so these props
+	// shove/topple but do not break. Loc.Z is the resting surface.
+	auto SpawnPhysicsModel = [&](const TCHAR* MeshPath, const FVector& Loc,
+		float Yaw, float MassKg, const FName& Tag = TEXT("MovableProp")) -> bool
+	{
+		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
+		if (!Mesh)
+		{
+			UE_LOG(LogNightmareArt, Warning, TEXT("WESTERN MISSING %s"), MeshPath);
+			return false;
+		}
+		const FBoxSphereBounds B = Mesh->GetBounds();
+		const FVector SpawnLoc(Loc.X, Loc.Y,
+			Loc.Z - (B.Origin.Z - B.BoxExtent.Z) + 2.0f);
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride =
+			ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ANightmareDestructibleCrate* Prop =
+			World->SpawnActor<ANightmareDestructibleCrate>(
+				SpawnLoc, FRotator(0.0f, Yaw, 0.0f), P);
+		if (!Prop)
+		{
+			return false;
+		}
+		Prop->InitCrate(Mesh, 1.0f, 100000.0f, MassKg, Tag);
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("PROPLOC movable-physics %s at (%.0f,%.0f,%.0f) mass=%.0f size=(%.0fx%.0fx%.0f) origin=(%.0f,%.0f,%.0f)"),
+			MeshPath, Loc.X, Loc.Y, Loc.Z, MassKg,
+			B.BoxExtent.X * 2.0f, B.BoxExtent.Y * 2.0f, B.BoxExtent.Z * 2.0f,
+			B.Origin.X, B.Origin.Y, B.Origin.Z);
+		return true;
+	};
+
+	// Upright hexagonal coffin: SM_Coffin_01a is the flat lid
+	// (75x217x6cm probed 2026-12-26), 01b the open body
+	// (77x217x51). Both pivots sit on the BACK face (geometry
+	// local Z 0..depth, length local Y centred), so the lid pivot
+	// must sit a full body-depth in front of the body pivot or it
+	// ends up recessed inside the open body and the pair reads as
+	// a trough from the player view (PIE 2026-12-26). Roll -90
+	// stands local +Y up and faces local +Z (the opening/lid)
+	// toward -Y at yaw 0; LeanDeg tips the top back against its
+	// support. Loc is the ground contact point of the back-bottom
+	// edge. Blocking collision, not pushable physics (same honest
+	// tradeoff as SpawnPhysicsModel).
+	auto SpawnUprightCoffin = [&](const FVector& Loc, float Yaw, float LeanDeg) -> bool
+	{
+		UStaticMesh* Body = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/OldWest/VOL2/Meshes/SM_Coffin_01b.SM_Coffin_01b"));
+		UStaticMesh* Lid = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/OldWest/VOL2/Meshes/SM_Coffin_01a.SM_Coffin_01a"));
+		if (!Body || !Lid) { UE_LOG(LogNightmareArt, Warning, TEXT("WESTERN MISSING coffin body/lid")); return false; }
+		const FRotator Rot(0.0f, Yaw, -90.0f + LeanDeg);
+		const float HalfLen = Body->GetBounds().BoxExtent.Y;
+		const float Depth = Body->GetBounds().BoxExtent.Z * 2.0f;
+		const FVector LengthDir = Rot.RotateVector(FVector(0.0f, 1.0f, 0.0f));
+		const FVector BodyPivot = Loc + LengthDir * HalfLen + FVector(0.0f, 0.0f, 3.0f);
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ANightmareDestructibleCrate* Prop =
+			World->SpawnActor<ANightmareDestructibleCrate>(BodyPivot, Rot, P);
+		if (!Prop) return false;
+		// Pushable physics compound (PIE 2026-12-26: static
+		// upright coffins could not be interacted with).
+		Prop->InitCrate(Body, 1.0f, 100000.0f, 80.0f, TEXT("CoffinProp"));
+		Prop->AttachExtraMesh(Lid, FVector(0.0f, 0.0f, Depth));
+		Prop->SetStartStaticUntilShove();
+		UE_LOG(LogNightmareArt, Display, TEXT("PROPLOC upright coffin pushable mass=80 ground=(%.0f,%.0f,%.0f) yaw=%.0f lean=%.0f"),
+			Loc.X, Loc.Y, Loc.Z, Yaw, LeanDeg);
+		return true;
+	};
+
+	// Single lying coffin (proper body+lid) at the old trough
+	// spot south of the water tower, to test visual feel
+	// (2026-12-26). Mesh local axes already lie flat: width X
+	// 77, length Y 217, depth/opening Z 51 with pivot on the
+	// back face (Z 0..51), so identity rotation rests the back
+	// on the floor and the lid sits on top at +51 Z. The old
+	// pitch -90 turned the width vertical (sunk 38cm, opening
+	// sideways) and read as a trough. Pushable physics compound
+	// (body simulates, lid attached visual), 80kg.
+	auto SpawnLyingCoffin = [&](const FVector& Loc, float Yaw) -> bool
+	{
+		UStaticMesh* Body = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/OldWest/VOL2/Meshes/SM_Coffin_01b.SM_Coffin_01b"));
+		UStaticMesh* Lid = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/OldWest/VOL2/Meshes/SM_Coffin_01a.SM_Coffin_01a"));
+		if (!Body || !Lid) return false;
+		const FBoxSphereBounds B = Body->GetBounds();
+		const float Depth = B.BoxExtent.Z * 2.0f;
+		FActorSpawnParameters P;
+		P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ANightmareDestructibleCrate* Prop =
+			World->SpawnActor<ANightmareDestructibleCrate>(
+				FVector(Loc.X, Loc.Y, Loc.Z + 2.0f),
+				FRotator(0.0f, Yaw, 0.0f), P);
+		if (!Prop) return false;
+		Prop->InitCrate(Body, 1.0f, 100000.0f, 80.0f, TEXT("CoffinProp"));
+		Prop->AttachExtraMesh(Lid, FVector(0.0f, 0.0f, Depth));
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("PROPLOC lying coffin pushable mass=80 at=(%.0f,%.0f,%.0f) size=(%.0fx%.0fx%.0f) lidZ=+%.0f"),
+			Loc.X, Loc.Y, Loc.Z, B.BoxExtent.X * 2.0f,
+			B.BoxExtent.Y * 2.0f, Depth, Depth);
 		return true;
 	};
 
@@ -1003,7 +1158,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		auto FloorSpot = [](const TCHAR* Mat, float X, float Y, float W, float H, float Yaw)
 		{
 			return FDecalSpot{ Mat, FVector(X, Y, GroundZ + 40.0f),
-				FRotator(-90.0f, Yaw, 0.0f), FVector(140.0f, W, H) };
+				FRotator(0.0f, Yaw, -90.0f), FVector(140.0f, W, H) };
 		};
 		// Facades face south (-Y); project north into the wall (+Y).
 		// Facade planes (layout header): Hotel Y=-94, CommonHouse Y=270.
@@ -1094,7 +1249,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		auto FloorSpot = [](const TCHAR* Mat, float X, float Y, float W, float H, float Yaw)
 		{
 			return FDecalSpot{ Mat, FVector(X, Y, GroundZ + 40.0f),
-				FRotator(-90.0f, Yaw, 0.0f), FVector(140.0f, W, H) };
+				FRotator(0.0f, Yaw, -90.0f), FVector(140.0f, W, H) };
 		};
 		// Facade planes (layout header): Hotel Y=-94, CommonHouse Y=270.
 		// Porch posts sit at the bounds edge; main walls are recessed
@@ -1350,18 +1505,44 @@ void UNightmareArtSubsystem::ApplyArtPass()
 				++DoorsOpened;
 				continue;
 			}
-			if (!bIsMesh && Extent.X > 450.0f && Extent.Y > 450.0f && Extent.Z > 160.0f)
+			if (!bIsMesh)
 			{
-				// Whole-building collision volume: would seal the
-				// interior and the doorway. Mesh walls block instead.
+				// Any non-mesh prim in a building BP is an invisible
+				// collision volume (box/capsule). Mesh walls block
+				// instead. The old size threshold (>450x450x160)
+				// left smaller volumes alive -- PIE 2026-12-26 an
+				// invisible blocking cube stood in front of the
+				// player inside the Hotel.
 				DisableCollision(Prim);
 				++SealingVolumes;
+				UE_LOG(LogNightmareArt, Warning,
+					TEXT("WESTERN %s invisible collision volume off: %s extent=%s"),
+					Label, *Prim->GetName(), *Extent.ToCompactString());
 				continue;
 			}
-			if (IsPassThroughName(Name))
+			// Pass-through decor is classified by mesh asset name
+			// too, not only component name: pack BP components are
+			// often generic (StaticMeshComponent_N) while the mesh
+			// is SM_Rug_*; classifying by component name alone left
+			// the building's own carpet blocking, so its authored
+			// collision box formed an invisible step at the carpet
+			// edge -- walk-in blocked, jump-in and walk-out fine
+			// (PIE 2026-12-26).
+			FString MeshName;
+			if (UStaticMeshComponent* MeshComp = Cast<UStaticMeshComponent>(Prim))
+			{
+				if (UStaticMesh* Mesh = MeshComp->GetStaticMesh())
+				{
+					MeshName = Mesh->GetName().ToLower();
+				}
+			}
+			if (IsPassThroughName(Name) || IsPassThroughName(MeshName))
 			{
 				DisableCollision(Prim);
 				++PassThrough;
+				UE_LOG(LogNightmareArt, Display,
+					TEXT("WESTERN %s pass-through decor collision off: comp=%s mesh=%s extent=%s"),
+					Label, *Prim->GetName(), *MeshName, *Extent.ToCompactString());
 				continue;
 			}
 			// Entry corridor: 160cm outside the door to 420cm inside,
@@ -1405,6 +1586,21 @@ void UNightmareArtSubsystem::ApplyArtPass()
 				++StructuralEnabled;
 			}
 			EnableBlockingCollision(Prim, bIsMesh);
+			// Rug-edge diagnostic (PIE 2026-12-26): log every
+			// blocking prim overlapping the Hotel carpet area.
+			{
+				const FVector O = Prim->Bounds.Origin + AlignShift;
+				const FVector E = Prim->Bounds.BoxExtent;
+				if (O.X + E.X > -1450.0f && O.X - E.X < -750.0f
+					&& O.Y + E.Y > 250.0f && O.Y - E.Y < 1050.0f
+					&& O.Z + E.Z > 150.0f && O.Z - E.Z < 380.0f)
+				{
+					UE_LOG(LogNightmareArt, Display,
+						TEXT("RUGPRIM %s comp=%s mesh=%s origin=%s extent=%s"),
+						Label, *Prim->GetName(), *MeshName,
+						*O.ToCompactString(), *E.ToCompactString());
+				}
+			}
 		}
 
 		if (!bHasDoor)
@@ -1983,13 +2179,49 @@ void UNightmareArtSubsystem::ApplyArtPass()
 				FVector(18.0f, 18.0f, 118.0f), WoodDark);
 		}
 	}
-	// Water troughs by both rails.
+	// Horse water troughs by both hitching rails (hotel sign
+	// corner x=-1400, homestead sign corner x=+1400, street
+	// south side y=-1500). Hollow plank construction with the
+	// water surface below the rim and short legs, so it reads
+	// as a trough, not a solid coffin-like box (PIE 2026-12-26:
+	// the old solid 300x72x60 box + blue top slab was mistaken
+	// for a lying coffin at both sign corners).
 	for (const float RailCentreX : { -1400.0f, 1400.0f })
 	{
-		SpawnBox(FVector(RailCentreX, -1500.0f, GroundZ + 30.0f),
-			FVector(300.0f, 72.0f, 60.0f), WoodDark);
-		SpawnBox(FVector(RailCentreX, -1500.0f, GroundZ + 58.0f),
-			FVector(276.0f, 52.0f, 6.0f), FLinearColor(0.08f, 0.14f, 0.18f), false);
+		const float TY = -1500.0f;
+		// Long side planks (two stacked boards each side).
+		for (const float SideY : { -32.0f, 32.0f })
+		{
+			SpawnBox(FVector(RailCentreX, TY + SideY, GroundZ + 34.0f),
+				FVector(300.0f, 8.0f, 24.0f), WoodDark);
+			SpawnBox(FVector(RailCentreX, TY + SideY, GroundZ + 56.0f),
+				FVector(300.0f, 8.0f, 20.0f), WoodWallAlt);
+			// Rim rail on top edge.
+			SpawnBox(FVector(RailCentreX, TY + SideY, GroundZ + 68.0f),
+				FVector(308.0f, 14.0f, 6.0f), WoodDark, false);
+		}
+		// End planks.
+		for (const float EndX : { -146.0f, 146.0f })
+		{
+			SpawnBox(FVector(RailCentreX + EndX, TY, GroundZ + 45.0f),
+				FVector(8.0f, 56.0f, 44.0f), WoodDark);
+		}
+		// Bottom + water surface below rim (rim top +71, water +58).
+		SpawnBox(FVector(RailCentreX, TY, GroundZ + 24.0f),
+			FVector(284.0f, 56.0f, 6.0f), WoodDark, false);
+		SpawnBox(FVector(RailCentreX, TY, GroundZ + 58.0f),
+			FVector(282.0f, 54.0f, 4.0f), FLinearColor(0.10f, 0.18f, 0.22f), false);
+		// Legs.
+		for (const float LegX : { -132.0f, 132.0f })
+		{
+			for (const float LegY : { -26.0f, 26.0f })
+			{
+				SpawnBox(FVector(RailCentreX + LegX, TY + LegY, GroundZ + 11.0f),
+					FVector(14.0f, 14.0f, 22.0f), WoodDark);
+			}
+		}
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("PROPLOC horse trough hollow-plank at (%.0f,%.0f) by hitching rail"), RailCentreX, TY);
 	}
 
 	// ---- 8. Backyard facilities (north strip, behind the buildings) -------
@@ -2054,10 +2286,8 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		SpawnPrim(CylinderMesh, FVector(Tower.X, Tower.Y - 320.0f, GroundZ + 380.0f),
 			FVector(24.0f, 24.0f, 440.0f), IronDark,
 			FRotator::ZeroRotator, true);
-		SpawnBox(FVector(Tower.X, Tower.Y - 320.0f, GroundZ + 30.0f),
-			FVector(320.0f, 80.0f, 60.0f), WoodDark);
-		SpawnBox(FVector(Tower.X, Tower.Y - 320.0f, GroundZ + 58.0f),
-			FVector(296.0f, 60.0f, 6.0f), FLinearColor(0.08f, 0.14f, 0.18f), false);
+		// Trough removed 2026-12-26 PIE: read as a lying coffin/
+		// trough beside the upright coffin; user kept standing only.
 		// Ladder up the south face.
 		for (const float DX : { -32.0f, 32.0f })
 		{
@@ -2311,7 +2541,13 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	{
 		int32 DekogonPlaced = 0;
 		auto TryProp = [&](const TCHAR* Path, const FVector& Loc, float Yaw, bool bBlock) {
-			if (SpawnModel(Path, Loc, 1.0f, Yaw, bBlock)) { ++DekogonPlaced; }
+			const bool bHeavy = FCString::Strstr(Path, TEXT("Outhouse")) != nullptr;
+			if (bHeavy ? SpawnModel(Path, Loc, 1.0f, Yaw, bBlock)
+				: SpawnPhysicsModel(Path, Loc, Yaw,
+				FCString::Strstr(Path, TEXT("Bench")) ? 25.0f
+				: FCString::Strstr(Path, TEXT("Barrels")) ? 25.0f
+				: FCString::Strstr(Path, TEXT("Crate")) ? 18.0f
+				: 10.0f)) { ++DekogonPlaced; }
 		};
 		TryProp(TEXT("/Game/OldWest/VOL5/Meshes/SM_Outhouse_01a.SM_Outhouse_01a"),
 			FVector(-1780.0f, 2280.0f, GroundZ), 180.0f, true);
@@ -2331,7 +2567,245 @@ void UNightmareArtSubsystem::ApplyArtPass()
 			TEXT("WESTERN deko backyard props placed=%d"), DekogonPlaced);
 	}
 
+
+	// Dekogon small-batch sets (2026-12-25 user: small quantity,
+	// reasonable sets, interactive, perf first). Non-NN meshes only,
+	// ~16 props, blocking collision = interactive cover/loot visual.
+	// Cart/coffin in VOL2, not imported - pending user add.
+	{
+		int32 SetPlaced = 0;
+		auto TrySet = [&](const TCHAR* Path, const FVector& Loc, float Yaw, bool bBlock) {
+			const bool bStatic = FCString::Strstr(Path, TEXT("Rug")) || FCString::Strstr(Path, TEXT("Piano"))
+				|| FCString::Strstr(Path, TEXT("Stove")) || FCString::Strstr(Path, TEXT("Candles_01a"));
+			if (bStatic ? SpawnModel(Path, Loc, 1.0f, Yaw, bBlock)
+				: SpawnPhysicsModel(Path, Loc, Yaw,
+				FCString::Strstr(Path, TEXT("Pokertable")) ? 60.0f
+				: FCString::Strstr(Path, TEXT("Table")) ? 40.0f
+				: FCString::Strstr(Path, TEXT("Armchair")) ? 35.0f
+				: FCString::Strstr(Path, TEXT("Chest")) ? 30.0f
+				: FCString::Strstr(Path, TEXT("Chair")) ? 12.0f
+				: FCString::Strstr(Path, TEXT("Candles_01a")) ? 15.0f
+				: FCString::Strstr(Path, TEXT("Candles")) ? 3.0f
+				: FCString::Strstr(Path, TEXT("Piano_01b")) ? 20.0f
+				: 25.0f,
+				FCString::Strstr(Path, TEXT("Chest")) ? FName(TEXT("ChestProp")) : FName(TEXT("MovableProp")))) { ++SetPlaced; }
+		};
+		// Hotel interior: poker table + 4 chairs set, piano, armchair, rug.
+		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Rug_01a.SM_Rug_01a"),
+			FVector(-1100.0f, 650.0f, GroundZ + 122.0f), 0.0f, false);
+		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Pokertable_01a.SM_Pokertable_01a"),
+			FVector(-1100.0f, 650.0f, GroundZ + 120.0f), 15.0f, true);
+		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Chair_04a.SM_Chair_04a"),
+			FVector(-1100.0f, 520.0f, GroundZ + 120.0f), 0.0f, true);
+		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Chair_05a.SM_Chair_05a"),
+			FVector(-1100.0f, 790.0f, GroundZ + 120.0f), 180.0f, true);
+		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Chair_04a.SM_Chair_04a"),
+			FVector(-1240.0f, 650.0f, GroundZ + 120.0f), 90.0f, true);
+		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Chair_05a.SM_Chair_05a"),
+			FVector(-960.0f, 650.0f, GroundZ + 120.0f), -90.0f, true);
+		// Piano cluster in the Hotel lobby's east-wall corner,
+		// clear of the bar counter (PIE 2026-12-26: at
+		// -1100,1240 it was embedded in the curved counter --
+		// "how do you do business"). Natural clutter principle
+		// (user 2026-12-26): lived-in spaces are order inside
+		// mess; props cluster with casual offsets/angles, not
+		// test-grid spacing -- just no interpenetration.
+		// Piano SM_Piano_01a 162x72x142, front local +Y
+		// (geometry Y -24..48 probed 2026-12-26); yaw 86 turns
+		// keys west into the lobby, back ~x=-314 with a casual
+		// gap to the east wall (footprint east edge -250),
+		// long axis along the wall at y~426, south of the bar
+		// and east of the poker set, door path (x=-1100) clear.
+		// Interior floor top is GroundZ+120 (grounded in the
+		// 2026-12-26 capture at the old spot; floor trace hits
+		// the mezzanine, so the measured value is used).
+		// Bench SM_Piano_01b (80x33x52) askew in front of the
+		// keys, offset north; table candlestick on the piano
+		// top (top Z = floor+142) near its north end.
+		// West-wall lobby cluster, clear of counter/pillar and
+		// the door path (PIE 2026-12-26: east-wall piano read as
+		// underground/hidden, only a fallen candlestick showed).
+		// Inside, behind the west window left of the door
+		// (user 2026-12-26, repeated): window wall x~-1473,
+		// piano back to the window at (-1350,980), keys east
+		// into the lobby (yaw 90, front local +Y -> +X), clear
+		// of the curved bar counter (north y~1280 embedded it)
+		// and the poker set (-1100,650).
+		// Piano back against the west window wall (wall x~-1473,
+		// piano back local -24 -> x=-1464, 9cm gap; was -1350
+		// leaving ~99cm). Bench centred in front of the keys
+		// (keys front x=-1392, bench centre -1320, ~45cm clear
+		// of the key slip), slight casual angle/offset.
+		// Yaw -90 (capture 2026-12-26: yaw +90 put the keys
+		// against the window and the flat back to the room;
+		// UE yaw +90 maps local +Y to -X, so -90 maps the
+		// front/keys to +X east into the lobby).
+		TrySet(TEXT("/Game/OldWest/VOL6/Meshes/SM_Piano_01a.SM_Piano_01a"),
+			FVector(-1440.0f, 980.0f, GroundZ + 120.0f), -90.0f, true);
+		TrySet(TEXT("/Game/OldWest/VOL6/Meshes/SM_Piano_01b.SM_Piano_01b"),
+			FVector(-1320.0f, 972.0f, GroundZ + 120.0f), 86.0f, true);
+		// Candlestick static on the piano top so it cannot fall
+		// to the rug and orphan the group.
+		if (SpawnModel(TEXT("/Game/OldWest/VOL6/Meshes/SM_Candles_01b.SM_Candles_01b"),
+			FVector(-1440.0f, 1055.0f, GroundZ + 262.0f), 1.0f, 20.0f, false))
+		{
+			++SetPlaced;
+		}
+		// Floor candelabra removed (user 2026-12-26); the small
+		// candlestick on the piano top above stays.
+		// Armchair joins the piano lobby cluster, angled
+		// casually toward the piano/poker area (natural
+		// clutter, not aligned); resting on the interior
+		// floor top GroundZ+120 like the piano set.
+		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Armchair_01a.SM_Armchair_01a"),
+			FVector(-1420.0f, 1180.0f, GroundZ + 120.0f), -128.0f, true);
+		// Table candlestick SM_Candles_01b (21x21x52) on the poker
+		// table top (table height 85cm probed).
+		TrySet(TEXT("/Game/OldWest/VOL6/Meshes/SM_Candles_01b.SM_Candles_01b"),
+			FVector(-1100.0f, 650.0f, GroundZ + 205.0f), 0.0f, false);
+		// CommonHouse interior: table + 2 chairs, stove, chest.
+		TrySet(TEXT("/Game/OldWest/VOL1/Meshes/SM_Table_01a.SM_Table_01a"),
+			FVector(1150.0f, 700.0f, GroundZ + 120.0f), 0.0f, true);
+		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Chair_04a.SM_Chair_04a"),
+			FVector(1150.0f, 590.0f, GroundZ + 120.0f), 0.0f, true);
+		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Chair_05a.SM_Chair_05a"),
+			FVector(1150.0f, 815.0f, GroundZ + 120.0f), 180.0f, true);
+		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Stove_01a.SM_Stove_01a"),
+			FVector(1650.0f, 950.0f, GroundZ + 120.0f), -90.0f, true);
+		// Closed chest SM_Chest_05c (66x104x69 probed 2026-12-26):
+		// 05a alone is the open body and 05b the lid; the open
+		// body's inner faces are backface-culled (material
+		// two_sided=False), which is why it read as an invisible
+		// frame and a small crate was substituted. 05c is the
+		// complete closed chest. Front is local +X (pivot at the
+		// +X face), yaw 90 faces it north into the room, long
+		// axis along the south wall. Pushable physics, 45kg.
+		// Three chests together on the house second floor so
+		// lighting cannot hide the judgement (user 2026-12-26).
+		// Floor slab traced near GroundZ+600 (house 2F); spacing 180cm
+		// clears the 66cm width at yaw 0 (long axis Y 104).
+		// House 2F floor top is 600 absolute (GroundZ+500):
+		// ground floor 220 + 380 storey. The old GroundZ+600
+		// (=700) floated the chests 100cm on an invisible
+		// support plate that also blocked the player (PIE
+		// 2026-12-26) -- plate removed, chests rest on the
+		// real floor collision, clustered naturally.
+		{
+			const FVector ChestSpots[] = {
+				FVector(1120.0f, 835.0f, GroundZ + 500.0f),
+				FVector(1215.0f, 868.0f, GroundZ + 500.0f),
+				FVector(1305.0f, 828.0f, GroundZ + 500.0f),
+			};
+			const float ChestYaws[] = { 8.0f, -14.0f, 22.0f };
+			for (int32 i = 0; i < 3; ++i)
+			{
+				TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Chest_05c.SM_Chest_05c"),
+					ChestSpots[i], ChestYaws[i], true);
+			}
+		}
+		// VOL2 real assets (user added 2026-12-25): cart front
+		// yard, coffin backyard. Heavy movable physics props.
+		if (SpawnPhysicsModel(TEXT("/Game/OldWest/VOL2/Meshes/SM_Cart_01a.SM_Cart_01a"),
+			FVector(700.0f, -550.0f, GroundZ), 25.0f, 180.0f, TEXT("CartProp"))) { ++SetPlaced; }
+		// Cart_Add omitted: overlapping physics boxes explode.
+		// Coffin leaning back against the water tower's east
+		// cross-braces (tower centre -2150,2075, east legs/brace
+		// plane x=-2000), hexagonal lid facing east into the yard.
+		if (SpawnUprightCoffin(FVector(-1935.0f, 2075.0f, GroundZ), 90.0f, 14.0f)) { ++SetPlaced; }
+		if (SpawnUprightCoffin(FVector(-1935.0f, 1920.0f, GroundZ), 90.0f, 10.0f)) { ++SetPlaced; }
+		if (SpawnUprightCoffin(FVector(-1935.0f, 2230.0f, GroundZ), 90.0f, 18.0f)) { ++SetPlaced; }
+		if (SpawnLyingCoffin(FVector(-1750.0f, 1850.0f, GroundZ), 20.0f)) { ++SetPlaced; }
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("WESTERN deko sets placed=%d (piano-cluster@hotel-west-window-1350,980 bench@-1185,965 lying-coffin@backyard-tower-se-1750,1850 chest05c-x3@house2f cart@700,-550 upright-coffin@-1935,2075)"),
+			SetPlaced);
+	}
+
+	// First destructible batch (2026-12-26): 10 wooden crates +
+	// 10 barrels, pushable + destructible (100hp = two default
+	// projectile hits), distributed over five explicit locations
+	// so one PIE session tests them all without restart; reduce
+	// counts after the test. Crate SM_Crate_01a (60x39x45
+	// probed) at 1.5x, barrel SM_Barrels_03a (65x71x81 probed)
+	// at 1.1x. Loc.Z is the resting surface.
+	{
+		struct FBatchSpot { const TCHAR* Where; float X; float Y; float ZOff = 0.0f; };
+		const FBatchSpot CrateSpots[] = {
+			{TEXT("hotel-porch"), -1680.0f, 330.0f, 82.0f},
+			{TEXT("hotel-porch"), -1680.0f, 970.0f, 82.0f},
+			{TEXT("hotel-sign"), -1420.0f, -300.0f},
+			{TEXT("hotel-sign"), -780.0f, -300.0f},
+			{TEXT("house-sign-clearing"), 760.0f, -60.0f},
+			{TEXT("house-sign-clearing"), 1540.0f, -60.0f},
+			{TEXT("house-living-room"), 720.0f, 920.0f, 120.0f},
+			{TEXT("house-living-room"), 720.0f, 760.0f, 120.0f},
+			{TEXT("street-cluster"), 940.0f, -1030.0f},
+			{TEXT("street-cluster"), 1080.0f, -880.0f},
+		};
+		const FBatchSpot BarrelSpots[] = {
+			{TEXT("hotel-porch"), -1560.0f, 300.0f, 82.0f},
+			{TEXT("hotel-porch"), -1560.0f, 1000.0f, 82.0f},
+			{TEXT("hotel-sign"), -1280.0f, -340.0f},
+			{TEXT("hotel-sign"), -920.0f, -340.0f},
+			{TEXT("house-sign-clearing"), 900.0f, -110.0f},
+			{TEXT("house-sign-clearing"), 1400.0f, -110.0f},
+			{TEXT("house-living-room"), 860.0f, 950.0f, 120.0f},
+			{TEXT("house-living-room"), 860.0f, 620.0f, 120.0f},
+			{TEXT("street-cluster"), 800.0f, -880.0f},
+			{TEXT("street-cluster"), 1220.0f, -1030.0f},
+		};
+		auto SpawnDestructible = [&](const TCHAR* MeshPath,
+			const FBatchSpot& Spot, float Scale, float MassKg,
+			const FName& Tag, float Yaw) -> bool
+		{
+			UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
+			if (!Mesh)
+			{
+				UE_LOG(LogNightmareArt, Warning,
+					TEXT("WESTERN MISSING destructible %s"), MeshPath);
+				return false;
+			}
+			const FBoxSphereBounds B = Mesh->GetBounds();
+			const FVector SpawnLoc(Spot.X, Spot.Y,
+				GroundZ + Spot.ZOff - (B.Origin.Z - B.BoxExtent.Z) * Scale + 2.0f);
+			FActorSpawnParameters P;
+			P.SpawnCollisionHandlingOverride =
+				ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			ANightmareDestructibleCrate* Prop =
+				World->SpawnActor<ANightmareDestructibleCrate>(
+					SpawnLoc, FRotator(0.0f, Yaw, 0.0f), P);
+			if (!Prop)
+			{
+				return false;
+			}
+			Prop->InitCrate(Mesh, Scale, 100.0f, MassKg, Tag);
+			UE_LOG(LogNightmareArt, Display,
+				TEXT("DESTRUCTIBLE %s %s at (%.0f,%.0f)"),
+				*Tag.ToString(), Spot.Where, Spot.X, Spot.Y);
+			return true;
+		};
+		int32 CratesPlaced = 0;
+		int32 BarrelsPlaced = 0;
+		for (int32 i = 0; i < UE_ARRAY_COUNT(CrateSpots); ++i)
+		{
+			if (SpawnDestructible(
+				TEXT("/Game/OldWest/VOL5/Meshes/SM_Crate_01a.SM_Crate_01a"),
+				CrateSpots[i], 1.5f, 6.0f, TEXT("PilotCrate"),
+				static_cast<float>(i * 23 % 70))) { ++CratesPlaced; }
+		}
+		for (int32 i = 0; i < UE_ARRAY_COUNT(BarrelSpots); ++i)
+		{
+			if (SpawnDestructible(
+				TEXT("/Game/OldWest/VOL5/Meshes/SM_Barrels_03a.SM_Barrels_03a"),
+				BarrelSpots[i], 1.1f, 10.0f, TEXT("PilotBarrel"),
+				static_cast<float>(i * 31 % 80))) { ++BarrelsPlaced; }
+		}
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("WESTERN destructible batch crates=%d barrels=%d (hotel-porch,hotel-sign,house-sign-clearing,house-living-room,street-cluster)"),
+			CratesPlaced, BarrelsPlaced);
+	}
+
 	// Backyard lanterns + warm pools so the strip reads in the fog.
+	SpawnLantern(FVector(-1720.0f, 2075.0f, GroundZ)); // lights the coffin face
 	SpawnLantern(FVector(-1650.0f, 1780.0f, GroundZ));
 	SpawnLantern(FVector(420.0f, 1780.0f, GroundZ));
 	SpawnLantern(FVector(1600.0f, 1720.0f, GroundZ));

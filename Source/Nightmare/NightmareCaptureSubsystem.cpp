@@ -29,9 +29,13 @@
 #include "NightmareFlowGameMode.h"
 #include "NightmareFlowPlayerController.h"
 #include "NightmareFailPopupWidget.h"
+#include "NightmareDestructibleCrate.h"
 #include "Blueprint/UserWidget.h"
+#include "Components/Button.h"
 #include "NightmareInventoryComponent.h"
 #include "NightmareItemInstance.h"
+#include "Engine/World.h"
+#include "Engine/OverlapResult.h"
 #include "Engine/PointLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -230,6 +234,8 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	bDispersed = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_DISPERSED")) == TEXT("1");
 	bStrafeShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_STRAFE")) == TEXT("1");
 	bPerfShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PERF")) == TEXT("1");
+	bCrateShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_CRATES")) == TEXT("1");
+	bPropShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PROPS")) == TEXT("1");
 	const FString RollOffsetText = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_ROLL_OFFSET"));
 	if (!RollOffsetText.IsEmpty())
 	{
@@ -282,6 +288,76 @@ TStatId UNightmareCaptureSubsystem::GetStatId() const
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UNightmareCaptureSubsystem, STATGROUP_Tickables);
 }
 
+
+
+// Temporary verification lighting (user suggestion 2026-12-26):
+// spawned only inside -NightmareCapture runs, destroyed right
+// after the shot, never present in gameplay/PIE. Captures using
+// it must be labelled capture-lit, not gameplay lighting.
+static APointLight* SpawnCaptureOnlyLight(UWorld* World, const FVector& At)
+{
+	APointLight* Light = World->SpawnActor<APointLight>(
+		At + FVector(0.0f, 0.0f, 260.0f), FRotator::ZeroRotator);
+	if (Light)
+	{
+		Light->Tags.Add(TEXT("CaptureOnlyLight"));
+		UPointLightComponent* C = Light->FindComponentByClass<UPointLightComponent>();
+		C->SetMobility(EComponentMobility::Movable);
+		C->SetIntensity(30000.0f);
+		C->SetAttenuationRadius(1800.0f);
+		C->SetCastShadows(false);
+		UE_LOG(LogNightmareCapture, Display,
+			TEXT("CAPTURELIGHT temporary capture-only light at %s (removed after shot, not gameplay)"),
+			*At.ToCompactString());
+	}
+	return Light;
+}
+
+void UNightmareCaptureSubsystem::CaptureSceneToFile(const FString& Path)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	UTextureRenderTarget2D* RenderTarget = NewObject<UTextureRenderTarget2D>(this);
+	RenderTarget->RenderTargetFormat = RTF_RGBA8;
+	RenderTarget->InitAutoFormat(1280, 720);
+	RenderTarget->UpdateResourceImmediate(true);
+	ASceneCapture2D* CaptureActor = World->SpawnActor<ASceneCapture2D>(
+		ASceneCapture2D::StaticClass(), CaptureLocation, CaptureRotation);
+	if (!CaptureActor)
+	{
+		return;
+	}
+	USceneCaptureComponent2D* CaptureComp = CaptureActor->GetCaptureComponent2D();
+	CaptureComp->TextureTarget = RenderTarget;
+	CaptureComp->CaptureSource = SCS_FinalColorLDR;
+	CaptureComp->ShowFlags.SetFog(false);
+	CaptureComp->bCaptureEveryFrame = false;
+	CaptureComp->bCaptureOnMovement = false;
+	CaptureComp->PostProcessBlendWeight = 1.0f;
+	CaptureComp->PostProcessSettings.bOverride_AutoExposureMethod = true;
+	CaptureComp->PostProcessSettings.AutoExposureMethod = AEM_Manual;
+	CaptureComp->PostProcessSettings.bOverride_AutoExposureBias = true;
+	CaptureComp->PostProcessSettings.AutoExposureBias = 2.8f;
+	CaptureComp->PostProcessSettings.bOverride_VignetteIntensity = true;
+	CaptureComp->PostProcessSettings.VignetteIntensity = 0.0f;
+	CaptureComp->PostProcessSettings.bOverride_FilmGrainIntensity = true;
+	CaptureComp->PostProcessSettings.FilmGrainIntensity = 0.0f;
+	APointLight* ShotLight = nullptr;
+	if (FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOLIGHT")) != TEXT("1"))
+	{
+		ShotLight = SpawnCaptureOnlyLight(World, CaptureLocation);
+	}
+	CaptureComp->CaptureScene();
+	if (ShotLight) { ShotLight->Destroy(); }
+	UKismetRenderingLibrary::ExportRenderTarget(World, RenderTarget,
+		FPaths::GetPath(Path), FPaths::GetCleanFilename(Path));
+	CaptureActor->Destroy();
+	UE_LOG(LogNightmareCapture, Display, TEXT("CRATECAP shot %s"), *Path);
+}
+
 void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 {
 	if (!bActive || (bCaptured && !bHudShotRequested))
@@ -289,6 +365,491 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 		return;
 	}
 	Elapsed += DeltaTime;
+	// Spawn capture-only light early so lighting updates before
+	// the shot; destroyed with the capture run, never gameplay.
+	// NIGHTMARE_CAPTURE_NOLIGHT=1 skips it for honest gameplay-
+	// lighting verification frames (labelled gameplay, not
+	// capture-lit).
+	static APointLight* EarlyCaptureLight = nullptr;
+	static bool bCaptureLightDecided = false;
+	if (!bCaptureLightDecided && GetWorld())
+	{
+		bCaptureLightDecided = true;
+		if (FPlatformMisc::GetEnvironmentVariable(
+				TEXT("NIGHTMARE_CAPTURE_NOLIGHT")) == TEXT("1"))
+		{
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("CAPTURELIGHT disabled (gameplay lighting frame)"));
+		}
+		else
+		{
+			EarlyCaptureLight = SpawnCaptureOnlyLight(GetWorld(), CaptureLocation);
+		}
+	}
+	if (bPropShot && GetWorld())
+	{
+		struct FPropTarget { const TCHAR* Name; const TCHAR* Tag; FVector Near; FVector Cam; FRotator Rot; FVector Shove; };
+		static const FPropTarget Targets[] = {
+			{TEXT("crate"), TEXT("PilotCrate"), FVector(940,-1030,100), FVector(940,-1370,380), FRotator(-22,90,0), FVector(1,0,0)},
+			{TEXT("barrel"), TEXT("PilotBarrel"), FVector(1220,-1030,100), FVector(1220,-1370,380), FRotator(-22,90,0), FVector(1,0,0)},
+			{TEXT("cart"), TEXT("CartProp"), FVector(700,-550,100), FVector(700,-1080,480), FRotator(-24,90,0), FVector(1,0,0)},
+			{TEXT("coffin_lying"), TEXT("CoffinProp"), FVector(-1750,1850,100), FVector(-1320,1850,460), FRotator(-30,180,0), FVector(1,0,0)},
+			{TEXT("coffin_upright"), TEXT("CoffinProp"), FVector(-1935,2075,100), FVector(-1520,2075,420), FRotator(-20,180,0), FVector(1,0,0)},
+			{TEXT("chest"), TEXT("ChestProp"), FVector(1215,868,600), FVector(1215,470,860), FRotator(-32,90,0), FVector(0,-1,0)},
+			{TEXT("piano"), TEXT(""), FVector(-1350,980,220), FVector(-700,980,500), FRotator(-24,180,0), FVector::ZeroVector},
+		};
+		const int32 NumTargets = UE_ARRAY_COUNT(Targets);
+		auto PropPath = [this](const FString& Suffix) {
+			FString Path = CapturePath; Path.RemoveFromEnd(TEXT(".png"));
+			return Path + Suffix + TEXT(".png");
+		};
+		auto FindTarget = [this](const FPropTarget& T) -> ANightmareDestructibleCrate* {
+			ANightmareDestructibleCrate* Best = nullptr; float BestD = MAX_FLT;
+			for (TActorIterator<ANightmareDestructibleCrate> It(GetWorld()); It; ++It)
+			{
+				if (!It->ActorHasTag(FName(T.Tag))) { continue; }
+				const float D = FVector::Dist(It->GetActorLocation(), T.Near);
+				if (D < BestD) { BestD = D; Best = *It; }
+			}
+			return Best;
+		};
+		if (bWalkActive)
+		{
+			if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+			{
+				if (APawn* Pawn = PC->GetPawn())
+				{
+					Pawn->AddMovementInput(WalkDir, 1.0f);
+				}
+			}
+		}
+		if (Elapsed >= CaptureDelay && Elapsed >= PropStageAt)
+		{
+			if (!bPropLightReady
+				&& FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOLIGHT")) != TEXT("1"))
+			{
+				// Spawn verification light a beat before the shot
+				// so lighting actually updates (same-frame light
+				// rendered dark, 2026-12-26).
+				if (PropStage < NumTargets * 2)
+				{
+					CaptureLocation = Targets[PropStage / 2].Cam;
+				}
+				SpawnCaptureOnlyLight(GetWorld(), CaptureLocation);
+				bPropLightReady = true;
+				PropStageAt = Elapsed + 0.5f;
+				return;
+			}
+			bPropLightReady = false;
+			if (PropStage < NumTargets * 2)
+			{
+				const FPropTarget& T = Targets[PropStage / 2];
+				CaptureLocation = T.Cam; CaptureRotation = T.Rot;
+				ANightmareDestructibleCrate* Target =
+					FCString::Strlen(T.Tag) ? FindTarget(T) : nullptr;
+				if ((PropStage % 2) == 0)
+				{
+					PropStartLoc = Target ? Target->GetActorLocation() : T.Near;
+					UE_LOG(LogNightmareCapture, Display,
+						TEXT("PROPCAP %s before at %s mass=%.0f"),
+						T.Name, *PropStartLoc.ToCompactString(),
+						Target ? Target->GetMassKg() : 0.0f);
+					CaptureSceneToFile(PropPath(FString::Printf(TEXT("_%s_1_before"), T.Name)));
+					if (Target && !T.Shove.IsNearlyZero())
+					{
+						Target->ApplyPlayerShove(T.Shove);
+					}
+					PropStageAt = Elapsed + 1.6f;
+				}
+				else
+				{
+					const FVector Now = Target ? Target->GetActorLocation() : T.Near;
+					UE_LOG(LogNightmareCapture, Display,
+						TEXT("PROPCAP %s after at %s displacement=%.0fcm"),
+						T.Name, *Now.ToCompactString(),
+						FVector::Dist2D(Now, PropStartLoc));
+					CaptureSceneToFile(PropPath(FString::Printf(TEXT("_%s_2_after"), T.Name)));
+					PropStageAt = Elapsed + 0.3f;
+				}
+				++PropStage;
+				return;
+			}
+			if (PropStage == NumTargets * 2 && !bWalkStarted)
+			{
+				bWalkStarted = true;
+				if (ANightmareFlowGameMode* FlowGM = Cast<ANightmareFlowGameMode>(GetWorld()->GetAuthGameMode()))
+				{
+					if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+					{
+						FlowGM->StartGameplay(PC);
+					}
+				}
+				PropStageAt = Elapsed + 1.5f;
+				return;
+			}
+			if (PropStage == NumTargets * 2)
+			{
+				// Walk-through: former invisible chest plate area
+				// (x820-1580,y740-960,z~695) must not block.
+				if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+				{
+					if (APawn* Pawn = PC->GetPawn())
+					{
+						Pawn->SetActorLocation(FVector(850,760,700), false, nullptr,
+							ETeleportType::TeleportPhysics);
+						WalkStartLoc = Pawn->GetActorLocation();
+						bWalkActive = true;
+						UE_LOG(LogNightmareCapture, Display,
+							TEXT("PROPCAP walkthrough start %s"), *WalkStartLoc.ToCompactString());
+					}
+				}
+				++PropStage;
+				PropStageAt = Elapsed + 3.0f;
+				return;
+			}
+			bWalkActive = false;
+			FVector WalkEnd = WalkStartLoc;
+			if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+			{
+				if (APawn* Pawn = PC->GetPawn()) { WalkEnd = Pawn->GetActorLocation(); }
+			}
+			if (PropStage == NumTargets * 2 + 1)
+			{
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("PROPCAP walkthrough end %s displacement=%.0fcm"),
+					*WalkEnd.ToCompactString(), FVector::Dist2D(WalkEnd, WalkStartLoc));
+				CaptureLocation = FVector(1215,470,860);
+				CaptureRotation = FRotator(-32,90,0);
+				CaptureSceneToFile(PropPath(TEXT("_walkthrough")));
+				// Rug walk-in: Hotel carpet edge blocked walking in
+				// (jump-in / walk-out fine, PIE 2026-12-26). Start
+				// west of the rug (-1272 edge) on the interior
+				// floor (top 220, capsule centre ~308) at y=450,
+				// south of the poker chairs, and walk east across
+				// the whole rug (east edge -928).
+				// Diagnose the invisible edge: down-traces across
+				// the rug west edge and east-traces at capsule
+				// heights, logging every hit actor/component.
+				for (float TX : {-1450.0f, -1350.0f, -1280.0f, -1200.0f, -1100.0f, -1000.0f})
+				{
+					TArray<FHitResult> Hits;
+					FCollisionQueryParams QP(SCENE_QUERY_STAT(RugDiag), false);
+					GetWorld()->LineTraceMultiByChannel(Hits,
+						FVector(TX, 450, 700), FVector(TX, 450, 0),
+						ECC_WorldStatic, QP);
+					for (const FHitResult& H : Hits)
+					{
+						UE_LOG(LogNightmareCapture, Display,
+							TEXT("RUGDIAG down x=%.0f hit z=%.0f actor=%s comp=%s"),
+							TX, H.ImpactPoint.Z,
+							H.GetActor() ? *H.GetActor()->GetName() : TEXT("?"),
+							H.GetComponent() ? *H.GetComponent()->GetName() : TEXT("?"));
+					}
+				}
+				for (float TZ : {240.0f, 280.0f, 320.0f, 380.0f})
+				{
+					TArray<FHitResult> Hits;
+					FCollisionQueryParams QP(SCENE_QUERY_STAT(RugDiag), false);
+					GetWorld()->LineTraceMultiByChannel(Hits,
+						FVector(-1500, 450, TZ), FVector(-700, 450, TZ),
+						ECC_WorldStatic, QP);
+					for (const FHitResult& H : Hits)
+					{
+						UE_LOG(LogNightmareCapture, Display,
+							TEXT("RUGDIAG east z=%.0f hit x=%.0f actor=%s comp=%s"),
+							TZ, H.ImpactPoint.X,
+							H.GetActor() ? *H.GetActor()->GetName() : TEXT("?"),
+							H.GetComponent() ? *H.GetComponent()->GetName() : TEXT("?"));
+					}
+				}
+				// Perimeter sweep (PIE 2026-12-26: carpet blocked on
+				// all four sides, only a small entry): probe both
+				// carpet rectangles (building striped carpet and
+				// the SM_Rug_01a prop under the poker set) at
+				// capsule-lower height and log every overlapping
+				// prim with its mesh name, so frame/border
+				// collision can be identified, not guessed.
+				{
+					TArray<FVector> Probe;
+					for (float PX = -1650.0f; PX <= -1000.0f; PX += 130.0f)
+					{
+						Probe.Add(FVector(PX, 60, 270));
+						Probe.Add(FVector(PX, 480, 270));
+					}
+					for (float PY = 60.0f; PY <= 480.0f; PY += 105.0f)
+					{
+						Probe.Add(FVector(-1650, PY, 270));
+						Probe.Add(FVector(-1030, PY, 270));
+					}
+					for (float PX = -1300.0f; PX <= -900.0f; PX += 100.0f)
+					{
+						Probe.Add(FVector(PX, 370, 270));
+						Probe.Add(FVector(PX, 930, 270));
+					}
+					for (float PY = 370.0f; PY <= 930.0f; PY += 112.0f)
+					{
+						Probe.Add(FVector(-1300, PY, 270));
+						Probe.Add(FVector(-900, PY, 270));
+					}
+					TSet<FString> Seen;
+					for (const FVector& C : Probe)
+					{
+						TArray<FOverlapResult> Overlaps;
+						FCollisionQueryParams QP(SCENE_QUERY_STAT(RugDiag), false);
+						GetWorld()->OverlapMultiByObjectType(Overlaps, C, FQuat::Identity,
+							FCollisionObjectQueryParams::AllObjects,
+							FCollisionShape::MakeSphere(45.0f), QP);
+						for (const FOverlapResult& O : Overlaps)
+						{
+							FString MeshName = TEXT("-");
+							if (UStaticMeshComponent* SMC = Cast<UStaticMeshComponent>(O.GetComponent()))
+							{
+								if (UStaticMesh* M = SMC->GetStaticMesh()) { MeshName = M->GetName(); }
+							}
+							const FString Key = FString::Printf(TEXT("%s/%s/%s"),
+								O.GetActor() ? *O.GetActor()->GetName() : TEXT("?"),
+								O.GetComponent() ? *O.GetComponent()->GetName() : TEXT("?"),
+								*MeshName);
+							if (Seen.Contains(Key)) { continue; }
+							Seen.Add(Key);
+							UE_LOG(LogNightmareCapture, Display,
+								TEXT("RUGDIAG perimeter at %s actor=%s comp=%s mesh=%s"),
+								*C.ToCompactString(),
+								O.GetActor() ? *O.GetActor()->GetName() : TEXT("?"),
+								O.GetComponent() ? *O.GetComponent()->GetName() : TEXT("?"),
+								*MeshName);
+						}
+					}
+				}
+				if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+				{
+					if (APawn* Pawn = PC->GetPawn())
+					{
+						Pawn->SetActorLocation(FVector(-1450,300,320), false, nullptr,
+							ETeleportType::TeleportPhysics);
+						WalkStartLoc = Pawn->GetActorLocation();
+						WalkDir = FVector(1,0,0);
+						bWalkActive = true;
+						UE_LOG(LogNightmareCapture, Display,
+							TEXT("PROPCAP rugwalk start %s"), *WalkStartLoc.ToCompactString());
+					}
+				}
+				CaptureLocation = FVector(-1100,120,520);
+				CaptureRotation = FRotator(-32,90,0);
+				CaptureSceneToFile(PropPath(TEXT("_rugwalk_1_before")));
+				++PropStage;
+				PropStageAt = Elapsed + 7.0f;
+				return;
+			}
+			if (PropStage == NumTargets * 2 + 2)
+			{
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("PROPCAP rugwalk end %s displacement=%.0fcm crossedEastEdge=%s"),
+					*WalkEnd.ToCompactString(), FVector::Dist2D(WalkEnd, WalkStartLoc),
+					WalkEnd.X > -928.0f ? TEXT("yes") : TEXT("NO"));
+				CaptureLocation = FVector(-1100,120,520);
+				CaptureRotation = FRotator(-32,90,0);
+				CaptureSceneToFile(PropPath(TEXT("_rugwalk_2_after")));
+				// South-edge walk-in (the reported direction):
+				// start south of the rug (south edge y=395) at
+				// x=-1020 and walk north onto it.
+				if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+				{
+					if (APawn* Pawn = PC->GetPawn())
+					{
+						Pawn->SetActorLocation(FVector(-1150,250,320), false, nullptr,
+							ETeleportType::TeleportPhysics);
+						WalkStartLoc = Pawn->GetActorLocation();
+						WalkDir = FVector(0,1,0);
+						bWalkActive = true;
+						UE_LOG(LogNightmareCapture, Display,
+							TEXT("PROPCAP rugwalk-south start %s"), *WalkStartLoc.ToCompactString());
+					}
+				}
+				++PropStage;
+				PropStageAt = Elapsed + 7.0f;
+				return;
+			}
+			if (PropStage == NumTargets * 2 + 3)
+			{
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("PROPCAP rugwalk-south end %s displacement=%.0fcm crossedSouthEdge=%s"),
+					*WalkEnd.ToCompactString(), FVector::Dist2D(WalkEnd, WalkStartLoc),
+					WalkEnd.Y > 550.0f ? TEXT("yes") : TEXT("NO"));
+				CaptureLocation = FVector(-1100,120,520);
+				CaptureRotation = FRotator(-32,90,0);
+				CaptureSceneToFile(PropPath(TEXT("_rugwalk_3_south")));
+			}
+			// Four-side walk-in (PIE 2026-12-26: carpet blocked
+			// on all four sides, only a small entry). Lanes sit
+			// in the gaps between poker chairs; each leg starts
+			// outside the rug prop (x -1272..-928, y 395..905)
+			// and must cross its edge toward the centre.
+			struct FRugLeg { const TCHAR* Name; FVector Start; FVector Dir; };
+			static const FRugLeg RugLegs[] = {
+				{ TEXT("south"), FVector(-1180,250,320), FVector(0,1,0) },
+				{ TEXT("north"), FVector(-1180,1050,320), FVector(0,-1,0) },
+				{ TEXT("west"), FVector(-1450,580,320), FVector(1,0,0) },
+				{ TEXT("east"), FVector(-750,720,320), FVector(-1,0,0) },
+			};
+			const int32 LegIndex = PropStage - (NumTargets * 2 + 3);
+			if (LegIndex >= 0 && LegIndex < 4)
+			{
+				if (LegIndex > 0)
+				{
+					UE_LOG(LogNightmareCapture, Display,
+						TEXT("PROPCAP rug4 %s end %s displacement=%.0fcm"),
+						RugLegs[LegIndex - 1].Name,
+						*WalkEnd.ToCompactString(),
+						FVector::Dist2D(WalkEnd, WalkStartLoc));
+					CaptureLocation = FVector(-1100,120,520);
+					CaptureRotation = FRotator(-32,90,0);
+					CaptureSceneToFile(PropPath(*FString::Printf(
+						TEXT("_rug4_%s"), RugLegs[LegIndex - 1].Name)));
+				}
+				if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+				{
+					if (APawn* Pawn = PC->GetPawn())
+					{
+						Pawn->SetActorLocation(RugLegs[LegIndex].Start, false, nullptr,
+							ETeleportType::TeleportPhysics);
+						WalkStartLoc = Pawn->GetActorLocation();
+						WalkDir = RugLegs[LegIndex].Dir;
+						bWalkActive = true;
+						UE_LOG(LogNightmareCapture, Display,
+							TEXT("PROPCAP rug4 %s start %s"),
+							RugLegs[LegIndex].Name, *WalkStartLoc.ToCompactString());
+					}
+				}
+				++PropStage;
+				PropStageAt = Elapsed + 5.0f;
+				return;
+			}
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("PROPCAP rug4 east end %s displacement=%.0fcm"),
+				*WalkEnd.ToCompactString(), FVector::Dist2D(WalkEnd, WalkStartLoc));
+			CaptureLocation = FVector(-1100,120,520);
+			CaptureRotation = FRotator(-32,90,0);
+			CaptureSceneToFile(PropPath(TEXT("_rug4_east")));
+			UE_LOG(LogNightmareCapture, Display, TEXT("PROPCAP sequence done"));
+			bActive = false;
+			UKismetSystemLibrary::QuitGame(GetWorld(), nullptr,
+				EQuitPreference::Quit, false);
+			return;
+		}
+		if (Elapsed < CaptureDelay) { return; }
+		return;
+	}
+	if (bCrateShot && GetWorld())
+	{
+		// Pilot crate sequence: before -> impulse push -> break.
+		auto CratePath = [this](const TCHAR* Suffix) {
+			FString Path = CapturePath;
+			Path.RemoveFromEnd(TEXT(".png"));
+			return Path + Suffix + TEXT(".png");
+		};
+		auto FindCrates = [this]() {
+			TArray<ANightmareDestructibleCrate*> Crates;
+			for (TActorIterator<ANightmareDestructibleCrate> It(GetWorld()); It; ++It)
+			{
+				Crates.Add(*It);
+			}
+			Crates.Sort([](const ANightmareDestructibleCrate& A,
+				const ANightmareDestructibleCrate& B) {
+				if (!FMath::IsNearlyEqual(A.GetActorLocation().Y, B.GetActorLocation().Y, 10.0f))
+				{
+					return A.GetActorLocation().Y < B.GetActorLocation().Y;
+				}
+				return A.GetActorLocation().X < B.GetActorLocation().X;
+			});
+			return Crates;
+		};
+		if (CrateStage == 0 && Elapsed >= CaptureDelay)
+		{
+			TArray<ANightmareDestructibleCrate*> Crates = FindCrates();
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("CRATECAP crates=%d"), Crates.Num());
+			CaptureSceneToFile(CratePath(TEXT("_1_before")));
+			ANightmareDestructibleCrate* Target = nullptr;
+			float TargetDist = MAX_FLT;
+			for (ANightmareDestructibleCrate* C : Crates)
+			{
+				if (!C->ActorHasTag(TEXT("PilotCrate"))) { continue; }
+				const float D = FVector::Dist2D(C->GetActorLocation(),
+					FVector(940.0f, -1030.0f, 0.0f));
+				if (D < TargetDist) { TargetDist = D; Target = C; }
+			}
+			if (Target)
+			{
+				CratePushStart = Target->GetActorLocation();
+				if (UStaticMeshComponent* C = Target->GetMeshComponent())
+				{
+					UE_LOG(LogNightmareCapture, Display,
+						TEXT("CRATECAP push simulating=%d sleeping=%d vel=%s"),
+						C->IsSimulatingPhysics() ? 1 : 0,
+						C->IsAnyRigidBodyAwake() ? 0 : 1,
+						*C->GetPhysicsLinearVelocity().ToCompactString());
+					C->WakeRigidBody();
+					C->SetPhysicsLinearVelocity(FVector(620.0f, 0.0f, 110.0f));
+					UE_LOG(LogNightmareCapture, Display,
+						TEXT("CRATECAP push vel after=%s"),
+						*C->GetPhysicsLinearVelocity().ToCompactString());
+				}
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("CRATECAP push impulse on crate at %s"),
+					*CratePushStart.ToCompactString());
+			}
+			CrateStage = 1;
+			CrateStageAt = Elapsed + 1.4f;
+		}
+		else if (CrateStage == 1 && Elapsed >= CrateStageAt)
+		{
+			TArray<ANightmareDestructibleCrate*> Crates = FindCrates();
+			// Log every crate position for the displacement ledger.
+			for (ANightmareDestructibleCrate* Crate : Crates)
+			{
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("CRATECAP crate now at %s"),
+					*Crate->GetActorLocation().ToCompactString());
+			}
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("CRATECAP push start %s"), *CratePushStart.ToCompactString());
+			CaptureSceneToFile(CratePath(TEXT("_2_pushed")));
+			ANightmareDestructibleCrate* BreakTarget = nullptr;
+			float BreakDist = MAX_FLT;
+			for (ANightmareDestructibleCrate* C : Crates)
+			{
+				if (!C->ActorHasTag(TEXT("PilotBarrel"))) { continue; }
+				const float D = FVector::Dist2D(C->GetActorLocation(),
+					FVector(1220.0f, -1030.0f, 0.0f));
+				if (D < BreakDist) { BreakDist = D; BreakTarget = C; }
+			}
+			if (BreakTarget)
+			{
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("CRATECAP break barrel at %s"),
+					*BreakTarget->GetActorLocation().ToCompactString());
+				BreakTarget->ApplyCrateDamage(999.0f,
+					FVector(420.0f, 0.0f, 80.0f));
+			}
+			CrateStage = 2;
+			CrateStageAt = Elapsed + 0.9f;
+		}
+		else if (CrateStage == 2 && Elapsed >= CrateStageAt)
+		{
+			CaptureSceneToFile(CratePath(TEXT("_3_broken")));
+			UE_LOG(LogNightmareCapture, Display, TEXT("CRATECAP sequence done"));
+			bActive = false;
+			UKismetSystemLibrary::QuitGame(GetWorld(), nullptr,
+				EQuitPreference::Quit, false);
+		}
+		if (CrateStage > 0 || Elapsed >= CaptureDelay)
+		{
+			return;
+		}
+		// Before the first shot, fall through so the NoFog
+		// work-light/sun setup below lights the sequence.
+	}
 	if (bMenuShot || bSettlementShot)
 	{
 		// Main-menu / settlement layout verification at arbitrary
@@ -313,6 +874,24 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 		if (!bMenuShotRequested && Elapsed >= 2.0f)
 		{
 			bMenuShotRequested = true;
+			// Capture-only: force the Start button's hover brush
+			// into its normal state so the highlight bar's wrap
+			// around the label is visible without a mouse.
+			if ((bMenuShot || bSettlementShot) && FPlatformMisc::GetEnvironmentVariable(
+					TEXT("NIGHTMARE_CAPTURE_MENU_HOVER")).Len() > 0)
+			{
+				for (TObjectIterator<UButton> It; It; ++It)
+				{
+					const FString HoverName = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_MENU_HOVER"));
+					if (It->GetName() == (HoverName == TEXT("1") ? TEXT("StartButton") : *HoverName))
+					{
+						FButtonStyle Style = It->GetStyle();
+						Style.Normal = Style.Hovered;
+						It->SetStyle(Style);
+						UE_LOG(LogNightmareCapture, Display, TEXT("MENUCAP hover forced on %s"), *It->GetName());
+					}
+				}
+			}
 			if (GEngine && GEngine->GameViewport)
 			{
 				FScreenshotRequest::RequestScreenshot(CapturePath, true, false);
@@ -720,6 +1299,20 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 	if (bNoFog && !bWorkLightsSpawned && Elapsed >= 0.5f && GetWorld())
 	{
 		bWorkLightsSpawned = true;
+		// Camera work light: overhead points leave porch/interior
+		// subjects black (verified 2026-12-26 round 4).
+		if (APointLight* CamLight = GetWorld()->SpawnActor<APointLight>(
+			APointLight::StaticClass(),
+			CaptureLocation + FVector(0.0f, 0.0f, 90.0f), FRotator::ZeroRotator))
+		{
+			if (UPointLightComponent* Light = Cast<UPointLightComponent>(CamLight->GetLightComponent()))
+			{
+				Light->SetLightColor(FLinearColor(1.0f, 0.95f, 0.85f));
+				Light->SetIntensity(90000.0f);
+				Light->SetAttenuationRadius(3600.0f);
+				Light->SetCastShadows(false);
+			}
+		}
 		for (float X = -3000.0f; X <= 3000.0f; X += 3000.0f)
 		{
 			for (float Y = -2500.0f; Y <= 1500.0f; Y += 2000.0f)
@@ -974,7 +1567,13 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 		CaptureComp->PostProcessSettings.bOverride_FilmGrainIntensity = true;
 		CaptureComp->PostProcessSettings.FilmGrainIntensity = 0.0f;
 	}
+	APointLight* ShotLight = nullptr;
+	if (FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOLIGHT")) != TEXT("1"))
+	{
+		ShotLight = SpawnCaptureOnlyLight(World, CaptureLocation);
+	}
 	CaptureComp->CaptureScene();
+	if (ShotLight) { ShotLight->Destroy(); }
 
 	UKismetRenderingLibrary::ExportRenderTarget(World, RenderTarget, FPaths::GetPath(CapturePath), FPaths::GetCleanFilename(CapturePath));
 	UE_LOG(LogNightmareCapture, Display, TEXT("CAPTURE DONE path=%s"), *CapturePath);

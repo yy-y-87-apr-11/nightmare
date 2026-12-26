@@ -38,6 +38,7 @@
 #include "NightmareProjectileActor.h"
 #include "NightmareAmmoComponent.h"
 #include "NightmareCompanionActor.h"
+#include "NightmareDestructibleCrate.h"
 #include "NightmareSfxSubsystem.h"
 #include "NightmareSkeletalAnim.h"
 #include "NightmareSpawnScheduler.h"
@@ -86,12 +87,24 @@ ANightmareDevCharacter::ANightmareDevCharacter()
 	GetCharacterMovement()->RotationRate = FRotator(0.0f, 540.0f, 0.0f);
 	GetCharacterMovement()->JumpZVelocity = 700.0f;
 	GetCharacterMovement()->AirControl = 0.35f;
+	// Pilot crates: walking into a physics crate shoves it.
+	GetCharacterMovement()->bEnablePhysicsInteraction = true;
+	GetCharacterMovement()->PushForceFactor = 7.0f;
+	GetCapsuleComponent()->SetNotifyRigidBodyCollision(true);
 
 	GetCapsuleComponent()->SetGenerateOverlapEvents(true);
 
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
 	CameraBoom->SetupAttachment(RootComponent);
 	CameraBoom->bUsePawnControlRotation = true;
+	// Slight follow looseness (2026-12-25 PIE: locked too stable).
+	// Rollback: bEnableCameraLag=false, bEnableCameraRotationLag=false
+	// (UE defaults; speeds below then inert).
+	CameraBoom->bEnableCameraLag = true;
+	CameraBoom->CameraLagSpeed = 8.0f;
+	CameraBoom->bEnableCameraRotationLag = true;
+	CameraBoom->CameraRotationLagSpeed = 12.0f;
+	CameraBoom->CameraLagMaxDistance = 60.0f;
 
 	FollowCamera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
 	FollowCamera->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
@@ -777,9 +790,30 @@ void ANightmareDevCharacter::SyncProjectileDefaultsFromBaselines()
 	}
 }
 
+void ANightmareDevCharacter::OnCapsuleHitProp(UPrimitiveComponent*,
+	AActor* OtherActor, UPrimitiveComponent*, FVector, const FHitResult& Hit)
+{
+	ANightmareDestructibleCrate* Prop = Cast<ANightmareDestructibleCrate>(OtherActor);
+	if (!Prop || !GetWorld()) { return; }
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (double* Last = PropShoveCooldown.Find(Prop))
+	{
+		if (Now - *Last < 0.45) { return; }
+	}
+	PropShoveCooldown.Add(Prop, Now);
+	FVector Dir = GetVelocity(); Dir.Z = 0.0f;
+	if (Dir.SizeSquared() < 400.0f)
+	{
+		Dir = Prop->GetActorLocation() - GetActorLocation(); Dir.Z = 0.0f;
+	}
+	Prop->ApplyPlayerShove(Dir);
+}
+
 void ANightmareDevCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+	GetCapsuleComponent()->OnComponentHit.AddDynamic(
+		this, &ANightmareDevCharacter::OnCapsuleHitProp);
 	if (bSkeletalVisual)
 	{
 		// Spawn must never show the bind/T pose: start the two-hand
