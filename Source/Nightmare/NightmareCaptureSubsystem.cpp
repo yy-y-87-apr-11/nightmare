@@ -41,6 +41,7 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/PointLightComponent.h"
 #include "NightmareItemSpawner.h"
+#include "NightmareEnemySpawner.h"
 #include "NightmareSceneLayout.h"
 #include "Camera/PlayerCameraManager.h"
 #include "TimerManager.h"
@@ -48,6 +49,7 @@
 #include "Components/SkyLightComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Engine/PostProcessVolume.h"
+#include "GameFramework/CharacterMovementComponent.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNightmareCapture, Log, All);
 
@@ -219,6 +221,7 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	bPickupRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PICKUPS")) == TEXT("1");
 	bAnimRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_ANIM")) == TEXT("1");
 	bCompanionRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_COMPANIONS")) == TEXT("1");
+	bRecoveryShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_COMPANION_RECOVERY")) == TEXT("1");
 	bWeaponRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_WEAPON")) == TEXT("1");
 	if (bWeaponRow) { bAnimRow = true; }
 	GaspCaptureMode = FCString::Atoi(*FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_GASP")));
@@ -740,6 +743,137 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 		if (Elapsed < CaptureDelay) { return; }
 		return;
 	}
+	if (bRecoveryShot && GetWorld())
+	{
+		// Bounds-recovery sequence: companion frozen outside the east
+		// fence (shot 1), then unfrozen so its own Tick recovery
+		// teleports it back to the leader formation (shot 2).
+		auto RecoveryPath = [this](const TCHAR* Suffix) {
+			FString Path = CapturePath;
+			Path.RemoveFromEnd(TEXT(".png"));
+			return Path + Suffix + TEXT(".png");
+		};
+		auto FindCompanion = [this]() -> ANightmareCompanionActor* {
+			for (TActorIterator<ANightmareCompanionActor> It(GetWorld()); It; ++It)
+			{
+				if (It->GetSlotIndex() == 1) { return *It; }
+			}
+			return nullptr;
+		};
+		if (RecoveryStage == 0 && Elapsed >= 1.0f)
+		{
+			ANightmareFlowGameMode* FlowGM =
+				Cast<ANightmareFlowGameMode>(GetWorld()->GetAuthGameMode());
+			APlayerController* PC = GetWorld()->GetFirstPlayerController();
+			if (FlowGM && PC)
+			{
+				FlowGM->SetCompanionCount(1);
+				FlowGM->StartGameplay(PC);
+				for (TActorIterator<ANightmareEnemySpawner> It(GetWorld()); It; ++It)
+				{
+					It->SetSpawningEnabled(false);
+				}
+				for (TActorIterator<ANightmareItemSpawner> It(GetWorld()); It; ++It)
+				{
+					It->SetSpawningEnabled(false);
+				}
+				if (APawn* Pawn = PC->GetPawn())
+				{
+					Pawn->SetActorLocation(FVector(0.0f, -950.0f, 190.0f),
+						false, nullptr, ETeleportType::TeleportPhysics);
+					Pawn->SetActorRotation(FRotator(0.0f, 90.0f, 0.0f));
+				}
+				if (ANightmareCompanionActor* Companion = FindCompanion())
+				{
+					// Frozen + MOVE_None: recovery must not fire
+					// before the outside shot, and gravity must not
+					// drop it through the missing outside ground.
+					Companion->SetGameplayFrozen(true);
+					if (UCharacterMovementComponent* Move = Companion->GetCharacterMovement())
+					{
+						Move->StopMovementImmediately();
+						Move->SetMovementMode(MOVE_None);
+					}
+					Companion->SetActorLocation(FVector(2950.0f, -950.0f, 190.0f),
+						false, nullptr, ETeleportType::TeleportPhysics);
+					Companion->SetActorRotation(FRotator(0.0f, 180.0f, 0.0f));
+					UE_LOG(LogNightmareCapture, Display,
+						TEXT("RECOVERYCAP placed outside loc=%s outside=%d recoveries=%d"),
+						*Companion->GetActorLocation().ToCompactString(),
+						ANightmareCompanionActor::IsOutsidePlayBounds(
+							Companion->GetActorLocation()) ? 1 : 0,
+						Companion->GetBoundsRecoveries());
+				}
+				// Capture-only work lights (this block returns before
+				// the generic NoFog work-light setup; without them
+				// both frames were near-black, companion invisible).
+				for (const FVector& LightLoc : {FVector(2950.0f, -950.0f, 560.0f),
+						FVector(80.0f, -1080.0f, 560.0f)})
+				{
+					if (APointLight* WorkLight = GetWorld()->SpawnActor<APointLight>(
+						APointLight::StaticClass(), LightLoc, FRotator::ZeroRotator))
+					{
+						WorkLight->Tags.Add(TEXT("CaptureOnlyLight"));
+						if (UPointLightComponent* Light =
+							Cast<UPointLightComponent>(WorkLight->GetLightComponent()))
+						{
+							Light->SetLightColor(FLinearColor(1.0f, 0.95f, 0.85f));
+							Light->SetIntensity(160000.0f);
+							Light->SetAttenuationRadius(2200.0f);
+							Light->SetCastShadows(false);
+						}
+					}
+				}
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("RECOVERYCAP capture-only work lights spawned (not gameplay)"));
+				RecoveryStage = 1;
+				RecoveryStageAt = Elapsed + 2.5f; // texture streaming settle
+			}
+		}
+		else if (RecoveryStage == 1 && Elapsed >= RecoveryStageAt)
+		{
+			CaptureLocation = FVector(2380.0f, -950.0f, 380.0f);
+			CaptureRotation = FRotator(-14.0f, 0.0f, 0.0f); // look east, fence + companion
+			CaptureSceneToFile(RecoveryPath(TEXT("_1_outside")));
+			if (ANightmareCompanionActor* Companion = FindCompanion())
+			{
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("RECOVERYCAP shot1 loc=%s recoveries=%d"),
+					*Companion->GetActorLocation().ToCompactString(),
+					Companion->GetBoundsRecoveries());
+				if (UCharacterMovementComponent* Move = Companion->GetCharacterMovement())
+				{
+					Move->SetMovementMode(MOVE_Walking);
+				}
+				Companion->SetGameplayFrozen(false);
+			}
+			RecoveryStage = 2;
+			// Short delay: at 1.2s the companion had already run
+			// 558cm north seeking a pickup, out of the formation frame.
+			RecoveryStageAt = Elapsed + 0.35f;
+		}
+		else if (RecoveryStage == 2 && Elapsed >= RecoveryStageAt)
+		{
+			CaptureLocation = FVector(60.0f, -1620.0f, 460.0f);
+			CaptureRotation = FRotator(-16.0f, 90.0f, 0.0f); // leader + formation
+			CaptureSceneToFile(RecoveryPath(TEXT("_2_recovered")));
+			if (ANightmareCompanionActor* Companion = FindCompanion())
+			{
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("RECOVERYCAP shot2 loc=%s outside=%d recoveries=%d behavior=%s"),
+					*Companion->GetActorLocation().ToCompactString(),
+					ANightmareCompanionActor::IsOutsidePlayBounds(
+						Companion->GetActorLocation()) ? 1 : 0,
+					Companion->GetBoundsRecoveries(),
+					*Companion->GetCurrentBehaviorName());
+			}
+			UE_LOG(LogNightmareCapture, Display, TEXT("RECOVERYCAP sequence done"));
+			bActive = false;
+			UKismetSystemLibrary::QuitGame(GetWorld(), nullptr,
+				EQuitPreference::Quit, false);
+		}
+		return;
+	}
 	if (bCrateShot && GetWorld())
 	{
 		// Pilot crate sequence: before -> impulse push -> break.
@@ -1057,6 +1191,43 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 		{
 			FlowGM->StartGameplay(PC);
 			bPerfSetup = true;
+			// Late-phase profile (2026-12-26): early PERFCAP read
+			// 12.8/13.8ms at 1536x864 Low while the user's late
+			// fullscreen frames were 27-37ms, so the early sample
+			// cannot split late cost. NIGHTMARE_CAPTURE_PERF_ELAPSED
+			// jumps the round clock (fog extinction, caps) and
+			// fills enemies/pickups to their late caps first.
+			const float PerfElapsed = FCString::Atof(
+				*FPlatformMisc::GetEnvironmentVariable(
+					TEXT("NIGHTMARE_CAPTURE_PERF_ELAPSED")));
+			if (PerfElapsed > 0.0f)
+			{
+				PerfPinElapsed = PerfElapsed;
+				FlowGM->DebugSetRoundElapsedAndApplyVisuals(PerfElapsed);
+				int32 Enemies = 0;
+				int32 Pickups = 0;
+				int32 EnemyCap = 0;
+				int32 AliveEnemies = 0;
+				int32 AlivePickups = 0;
+				for (TActorIterator<ANightmareEnemySpawner> It(ShotWorld); It; ++It)
+				{
+					EnemyCap += It->GetMaxAliveEnemies();
+					Enemies += It->SpawnSurgeBurst(
+						FMath::Max(0, It->GetMaxAliveEnemies()
+							- It->GetAliveEnemyCount()));
+					AliveEnemies += It->GetAliveEnemyCount();
+				}
+				for (TActorIterator<ANightmareItemSpawner> It(ShotWorld); It; ++It)
+				{
+					Pickups += It->SpawnRolledPickups(
+						FMath::Max(0, It->GetMaxAlivePickups()
+							- It->GetAlivePickupCount()));
+					AlivePickups += It->GetAlivePickupCount();
+				}
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("PERFCAP late elapsed=%.0f enemyCap=%d spawnedEnemies=%d aliveEnemies=%d spawnedPickups=%d alivePickups=%d"),
+					PerfElapsed, EnemyCap, Enemies, AliveEnemies, Pickups, AlivePickups);
+			}
 			// Freeze AI so the sample is render/scene load, not a
 			// fight; ticking pickups/spawners stay live.
 			for (TActorIterator<ANightmareCompanionActor> It(ShotWorld); It; ++It)
@@ -1065,8 +1236,35 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 			}
 			for (TActorIterator<ANightmareEnemyActor> It(ShotWorld); It; ++It)
 			{
-				It->SetGameplayFrozen(true);
+				// Anims keep running: paused anims understate the
+				// late skinning load the user actually pays.
+				It->SetGameplayFrozen(true, false);
 			}
+			// Fullscreen-equivalent profile (2026-12-26): the
+			// offscreen viewport caps at 888x500 so Low 67%
+			// renders 595x335, ~1/3 the user's fullscreen
+			// 1030x579 pixels, and -ExecCmds r.ScreenPercentage
+			// is overwritten by the perf preset at startup.
+			// NIGHTMARE_CAPTURE_SCREEN_PCT applies after the
+			// preset (116 => ~1030x580, fullscreen pixel count).
+			const float ScreenPct = FCString::Atof(
+				*FPlatformMisc::GetEnvironmentVariable(
+					TEXT("NIGHTMARE_CAPTURE_SCREEN_PCT")));
+			if (ScreenPct > 0.0f && GEngine)
+			{
+				GEngine->Exec(ShotWorld, *FString::Printf(
+					TEXT("r.ScreenPercentage %f"), ScreenPct));
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("PERFCAP screenPct=%.0f"), ScreenPct);
+			}
+			// Profiling must be uncapped: Low preset t.MaxFPS 60
+			// pins PERFCAP at 16.67ms and hides real headroom.
+			if (GEngine)
+			{
+				GEngine->Exec(ShotWorld, TEXT("t.MaxFPS 0"));
+			}
+			bPerfPan = FPlatformMisc::GetEnvironmentVariable(
+				TEXT("NIGHTMARE_CAPTURE_PERF_PAN")) == TEXT("1");
 			PerfPhaseStart = CaptureDelay;
 			if (APawn* Pawn = PC->GetPawn())
 			{
@@ -1083,6 +1281,13 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 		}
 		if (bPerfSetup && PC)
 		{
+			// Hold the late clock: at elapsed=292 the round would
+			// otherwise end (300s) mid-sample and swap in the
+			// settlement screen's load instead of late gameplay.
+			if (PerfPinElapsed > 0.0f && FlowGM)
+			{
+				FlowGM->DebugSetRoundElapsedSeconds(PerfPinElapsed);
+			}
 			// Pin viewpoint each tick (no input in offscreen session).
 			if (APawn* Pawn = PC->GetPawn())
 			{
@@ -1091,7 +1296,19 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 					: FVector(0.0f, 2050.0f, 190.0f);
 				Pawn->SetActorLocation(Pin, false, nullptr, ETeleportType::TeleportPhysics);
 			}
-			PC->SetControlRotation(FRotator(-4.0f, PerfPhase == 0 ? 90.0f : -90.0f, 0.0f));
+			// Moving-camera profile (2026-12-26): fullscreen-
+			// equivalent pixels (116% = 1031x580) with a static
+			// camera still read Frame ~14.9/GPU ~9.4ms vs the
+			// user's late fullscreen 30.8/29.6ms, so pixel count
+			// is not the gap. A static camera lets VSM shadow
+			// pages and volumetric-fog history cache; gameplay
+			// camera motion invalidates both every frame.
+			// NIGHTMARE_CAPTURE_PERF_PAN=1 sweeps yaw +-70deg.
+			const float BaseYaw = PerfPhase == 0 ? 90.0f : -90.0f;
+			const float PanYaw = bPerfPan
+				? BaseYaw + 70.0f * FMath::Sin(Elapsed * 0.9f)
+				: BaseYaw;
+			PC->SetControlRotation(FRotator(-4.0f, PanYaw, 0.0f));
 			if (Elapsed >= PerfPhaseStart)
 			{
 				PerfSamplesMs.Add(DeltaTime * 1000.0f);

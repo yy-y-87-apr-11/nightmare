@@ -448,10 +448,18 @@ void UNightmareArtSubsystem::ApplyArtPass()
 			return nullptr;
 		}
 		UStaticMeshComponent* Comp = A->GetStaticMeshComponent();
+		// AStaticMeshActor ships Static, and a Static root refuses
+		// the scale below: every prim stayed a 100cm cube, so the
+		// ground sheets never covered the level floor and PIE
+		// 2026-12-26 showed bare checkerboard tiles everywhere
+		// (user: all broken). Movable FIRST for the transform,
+		// Static after placement for the draw path (late PERFCAP:
+		// Draw thread 14.26ms = Frame, GPU only 8.06, 1351 draws).
 		Comp->SetMobility(EComponentMobility::Movable);
 		Comp->SetStaticMesh(Mesh);
 		Comp->SetMaterial(0, GetMaterial(Color));
 		A->SetActorScale3D(SizeCm / 100.0f);
+		Comp->SetMobility(EComponentMobility::Static);
 		Comp->SetVisibility(bVisible);
 		Comp->SetHiddenInGame(!bVisible);
 		// Perf (2026-12-23 profile: draw-thread bound, 831 draws):
@@ -460,7 +468,10 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		Comp->SetCastShadow(SizeCm.GetMax() > 260.0f);
 		Comp->bUseAsOccluder = false;
 		Comp->bAffectDistanceFieldLighting = false;
-		Comp->SetCachedMaxDrawDistance(22000.0f);
+		// Draw-call trim 2026-12-26 (late draws 1647-1725): small
+		// dressing culls at 50m, building-scale pieces stay.
+		Comp->SetCachedMaxDrawDistance(
+			SizeCm.GetMax() > 260.0f ? 22000.0f : 5000.0f);
 		if (bBlock)
 		{
 			EnableBlockingCollision(Comp, false);
@@ -507,12 +518,13 @@ void UNightmareArtSubsystem::ApplyArtPass()
 			return false;
 		}
 		UStaticMeshComponent* Comp = Prop->GetStaticMeshComponent();
-		Comp->SetMobility(EComponentMobility::Movable);
+		Comp->SetMobility(EComponentMobility::Movable); // scale below; see SpawnPrim
 		Comp->SetStaticMesh(Mesh);
 		Comp->SetVisibility(true);
 		Comp->bUseAsOccluder = false;
-		Comp->SetCachedMaxDrawDistance(30000.0f);
+		Comp->SetCachedMaxDrawDistance(8000.0f); // props, fog-capped
 		Prop->SetActorScale3D(FVector(Scale));
+		Comp->SetMobility(EComponentMobility::Static); // see SpawnPrim
 		if (bBlock)
 		{
 			EnableBlockingCollision(Comp, true);
@@ -721,6 +733,9 @@ void UNightmareArtSubsystem::ApplyArtPass()
 				Light->SetIntensity(Intensity);
 				Light->SetAttenuationRadius(Radius);
 				Light->SetCastShadows(false);
+				// Lanterns keep volumetric injection (mood), but
+				// cull past 70m: menu/far views skip the froxel work.
+				Light->MaxDrawDistance = 7000.0f;
 			}
 		}
 	};
@@ -1603,6 +1618,17 @@ void UNightmareArtSubsystem::ApplyArtPass()
 			}
 		}
 
+		// Placement is final: return prims/root to Static so the
+		// building leaves the dynamic draw path (late PERFCAP draw
+		// thread was the frame; see SpawnPrim).
+		for (UPrimitiveComponent* Prim : Prims)
+		{
+			Prim->SetMobility(EComponentMobility::Static);
+		}
+		if (USceneComponent* Root = Building->GetRootComponent())
+		{
+			Root->SetMobility(EComponentMobility::Static);
+		}
 		if (!bHasDoor)
 		{
 			UE_LOG(LogNightmareArt, Warning,
@@ -2517,16 +2543,50 @@ void UNightmareArtSubsystem::ApplyArtPass()
 					FRotator::ZeroRotator, false);
 			}
 		}
-		SpawnBox(FVector(1760.0f, 1920.0f, GroundZ + 32.0f),
-			FVector(124.0f, 72.0f, 64.0f), HayTan, true, FRotator(0.0f, 14.0f, 0.0f));
-		SpawnBox(FVector(1760.0f, 1920.0f, GroundZ + 94.0f),
-			FVector(112.0f, 66.0f, 60.0f), HayTan, true, FRotator(0.0f, -8.0f, 0.0f));
-		// Trough, crates, barrel and sack dressing.
-		SpawnBox(FVector(2280.0f, 1920.0f, GroundZ + 30.0f),
-			FVector(280.0f, 72.0f, 60.0f), WoodDark);
-		SpawnBox(FVector(2280.0f, 1920.0f, GroundZ + 58.0f),
-			FVector(256.0f, 52.0f, 6.0f), FLinearColor(0.08f, 0.14f, 0.18f), false);
-		SpawnCrate(FVector(2400.0f, 2050.0f, GroundZ), 20.0f, 88.0f);
+		// Grey-box bale stack removed (PIE 2026-12-26: pale stacked
+		// slabs in the stable corner). Dekogon crates clustered
+		// naturally at the west stall front, pushable physics.
+		SpawnPhysicsModel(TEXT("/Game/OldWest/VOL5/Meshes/SM_Crate_01a.SM_Crate_01a"),
+			FVector(1760.0f, 1920.0f, GroundZ), 14.0f, 18.0f);
+		SpawnPhysicsModel(TEXT("/Game/OldWest/VOL5/Meshes/SM_Crate_02a.SM_Crate_02a"),
+			FVector(1890.0f, 1975.0f, GroundZ), -21.0f, 15.0f);
+		SpawnPhysicsModel(TEXT("/Game/OldWest/VOL5/Meshes/SM_Crate_03a.SM_Crate_03a"),
+			FVector(1735.0f, 2060.0f, GroundZ), 37.0f, 12.0f);
+		// Hollow plank trough (same construction as the sign
+		// troughs), water below the rim -- not a solid grey box.
+		{
+			const float TX = 2280.0f, TY = 1920.0f;
+			for (const float SideY : { -32.0f, 32.0f })
+			{
+				SpawnBox(FVector(TX, TY + SideY, GroundZ + 34.0f),
+					FVector(280.0f, 8.0f, 24.0f), WoodDark);
+				SpawnBox(FVector(TX, TY + SideY, GroundZ + 56.0f),
+					FVector(280.0f, 8.0f, 20.0f), WoodWallAlt);
+				SpawnBox(FVector(TX, TY + SideY, GroundZ + 68.0f),
+					FVector(288.0f, 14.0f, 6.0f), WoodDark, false);
+			}
+			for (const float EndX : { -136.0f, 136.0f })
+			{
+				SpawnBox(FVector(TX + EndX, TY, GroundZ + 45.0f),
+					FVector(8.0f, 56.0f, 44.0f), WoodDark);
+			}
+			SpawnBox(FVector(TX, TY, GroundZ + 24.0f),
+				FVector(264.0f, 56.0f, 6.0f), WoodDark, false);
+			SpawnBox(FVector(TX, TY, GroundZ + 58.0f),
+				FVector(262.0f, 54.0f, 4.0f), FLinearColor(0.04f, 0.08f, 0.10f), false);
+			for (const float LegX : { -122.0f, 122.0f })
+			{
+				for (const float LegY : { -26.0f, 26.0f })
+				{
+					SpawnBox(FVector(TX + LegX, TY + LegY, GroundZ + 11.0f),
+						FVector(14.0f, 14.0f, 22.0f), WoodDark);
+				}
+			}
+			UE_LOG(LogNightmareArt, Display,
+				TEXT("PROPLOC stable trough hollow-plank at (%.0f,%.0f)"), TX, TY);
+		}
+		SpawnPhysicsModel(TEXT("/Game/OldWest/VOL5/Meshes/SM_Crate_01a.SM_Crate_01a"),
+			FVector(2400.0f, 2050.0f, GroundZ), 20.0f, 18.0f);
 		SpawnBarrel(FVector(1660.0f, 2050.0f, GroundZ), 45.0f);
 		if (!SpawnModel(TEXT("/Game/WesterTown/Models/Props/SM_Fabric_Sack_Set1.SM_Fabric_Sack_Set1"),
 				FVector(1660.0f, 2220.0f, GroundZ), 1.0f, 0.0f, true))

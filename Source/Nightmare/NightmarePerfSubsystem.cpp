@@ -111,16 +111,44 @@ TArray<TPair<FString, FString>> UNightmarePerfSubsystem::GetPresetValues(
 		return TPair<FString, FString>(Name, bUseLow ? Low : High);
 	};
 	return {
-		V(TEXT("r.ScreenPercentage"), TEXT("85"), TEXT("100"), bLow),
-		V(TEXT("r.VolumetricFog.GridPixelSize"), TEXT("16"), TEXT("8"), bLow),
-		V(TEXT("r.VolumetricFog.GridSizeZ"), TEXT("64"), TEXT("128"), bLow),
+		// 2026-12-26 fullscreen-equivalent profile: 116% on the
+		// 888x500 offscreen cap renders 1031x580 (the user's
+		// fullscreen Low pixel count) and late phase still read
+		// Frame 13-15/GPU ~9.4ms, pan camera included, fog/
+		// shadow/post all-off no gain -- scene passes are not
+		// the user's 30.8ms. Remaining gap is live-session
+		// present/post-at-output-res + vsync quantization
+		// (Input 107ms). Low buys headroom under the vsync
+		// interval instead: render scale 67->60, bloom off
+		// (post runs at output res), vsync off + 60fps cap
+		// so a frame over 16.7ms cannot lock to 33.3ms.
+		V(TEXT("r.ScreenPercentage"), TEXT("60"), TEXT("100"), bLow),
+		// 2026-12-26 denser-fog standalone: GPU 53/Frame 54ms,
+		// VRAM 3.19/3.93GB, 1797 draws. Froxel grid 24px/48z ->
+		// 32px/32z is ~0.375x the froxels; extinction/density
+		// (art direction) untouched, fog just gets coarser.
+		V(TEXT("r.VolumetricFog.GridPixelSize"), TEXT("64"), TEXT("8"), bLow),
+		V(TEXT("r.VolumetricFog.GridSizeZ"), TEXT("16"), TEXT("128"), bLow),
+		V(TEXT("r.VolumetricFog.HistoryWeight"), TEXT("0.95"), TEXT("0.9"), bLow),
 		V(TEXT("r.Lumen.Reflections.Allow"), TEXT("0"), TEXT("1"), bLow),
+		// 2026-12-26 second standalone launch (Editor still open):
+		// Frame 42-45/GPU 41-44ms at only 960x540-1152x648 render
+		// res, VRAM budget shrunk to 3.91GB by the Editor. Fog state
+		// does not persist across processes (extinction restarts at
+		// 4) and shader/PSO cache would make launch 2 faster, not
+		// slower; sustained GPU time is Editor contention + Lumen
+		// GI/VSM/fog cost. Low now drops Lumen diffuse indirect
+		// (SkyLight/moon/lanterns remain) and fog history
+		// supersampling, the two passes fog-heavy frames pay most.
+		V(TEXT("r.Lumen.DiffuseIndirect.Allow"), TEXT("0"), TEXT("1"), bLow),
+		V(TEXT("r.VolumetricFog.HistoryMissSupersampleCount"),
+			TEXT("1"), TEXT("4"), bLow),
 		V(TEXT("r.Lumen.ScreenProbeGather.DownsampleFactor"),
-			TEXT("16"), TEXT("8"), bLow),
+			TEXT("32"), TEXT("8"), bLow),
 		V(TEXT("r.Shadow.Virtual.MaxPhysicalPages"),
-			TEXT("2048"), TEXT("4096"), bLow),
-		V(TEXT("r.Shadow.MaxResolution"), TEXT("1024"), TEXT("2048"), bLow),
-		V(TEXT("r.BloomQuality"), TEXT("3"), TEXT("5"), bLow),
+			TEXT("1024"), TEXT("4096"), bLow),
+		V(TEXT("r.Shadow.MaxResolution"), TEXT("512"), TEXT("2048"), bLow),
+		V(TEXT("r.BloomQuality"), TEXT("0"), TEXT("5"), bLow),
 		V(TEXT("r.MotionBlurQuality"), TEXT("0"), TEXT("4"), bLow),
 		V(TEXT("r.DepthOfFieldQuality"), TEXT("0"), TEXT("2"), bLow),
 		// 2026-12-26 stat unit (RTX 3060 Laptop, Low already active):
@@ -130,11 +158,11 @@ TArray<TPair<FString, FString>> UNightmarePerfSubsystem::GetPresetValues(
 		// 1) VRAM headroom: texture pool 2000->1600MB (config value
 		//    is the High restore). Streaming may soften far textures
 		//    under pressure instead of spiking VRAM past budget.
-		V(TEXT("r.Streaming.PoolSize"), TEXT("1600"), TEXT("2000"), bLow),
+		V(TEXT("r.Streaming.PoolSize"), TEXT("900"), TEXT("2000"), bLow),
 		// 2) Draw/LOD: fog already hides the far field, so pull view
 		//    distance in 15% and bias skeletal LOD one step (small
 		//    on-screen characters) against the 1038-draw frame.
-		V(TEXT("r.ViewDistanceScale"), TEXT("0.85"), TEXT("1"), bLow),
+		V(TEXT("r.ViewDistanceScale"), TEXT("0.55"), TEXT("1"), bLow),
 		V(TEXT("r.SkeletalMeshLODBias"), TEXT("1"), TEXT("0"), bLow),
 		// 3) Post/translucency: Lumen reflections are already off on
 		//    Low, so SSR fallback gather is pure cost; halve the
@@ -142,6 +170,33 @@ TArray<TPair<FString, FString>> UNightmarePerfSubsystem::GetPresetValues(
 		V(TEXT("r.SSR.Quality"), TEXT("0"), TEXT("3"), bLow),
 		V(TEXT("r.TranslucencyLightingVolume.Dim"),
 			TEXT("32"), TEXT("64"), bLow),
+		// 2026-12-26 standalone 1080p: VRAM exhausted 3.03/3.03GB
+		// budget (Editor sharing VRAM), Frame 56.69/GPU 55.45ms.
+		// Cap pool to actual VRAM budget and bias streaming mips
+		// one step so textures soften instead of exhausting VRAM.
+		V(TEXT("r.Streaming.LimitPoolSizeToVRAM"),
+			TEXT("1"), TEXT("0"), bLow),
+		V(TEXT("r.Streaming.MipBias"), TEXT("2"), TEXT("0"), bLow),
+		// 2026-12-26 late phase still GPU 26-36 / Frame 27-37ms at
+		// 1030x579 render, draws 910-1656, while early PERFCAP at
+		// the same Low preset reads 12.8/13.8ms and volumetric fog
+		// off measured no faster (13.6/14.6, noise): the froxel
+		// grid is already 64px/16z, so fog is not the late cost
+		// and stays on (mood). Two fullscreen passes remain:
+		// 1) TSR upscaling 67%->100% every frame; FXAA is far
+		//    cheaper and fog hides the aliasing it leaves.
+		V(TEXT("r.AntiAliasingMethod"), TEXT("1"), TEXT("4"), bLow),
+		// 2) Lumen scene/surface-cache updates still run although
+		//    diffuse indirect and reflections are already off on
+		//    Low, i.e. Lumen contributes nothing visually there.
+		//    Method 0 is a visual no-op on Low and stops the
+		//    upkeep. Applies at startup; toggling Low->High in
+		//    console may need a restart to rebuild Lumen.
+		V(TEXT("r.DynamicGlobalIlluminationMethod"),
+			TEXT("0"), TEXT("1"), bLow),
+		V(TEXT("r.ReflectionMethod"), TEXT("0"), TEXT("1"), bLow),
+		V(TEXT("r.VSync"), TEXT("0"), TEXT("1"), bLow),
+		V(TEXT("t.MaxFPS"), TEXT("60"), TEXT("0"), bLow),
 	};
 }
 

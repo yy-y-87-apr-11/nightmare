@@ -67,6 +67,15 @@ ANightmarePickupActor::ANightmarePickupActor()
 	EffectGlow->SetIntensity(800.0f);
 	EffectGlow->SetAttenuationRadius(210.0f);
 	EffectGlow->SetCastShadows(false);
+	// Perf 2026-12-26 fullscreen phases: early Frame 11/GPU 10ms,
+	// mid/late fog Frame 36-38/GPU 35-37ms. Pickup count grows
+	// 12 -> 40 across the round and every point light injects into
+	// the volumetric fog froxel grid by default. The ground ring +
+	// label already mark the item; surface glow stays, fog
+	// injection goes. Distance-cull the light itself too (fog
+	// hides pickups well before 35m).
+	EffectGlow->VolumetricScatteringIntensity = 0.0f;
+	EffectGlow->MaxDrawDistance = 3500.0f;
 
 	GroundRing = CreateDefaultSubobject<UDecalComponent>(TEXT("GroundRing"));
 	GroundRing->SetupAttachment(SceneRoot);

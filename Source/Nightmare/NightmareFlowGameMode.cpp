@@ -244,7 +244,11 @@ void ANightmareFlowGameMode::DebugSetRoundElapsedSeconds(float NewElapsedSeconds
 void ANightmareFlowGameMode::DebugSetRoundElapsedAndApplyVisuals(float NewElapsedSeconds)
 {
 	DebugSetRoundElapsedSeconds(NewElapsedSeconds);
-	ApplyRoundVisuals(NightmareRound::TuningForElapsed(RoundElapsedSeconds));
+	// Full tuning, not visuals only: the late PERFCAP sim read the
+	// spawner cap right after this call and got the early cap (4)
+	// because ApplyRoundVisuals never pushes MaxAliveEnemies
+	// (2026-12-26: spawnedEnemies=1 at elapsed=240).
+	ApplyRoundTuning(NightmareRound::TuningForElapsed(RoundElapsedSeconds), true);
 }
 
 void ANightmareFlowGameMode::HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer)

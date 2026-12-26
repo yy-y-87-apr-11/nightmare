@@ -9,7 +9,14 @@ param(
     [int]$ResY = 1080,
     [double]$Delay = 8.0,
     [int]$TimeoutSeconds = 300,
-    [string[]]$Variants = @("high", "low", "nofog", "nolumen", "noshadow")
+    [string[]]$Variants = @("high", "low", "nofog", "nolumen", "noshadow"),
+    # >0: jump round clock + fill enemy/pickup caps (late phase).
+    [double]$PerfElapsed = 0,
+    # >0: r.ScreenPercentage applied by capture after the preset
+    # (116 on the 888x500 offscreen cap ~= fullscreen 1030x579).
+    [double]$ScreenPct = 0,
+    # Moving-camera sample (VSM/fog-history invalidation).
+    [switch]$PerfPan
 )
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -26,6 +33,30 @@ $VariantArgs = @{
     "nofog"    = @("-NightmarePerf=high", "-ExecCmds=r.VolumetricFog 0")
     "nolumen"  = @("-NightmarePerf=high", "-ExecCmds=r.Lumen.DiffuseIndirect.Allow 0, r.Lumen.Reflections.Allow 0")
     "noshadow" = @("-NightmarePerf=high", "-ExecCmds=sg.ShadowQuality 0")
+    # 2026-12-26 late phase still GPU 26-36ms on Low: split the
+    # remaining passes against the Low baseline, one knob at a time.
+    "lownofog"    = @("-NightmarePerf=low", "-ExecCmds=r.VolumetricFog 0")
+    "lownoshadow" = @("-NightmarePerf=low", "-ExecCmds=sg.ShadowQuality 0")
+    "lownolumen"  = @("-NightmarePerf=low", "-ExecCmds=r.DynamicGlobalIlluminationMethod 0, r.ReflectionMethod 0")
+    "lowfxaa"     = @("-NightmarePerf=low", "-ExecCmds=r.AntiAliasingMethod 1")
+    "lownopost"   = @("-NightmarePerf=low", "-ExecCmds=r.PostProcessing.DisableMaterials 1")
+    "lowalloff"   = @("-NightmarePerf=low", "-ExecCmds=r.VolumetricFog 0, sg.ShadowQuality 0, r.DynamicGlobalIlluminationMethod 0, r.ReflectionMethod 0, r.AntiAliasingMethod 1, r.PostProcessing.DisableMaterials 1")
+    "low50"  = @("-NightmarePerf=low", "-ExecCmds=r.ScreenPercentage 50")
+    "low100" = @("-NightmarePerf=low", "-ExecCmds=r.ScreenPercentage 100")
+    # 2026-12-26 fullscreen-equivalent: RenderOffScreen caps the
+    # viewport at 888x500, so Low 67% renders 595x335 while the
+    # user's fullscreen Low renders 1030x579 (~3x pixels, Frame
+    # ~30ms vs proxy ~14ms). ScreenPercentage 116 on the capped
+    # viewport renders ~1030x580 -- same pixel count as fullscreen,
+    # so single-knob deltas at 116 split the fullscreen GPU cost.
+    # Run these with -ScreenPct 116 (ExecCmds would be overwritten
+    # by the preset; capture applies the env value after it).
+    "low116"         = @("-NightmarePerf=low")
+    "low116nofog"    = @("-NightmarePerf=low", "-ExecCmds=r.VolumetricFog 0")
+    "low116noshadow" = @("-NightmarePerf=low", "-ExecCmds=sg.ShadowQuality 0")
+    "low116nopost"   = @("-NightmarePerf=low", "-ExecCmds=r.PostProcessing.DisableMaterials 1, r.BloomQuality 0")
+    "low116notrans"  = @("-NightmarePerf=low", "-ExecCmds=ShowFlag.Translucency 0")
+    "low116alloff"   = @("-NightmarePerf=low", "-ExecCmds=r.VolumetricFog 0, sg.ShadowQuality 0, r.PostProcessing.DisableMaterials 1, r.BloomQuality 0, ShowFlag.Translucency 0")
 }
 
 foreach ($Variant in $Variants) {
@@ -36,6 +67,9 @@ foreach ($Variant in $Variants) {
     $LogPath = Join-Path $OutDir "perfab_${Variant}_${ResX}x${ResY}.log"
     $ShotPath = Join-Path $OutDir "perfab_${Variant}_${ResX}x${ResY}.png"
     $env:NIGHTMARE_CAPTURE_PERF = "1"
+    $env:NIGHTMARE_CAPTURE_PERF_ELAPSED = "$PerfElapsed"
+    $env:NIGHTMARE_CAPTURE_SCREEN_PCT = "$ScreenPct"
+    $env:NIGHTMARE_CAPTURE_PERF_PAN = if ($PerfPan) { "1" } else { "0" }
     $env:NIGHTMARE_CAPTURE_DELAY = "$Delay"
     $env:NIGHTMARE_CAPTURE_PATH = $ShotPath
     $env:NIGHTMARE_CAPTURE_LOC = "0,-950,190"

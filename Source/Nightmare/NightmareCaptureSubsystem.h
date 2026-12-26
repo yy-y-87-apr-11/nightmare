@@ -49,6 +49,13 @@ private:
 	bool bAnimRow = false;
 	bool bCompanionRow = false;
 	bool bCompanionRowSpawned = false;
+	// NIGHTMARE_CAPTURE_COMPANION_RECOVERY=1: start gameplay, place
+	// companion 1 frozen outside the east fence, shot _1_outside;
+	// unfreeze so bounds recovery teleports it to the leader, shot
+	// _2_recovered. Log COMPANION_RECOVERY + RECOVERYCAP positions.
+	bool bRecoveryShot = false;
+	int32 RecoveryStage = 0;
+	float RecoveryStageAt = 0.0f;
 	bool bWeaponRow = false;
 	// NIGHTMARE_CAPTURE_GASP=1: 8-direction GASP run row;
 	// =2: GASP idle/crouch/fall/land/walk state row (batch 3).
@@ -128,6 +135,8 @@ private:
 	bool bPerfSetup = false;
 	int32 PerfPhase = 0;
 	float PerfPhaseStart = 0.0f;
+	float PerfPinElapsed = 0.0f; // >0: hold round clock (late sim)
+	bool bPerfPan = false; // NIGHTMARE_CAPTURE_PERF_PAN: moving camera
 	TArray<float> PerfSamplesMs;
 	float HudShotAt = 0.0f;
 	bool bAnimRowSpawned = false;

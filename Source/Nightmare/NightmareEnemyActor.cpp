@@ -3,24 +3,36 @@
 #include "NightmareEnemyActor.h"
 
 #include "Components/CapsuleComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Animation/AnimSequence.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
+#include "Net/UnrealNetwork.h"
 #include "NightmareDevCharacter.h"
 #include "NightmareEnemyHealthComponent.h"
+#include "NightmareGameState.h"
 #include "NightmareEnemyRoller.h"
 #include "NightmareItemEffectApply.h"
+#include "NightmareSfxSubsystem.h"
+#include "NightmareSkeletalAnim.h"
 #include "NightmareStaminaComponent.h"
 #include "UObject/ConstructorHelpers.h"
 
 ANightmareEnemyActor::ANightmareEnemyActor()
 {
 	PrimaryActorTick.bCanEverTick = true;
+	bReplicates = true;
+	SetReplicateMovement(true);
 	bDespawned = false;
 	bGameplayFrozen = false;
 	MoveMode = ENightmareEnemyMoveMode::Chase;
@@ -58,6 +70,14 @@ ANightmareEnemyActor::ANightmareEnemyActor()
 		GrayboxMesh->SetStaticMesh(CubeMesh.Object);
 	}
 
+	CharacterMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("CharacterMesh"));
+	CharacterMesh->SetupAttachment(BodyCollision);
+	CharacterMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	CharacterMesh->SetRelativeLocation(FVector(0, 0, -72));
+	CharacterMesh->SetRelativeRotation(FRotator(0, -90, 0));
+	CharacterMesh->SetRelativeScale3D(FVector(1.05f));
+	CharacterMesh->SetVisibility(false);
+
 	TouchSphere = CreateDefaultSubobject<USphereComponent>(TEXT("TouchSphere"));
 	TouchSphere->SetupAttachment(BodyCollision);
 	TouchSphere->InitSphereRadius(60.0f);
@@ -68,6 +88,24 @@ ANightmareEnemyActor::ANightmareEnemyActor()
 	TouchSphere->SetGenerateOverlapEvents(true);
 
 	EnemyHealth = CreateDefaultSubobject<UNightmareEnemyHealthComponent>(TEXT("EnemyHealth"));
+
+	// Hover bioluminescence (see header). Intensity follows the pickup
+	// EffectGlow precedent (2500 / 320cm) in this scene's physical units;
+	// slightly softer and wider so it halos in fog without reading as a
+	// lamp. Hidden until RefreshVisualFromLocomotion confirms Hover.
+	HoverGlow = CreateDefaultSubobject<UPointLightComponent>(TEXT("HoverGlow"));
+	HoverGlow->SetupAttachment(BodyCollision);
+	HoverGlow->SetRelativeLocation(FVector(10.0f, 0.0f, 0.0f));
+	HoverGlow->SetLightColor(FLinearColor(0.30f, 1.0f, 0.78f));
+	HoverGlow->SetIntensity(1800.0f);
+	HoverGlow->SetAttenuationRadius(420.0f);
+	HoverGlow->SetCastShadows(false);
+	// Perf 2026-12-26: alive cap grows 4 -> 18 across the round;
+	// full volumetric injection per hover enemy is fog-phase cost.
+	// Keep a faint halo (readability) at 0.35, cull past 45m.
+	HoverGlow->VolumetricScatteringIntensity = 0.35f;
+	HoverGlow->MaxDrawDistance = 4500.0f;
+	HoverGlow->SetVisibility(false);
 }
 
 void ANightmareEnemyActor::BeginPlay()
@@ -84,6 +122,17 @@ void ANightmareEnemyActor::BeginPlay()
 	ApplyLocomotionHeight();
 	RefreshChaseTargetFromPlayer();
 	RefreshVisualFromStats();
+	RefreshVisualFromLocomotion();
+}
+
+void ANightmareEnemyActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ANightmareEnemyActor, LocomotionType);
+}
+
+void ANightmareEnemyActor::OnRep_LocomotionType()
+{
 	RefreshVisualFromLocomotion();
 }
 
@@ -137,6 +186,117 @@ void ANightmareEnemyActor::RefreshVisualFromLocomotion()
 {
 	if (!GrayboxMesh || !GetWorld())
 	{
+		return;
+	}
+	// Skeletal visual: Polyy.AI zombie (CC0, PBR, rigged + Idle/Shamble/
+	// Drag/Reach/Attack). The two locomotion types must read apart at a
+	// glance, head-on, in the moonlit fog (2026-12-20: runner vs ragged
+	// alone looked like one species; 2026-12-21 PIE: the first Hover pass
+	// still did not read apart in fog). Why the first pass failed:
+	//   - 55deg pitch + mesh origin 48cm below the capsule left the body
+	//     diagonal at waist height, reading as a crouching Walk zombie;
+	//     head-on, the prone body foreshortens to a torso-sized blob.
+	//   - The blue-grey tint (0.35,0.48,0.62) matched the fog
+	//     inscattering colour (0.45,0.52,0.58), so Hover camouflaged.
+	//   - Within 260cm SelectEnemyAnim swapped Drag for the same Reach
+	//     clip Walk uses, exactly where the fog clears enough to judge.
+	//   Walk  = zombie_ragged, upright Shamble/Reach, bulky 1.08 scale,
+	//           warm decayed-olive tint, feet on the ground, no glow.
+	//   Hover = zombie_runner pitched ~78deg (near-horizontal swimming
+	//           posture) with the Zombie Drag clip at every range, body
+	//           centred on the capsule so it floats at face height with
+	//           clear air underneath, pale cyan-green bioluminescent
+	//           tint brighter than the fog plus a matching point glow,
+	//           and a procedural swim bob/sway (UpdateSkeletalAnimation).
+	// Capsule/touch collision and movement are unchanged.
+	const bool bHover = (LocomotionType == ENightmareEnemyLocomotionType::Hover);
+	if (HoverGlow)
+	{
+		// Set even on the static-mesh fallback path below, where both
+		// types share one model and the glow is the distinguishing cue.
+		HoverGlow->SetVisibility(bHover);
+	}
+	if (!bSkeletalVisual || bSkeletalForHover != bHover)
+	{
+		const FString Name = bHover ? TEXT("zombie_runner") : TEXT("zombie_ragged");
+		const FString Base = FString::Printf(
+			TEXT("/Game/Art/Characters/%s/%s/SkeletalMeshes/%s"), *Name, *Name, *Name);
+		USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr, *(Base + TEXT(".") + Name));
+		UAnimSequence* Idle = NightmareSkeletalAnim::LoadAnim(*(Base + TEXT("Zombie_Idle.") + Name + TEXT("Zombie_Idle")));
+		UAnimSequence* Shamble = NightmareSkeletalAnim::LoadAnim(*(Base + TEXT("Zombie_Shamble.") + Name + TEXT("Zombie_Shamble")));
+		UAnimSequence* Drag = NightmareSkeletalAnim::LoadAnim(*(Base + TEXT("Zombie_Drag.") + Name + TEXT("Zombie_Drag")));
+		UAnimSequence* Reach = NightmareSkeletalAnim::LoadAnim(*(Base + TEXT("Zombie_Reach.") + Name + TEXT("Zombie_Reach")));
+		UAnimSequence* Attack = NightmareSkeletalAnim::LoadAnim(*(Base + TEXT("Zombie_Attack.") + Name + TEXT("Zombie_Attack")));
+		if (Mesh && Idle && Shamble && Reach && Attack && CharacterMesh)
+		{
+			bSkeletalVisual = true;
+			bSkeletalForHover = bHover;
+			AnimIdle = Idle;
+			AnimShamble = Shamble;
+			// Drag is the Hover locomotion clip; fall back to Shamble
+			// (still prone-tilted) if an older import lacks it.
+			AnimDrag = Drag ? Drag : Shamble;
+			AnimReach = Reach;
+			AnimAttack = Attack;
+			CurrentAnim = nullptr;
+			CharacterMesh->SetSkeletalMesh(Mesh);
+			CharacterMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			CharacterMesh->SetVisibility(true);
+			if (bHover)
+			{
+				// Prone pitch about the actor-local right axis, applied
+				// outside the mesh yaw so the head tips toward actor
+				// forward (+X) regardless of the model's local axes.
+				// Sign verified by capture bone sampling: +55 tips the
+				// head toward actor forward, -66 trails it backward.
+				// 78deg brings the body near-horizontal (swimming)
+				// instead of the old 55deg diagonal crouch read.
+				const FQuat Prone(FVector::RightVector, FMath::DegreesToRadians(78.0f));
+				const FQuat MeshYaw = FRotator(0, -90, 0).Quaternion();
+				// Body centred on the capsule (HoverHeight 160cm), not
+				// sunk 48cm below it: floats at face height with clear
+				// air underneath, where Walk has legs to the ground.
+				// Slightly back so the head leads near the capsule
+				// centre and the legs trail behind.
+				MeshBaseLocation = FVector(-35.0f, 0.0f, -12.0f);
+				MeshBaseRotation = (Prone * MeshYaw).Rotator();
+				CharacterMesh->SetRelativeLocation(MeshBaseLocation);
+				CharacterMesh->SetRelativeRotation(MeshBaseRotation);
+				CharacterMesh->SetRelativeScale3D(FVector(1.0f, 1.0f, 1.08f));
+				// Pale bioluminescent cyan-green, deliberately brighter
+				// and greener than the fog colour so it cannot blend
+				// into it; matches the HoverGlow point light.
+				NightmareSkeletalAnim::ApplyTint(CharacterMesh, FLinearColor(0.50f, 1.05f, 0.90f));
+			}
+			else
+			{
+				MeshBaseLocation = FVector(0.0f, 0.0f, -72.0f);
+				MeshBaseRotation = FRotator(0, -90, 0);
+				CharacterMesh->SetRelativeLocation(MeshBaseLocation);
+				CharacterMesh->SetRelativeRotation(MeshBaseRotation);
+				CharacterMesh->SetRelativeScale3D(FVector(1.08f));
+				// Warm decayed olive-brown L4D2 infected tint.
+				NightmareSkeletalAnim::ApplyTint(CharacterMesh, FLinearColor(0.66f, 0.58f, 0.38f));
+			}
+			GrayboxMesh->SetVisibility(false);
+			return;
+		}
+		bSkeletalVisual = false;
+	}
+	else
+	{
+		return;
+	}
+	if (UStaticMesh* RM = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Art/Characters/realistic_zombie_man/realistic-zombie-man/StaticMeshes/realistic-zombie-man.realistic-zombie-man")))
+	{
+		// Fallback only: Mint static zombie (no skeleton) if the Polyy
+		// assets have not been imported in this clone.
+		GrayboxMesh->SetStaticMesh(RM);
+		GrayboxMesh->SetVisibility(true);
+		GrayboxMesh->SetRelativeLocation(FVector(0, 0, 18));
+		GrayboxMesh->SetRelativeRotation(FRotator(8, 90, 3));
+		GrayboxMesh->SetRelativeScale3D(FVector(0.95f));
+		if (CharacterMesh) CharacterMesh->SetVisibility(false);
 		return;
 	}
 	const TCHAR* Path = (LocomotionType == ENightmareEnemyLocomotionType::Hover)
@@ -260,10 +420,14 @@ void ANightmareEnemyActor::ApplyLocomotionHeight()
 	}
 }
 
-void ANightmareEnemyActor::SetGameplayFrozen(bool bFrozen)
+void ANightmareEnemyActor::SetGameplayFrozen(bool bFrozen, bool bPauseAnims)
 {
 	bGameplayFrozen = bFrozen;
 	SetActorTickEnabled(!bFrozen);
+	if (CharacterMesh)
+	{
+		CharacterMesh->bPauseAnims = bFrozen && bPauseAnims;
+	}
 	if (TouchSphere && !bDespawned)
 	{
 		TouchSphere->SetCollisionEnabled(bFrozen ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryOnly);
@@ -298,7 +462,12 @@ bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, 
 		return false;
 	}
 
+	AttackAnimTime = 1.2f;
 	Stamina->ApplyDelta(-Stats.AttackPower);
+	if (KnockbackCharacter && KnockbackCharacter->IsLocallyControlled())
+	{
+		UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::PlayerHurt);
+	}
 
 	if (KnockbackCharacter && Stats.AttackPower > 0.0f)
 	{
@@ -330,6 +499,9 @@ bool ANightmareEnemyActor::TryTakeProjectileHit(float DamageAmount)
 	}
 
 	EnemyHealth->ApplyDamage(DamageAmount);
+	HitReactionTime = 0.35f;
+	UNightmareSfxSubsystem::PlaySfxAtLocation(
+		this, ENightmareSfx::EnemyHit, GetActorLocation());
 
 	if (GEngine && IsDebugTextEnabled())
 	{
@@ -345,6 +517,13 @@ bool ANightmareEnemyActor::TryTakeProjectileHit(float DamageAmount)
 
 	if (EnemyHealth->IsDepleted())
 	{
+		if (UWorld* World = GetWorld())
+		{
+			if (ANightmareGameState* GS = World->GetGameState<ANightmareGameState>())
+			{
+				GS->RecordRoundKill();
+			}
+		}
 		Despawn();
 	}
 
@@ -408,9 +587,20 @@ void ANightmareEnemyActor::RefreshChaseTargetFromPlayer()
 	{
 		return;
 	}
-	if (APawn* PlayerPawn = UGameplayStatics::GetPlayerPawn(this, 0))
+	// Multiplayer: chase the nearest alive survivor pawn (spectators are
+	// not DevCharacters, so eliminated observers are never targeted).
+	APawn* Best = nullptr;
+	float BestDistSq = TNumericLimits<float>::Max();
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
 	{
-		SetChaseTargetLocation(PlayerPawn->GetActorLocation());
+		APawn* Pawn = It->Get() ? It->Get()->GetPawn() : nullptr;
+		if (!Pawn || !Pawn->IsA<ANightmareDevCharacter>()) { continue; }
+		const float DistSq = FVector::DistSquared2D(GetActorLocation(), Pawn->GetActorLocation());
+		if (DistSq < BestDistSq) { BestDistSq = DistSq; Best = Pawn; }
+	}
+	if (Best)
+	{
+		SetChaseTargetLocation(Best->GetActorLocation());
 	}
 }
 
@@ -439,6 +629,11 @@ FVector ANightmareEnemyActor::TickMovement(float DeltaSeconds)
 		Direction = WanderDirection;
 	}
 
+	if (!Direction.IsNearlyZero())
+	{
+		const FRotator DesiredYaw(0.0f, Direction.Rotation().Yaw, 0.0f);
+		SetActorRotation(FMath::RInterpTo(GetActorRotation(), DesiredYaw, DeltaSeconds, 6.0f));
+	}
 	const FVector Delta = Direction * (GetEffectiveMoveSpeed() * DeltaSeconds);
 	const FVector Before = GetActorLocation();
 
@@ -471,6 +666,23 @@ void ANightmareEnemyActor::Tick(float DeltaSeconds)
 		return;
 	}
 
+	if (bSkeletalVisual && !bGameplayFrozen)
+	{
+		HitReactionTime = FMath::Max(0.0f, HitReactionTime - DeltaSeconds);
+		UpdateSkeletalAnimation(DeltaSeconds);
+	}
+	else if (GrayboxMesh && !bGameplayFrozen)
+	{
+		// Static-mesh fallback only: procedural bob/sway (no skeleton).
+		const float T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+		const float Phase = T * 7.0f + GetActorLocation().X * 0.01f;
+		HitReactionTime = FMath::Max(0.0f, HitReactionTime - DeltaSeconds);
+		const float HitAlpha = HitReactionTime / 0.35f;
+		const float Recoil = FMath::Sin(HitAlpha * PI) * 18.0f;
+		GrayboxMesh->SetRelativeLocation(FVector(-Recoil, 0, 18 + FMath::Sin(Phase) * 12.0f + Recoil * 0.3f));
+		GrayboxMesh->SetRelativeRotation(FRotator(8 + FMath::Sin(Phase * 0.5f) * 10.0f - Recoil * 0.8f, 90, 3 + FMath::Sin(Phase * 0.5f) * 12.0f + Recoil * 0.5f));
+	}
+	if (!HasAuthority()) { return; } // Host simulates AI/movement; clients replicate.
 	TimeUntilRetarget -= DeltaSeconds;
 	if (TimeUntilRetarget <= 0.0f)
 	{
@@ -527,7 +739,7 @@ void ANightmareEnemyActor::OnTouchBeginOverlap(
 	(void)bFromSweep;
 	(void)SweepResult;
 
-	if (bDespawned || !OtherActor)
+	if (bDespawned || !OtherActor || !HasAuthority())
 	{
 		return;
 	}
@@ -540,4 +752,127 @@ void ANightmareEnemyActor::OnTouchBeginOverlap(
 
 	UNightmareStaminaComponent* Stamina = Character->FindComponentByClass<UNightmareStaminaComponent>();
 	TryAttackPlayer(Stamina, Character);
+}
+
+ANightmareEnemyActor::EEnemyAnim ANightmareEnemyActor::SelectEnemyAnim(
+	float DistanceToPlayer, float MoveSpeed, bool bAttacking, bool bHover)
+{
+	if (bAttacking)
+	{
+		return EEnemyAnim::Attack;
+	}
+	if (bHover)
+	{
+		// Prone Drag swim at every range, even at rest (slowed in
+		// UpdateSkeletalAnimation) and even inside Walk's Reach range:
+		// swapping to Reach up close made Hover play Walk's clip exactly
+		// where the fog clears enough to tell them apart (2026-12-21).
+		return EEnemyAnim::Drag;
+	}
+	if (DistanceToPlayer < 260.0f)
+	{
+		return EEnemyAnim::Reach;
+	}
+	if (MoveSpeed > 5.0f)
+	{
+		return EEnemyAnim::Shamble;
+	}
+	return EEnemyAnim::Idle;
+}
+
+FString ANightmareEnemyActor::GetCurrentAnimName() const
+{
+	return CurrentAnim ? CurrentAnim->GetName() : FString(TEXT("<none>"));
+}
+
+void ANightmareEnemyActor::UpdateSkeletalAnimation(float DeltaSeconds)
+{
+	if (!CharacterMesh)
+	{
+		return;
+	}
+	AttackCooldown = FMath::Max(0.0f, AttackCooldown - DeltaSeconds);
+	AttackAnimTime = FMath::Max(0.0f, AttackAnimTime - DeltaSeconds);
+
+	float Distance = 1.0e9f;
+	if (AnimPreviewDistance >= 0.0f)
+	{
+		Distance = AnimPreviewDistance;
+	}
+	else if (bHasChaseTarget)
+	{
+		Distance = FVector::Dist2D(GetActorLocation(), ChaseTargetLocation);
+	}
+
+	const bool bHover = (LocomotionType == ENightmareEnemyLocomotionType::Hover);
+
+	// Mesh transform on top of the skeletal pose, from the per-locomotion
+	// origin (prone Hover is recentered): small hit recoil for both, plus
+	// a Hover-only swim bob/sway. The vertical undulation is the motion
+	// cue that survives head-on foreshortening in fog, where Walk instead
+	// stays planted at a fixed height. Applied before the attack early
+	// returns so the body never freezes mid-bob during a swipe.
+	const float HitAlpha = HitReactionTime / 0.35f;
+	const float Recoil = FMath::Sin(HitAlpha * PI) * 14.0f;
+	FVector MeshLocation = MeshBaseLocation + FVector(-Recoil, 0.0f, 0.0f);
+	if (bHover)
+	{
+		const float T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+		// Per-enemy phase from spawn position so a pack does not bob in
+		// lockstep.
+		const float Phase = T * 2.4f
+			+ static_cast<float>(GetActorLocation().X) * 0.013f
+			+ static_cast<float>(GetActorLocation().Y) * 0.007f;
+		MeshLocation.Z += FMath::Sin(Phase) * 11.0f;
+		const FQuat Sway(FVector::RightVector,
+			FMath::DegreesToRadians(FMath::Sin(Phase) * 7.0f));
+		CharacterMesh->SetRelativeRotation((Sway * MeshBaseRotation.Quaternion()).Rotator());
+	}
+	else
+	{
+		CharacterMesh->SetRelativeRotation(MeshBaseRotation);
+	}
+	CharacterMesh->SetRelativeLocation(MeshLocation);
+
+	// Swipe when in striking range, before the touch overlap despawns us.
+	if (Distance < 170.0f && AttackCooldown <= 0.0f && AttackAnimTime <= 0.0f)
+	{
+		AttackAnimTime = 1.2f;
+		AttackCooldown = 1.8f;
+		UNightmareSfxSubsystem::PlaySfxAtLocation(
+			this, ENightmareSfx::EnemyGrowl, GetActorLocation());
+		UAnimSequence* Current = CurrentAnim;
+		NightmareSkeletalAnim::PlayOnce(CharacterMesh, AnimAttack, 1.15f, Current);
+		CurrentAnim = Current;
+		return;
+	}
+	if (AttackAnimTime > 0.0f)
+	{
+		return; // let the swipe finish
+	}
+
+	const float Speed = GetEffectiveMoveSpeed();
+	UAnimSequence* Clip = AnimIdle;
+	float PlayRate = 1.0f;
+	switch (SelectEnemyAnim(Distance, Speed, false, bHover))
+	{
+	case EEnemyAnim::Reach:
+		Clip = AnimReach;
+		PlayRate = 1.1f;
+		break;
+	case EEnemyAnim::Drag:
+		Clip = AnimDrag;
+		// Frantic prone crawl while moving; slow drag in place at rest.
+		PlayRate = (Speed > 5.0f) ? FMath::Clamp(Speed / 150.0f, 0.8f, 2.0f) : 0.45f;
+		break;
+	case EEnemyAnim::Shamble:
+		Clip = AnimShamble;
+		PlayRate = FMath::Clamp(Speed / 170.0f, 0.7f, 1.9f);
+		break;
+	default:
+		break;
+	}
+	UAnimSequence* Current = CurrentAnim;
+	NightmareSkeletalAnim::PlayLoopIfChanged(CharacterMesh, Clip, PlayRate, Current);
+	CurrentAnim = Current;
 }

@@ -33,22 +33,28 @@ void FNightmarePerfSpec::Define()
 			const auto Low = UNightmarePerfSubsystem::GetPresetValues(
 				ENightmarePerfPreset::Low);
 			TestEqual(TEXT("low screen percentage"),
-				FindValue(Low, TEXT("r.ScreenPercentage")), FString(TEXT("85")));
+				FindValue(Low, TEXT("r.ScreenPercentage")), FString(TEXT("60")));
 			TestEqual(TEXT("low fog grid pixel size"),
 				FindValue(Low, TEXT("r.VolumetricFog.GridPixelSize")),
-				FString(TEXT("16")));
+				FString(TEXT("64")));
 			TestEqual(TEXT("low fog grid z"),
 				FindValue(Low, TEXT("r.VolumetricFog.GridSizeZ")),
-				FString(TEXT("64")));
+				FString(TEXT("16")));
 			TestEqual(TEXT("low lumen reflections off"),
 				FindValue(Low, TEXT("r.Lumen.Reflections.Allow")),
 				FString(TEXT("0")));
+			TestEqual(TEXT("low lumen diffuse indirect off"),
+				FindValue(Low, TEXT("r.Lumen.DiffuseIndirect.Allow")),
+				FString(TEXT("0")));
+			TestEqual(TEXT("low fog history supersample"),
+				FindValue(Low, TEXT("r.VolumetricFog.HistoryMissSupersampleCount")),
+				FString(TEXT("1")));
 			TestEqual(TEXT("low streaming pool"),
 				FindValue(Low, TEXT("r.Streaming.PoolSize")),
-				FString(TEXT("1600")));
+				FString(TEXT("900")));
 			TestEqual(TEXT("low view distance scale"),
 				FindValue(Low, TEXT("r.ViewDistanceScale")),
-				FString(TEXT("0.85")));
+				FString(TEXT("0.55")));
 			TestEqual(TEXT("low ssr off"),
 				FindValue(Low, TEXT("r.SSR.Quality")), FString(TEXT("0")));
 			// UE 5.7+ renamed r.TranslucencyLightingVolumeDim; the old
@@ -58,12 +64,28 @@ void FNightmarePerfSpec::Define()
 				FString(TEXT("32")));
 			TestTrue(TEXT("deprecated cvar name not used"),
 				FindValue(Low, TEXT("r.TranslucencyLightingVolumeDim")).IsEmpty());
-			// Fog density/extinction and Lumen GI method are art
-			// direction: the preset must never touch them.
+			// Fog density/extinction are art direction: the preset
+			// must never touch them (fog off A/B measured no gain).
 			TestTrue(TEXT("preset never touches fog density"),
 				FindValue(Low, TEXT("r.VolumetricFog")).IsEmpty());
-			TestTrue(TEXT("preset never touches GI method"),
-				FindValue(Low, TEXT("r.DynamicGlobalIlluminationMethod")).IsEmpty());
+			// GI/reflection method 0 on Low is a visual no-op
+			// (diffuse indirect + reflections already off) that
+			// stops Lumen scene upkeep in the late phase.
+			TestEqual(TEXT("low GI method off"),
+				FindValue(Low, TEXT("r.DynamicGlobalIlluminationMethod")),
+				FString(TEXT("0")));
+			TestEqual(TEXT("low reflection method off"),
+				FindValue(Low, TEXT("r.ReflectionMethod")),
+				FString(TEXT("0")));
+			TestEqual(TEXT("low vsync off (no 33ms quantization)"),
+				FindValue(Low, TEXT("r.VSync")), FString(TEXT("0")));
+			TestEqual(TEXT("low fps cap"),
+				FindValue(Low, TEXT("t.MaxFPS")), FString(TEXT("60")));
+			TestEqual(TEXT("low bloom off (post at output res)"),
+				FindValue(Low, TEXT("r.BloomQuality")), FString(TEXT("0")));
+			TestEqual(TEXT("low FXAA instead of TSR"),
+				FindValue(Low, TEXT("r.AntiAliasingMethod")),
+				FString(TEXT("1")));
 		});
 
 		It("high preset restores engine defaults for the same variables", [this]()
