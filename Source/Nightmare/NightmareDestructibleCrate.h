@@ -28,6 +28,7 @@ public:
 	ANightmareDestructibleCrate();
 
 	virtual void BeginPlay() override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual float TakeDamage(float DamageAmount, const FDamageEvent& DamageEvent,
 		AController* EventInstigator, AActor* DamageCauser) override;
 
@@ -72,12 +73,35 @@ protected:
 
 private:
 	void BreakCrate(const FVector& Impulse);
+	void SpawnDebris(const FVector& Impulse);
+	void ApplyCrateInit();
+	void ApplyExtraMesh();
+	bool IsClientLocalDuplicate() const;
+	UFUNCTION() void OnRep_CrateInit();
+	UFUNCTION(NetMulticast, Reliable) void MulticastBreakFX(FVector_NetQuantize Impulse);
 
 	UPROPERTY(VisibleAnywhere, Category = "Nightmare|Crate")
 	TObjectPtr<UStaticMeshComponent> MeshComp;
 
+	// Replicated init: art placement runs on every machine, so the
+	// host copy replicates mesh/scale/health and client-local copies
+	// destroy themselves in BeginPlay (see IsClientLocalDuplicate).
+	UPROPERTY(ReplicatedUsing = OnRep_CrateInit)
+	TObjectPtr<UStaticMesh> InitMesh;
+	UPROPERTY(ReplicatedUsing = OnRep_CrateInit)
+	float InitScale = 1.0f;
+	UPROPERTY(Replicated)
+	FName CrateTag = TEXT("PilotCrate");
+	UPROPERTY(ReplicatedUsing = OnRep_CrateInit)
+	TObjectPtr<UStaticMesh> ExtraMesh;
+	UPROPERTY(ReplicatedUsing = OnRep_CrateInit)
+	FVector ExtraRelativeLoc = FVector::ZeroVector;
+	UPROPERTY(Replicated)
 	float MassKg = 18.0f;
+	UPROPERTY(Replicated)
 	float Health = 100.0f;
+	UPROPERTY(Replicated)
 	float MaxHealth = 100.0f;
 	bool bBroken = false;
+	bool bExtraApplied = false;
 };

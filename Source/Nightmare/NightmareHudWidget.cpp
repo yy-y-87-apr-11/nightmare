@@ -650,8 +650,16 @@ void UNightmareHudWidget::ApplySnapshot(const FNightmareHudSnapshot& Snapshot)
 	}
 	if (CrosshairText)
 	{
-		CrosshairText->SetVisibility(Snapshot.bShowRoundClock
+		CrosshairText->SetVisibility(Snapshot.bShowRoundClock && !Snapshot.bSpectatorMode
 			? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	// Spectator: own ledger (stamina + inventory + status icons) and
+	// magazine hide; teammate rows, clock, toast and announcement
+	// below stay live so the dead player keeps participating.
+	if (LedgerBackdrop)
+	{
+		LedgerBackdrop->SetVisibility(Snapshot.bSpectatorMode
+			? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
 	}
 	if (StaminaBar)
 	{
@@ -681,7 +689,7 @@ void UNightmareHudWidget::ApplySnapshot(const FNightmareHudSnapshot& Snapshot)
 	}
 	if (AmmoBackdrop)
 	{
-		AmmoBackdrop->SetVisibility(Snapshot.AmmoText.IsEmpty()
+		AmmoBackdrop->SetVisibility(Snapshot.AmmoText.IsEmpty() || Snapshot.bSpectatorMode
 			? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
 	}
 	if (AmmoText)
@@ -814,7 +822,7 @@ void UNightmareHudWidget::ApplySnapshot(const FNightmareHudSnapshot& Snapshot)
 	{
 		SelectedItemText->SetText(FText::FromString(Snapshot.SelectedItemLabel));
 		SelectedItemText->SetColorAndOpacity(FSlateColor(Snapshot.SelectedItemColor));
-		SelectedItemText->SetVisibility(Snapshot.SelectedItemLabel.IsEmpty()
+		SelectedItemText->SetVisibility(Snapshot.SelectedItemLabel.IsEmpty() || Snapshot.bSpectatorMode
 			? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
 	}
 

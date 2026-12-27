@@ -18,6 +18,7 @@ class NIGHTMARE_API UNightmarePlayerEffectComponent : public UActorComponent
 
 public:
 	UNightmarePlayerEffectComponent();
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Effect")
 	void CaptureBaselineFromMovement(UCharacterMovementComponent* Movement);
@@ -57,23 +58,30 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Effect")
 	float BaselineGravityScale;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Effect")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_EffectState, Category = "Nightmare|Effect")
 	float SpeedMultiplier;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Effect")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_EffectState, Category = "Nightmare|Effect")
 	float SpeedTimeRemaining;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Effect")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_EffectState, Category = "Nightmare|Effect")
 	float JumpHeightMultiplier;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Effect")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_EffectState, Category = "Nightmare|Effect")
 	float ActiveGravityScale;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Effect")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_EffectState, Category = "Nightmare|Effect")
 	float JumpTimeRemaining;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Effect")
 	bool bBaselineCaptured;
 
 	void ApplyToMovement(UCharacterMovementComponent* Movement) const;
+
+	/** Client: replicated effect state drives local movement params
+	 *  (MaxWalkSpeed/JumpZ/Gravity are not replicated by CMC, so
+	 *  without this the client predicts at baseline speed and the
+	 *  host correction rubber-bands every step). */
+	UFUNCTION()
+	void OnRep_EffectState();
 };

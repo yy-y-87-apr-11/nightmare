@@ -95,7 +95,13 @@ void FNightmareRoundSpec::Define()
 				EvaluateOutcome(true, false, 300.0f) == ENightmareRoundOutcome::Failed);
 			TestTrue(TEXT("teammate alive at 300 wins despite one depleted"),
 				EvaluateOutcome(false, true, 300.0f) == ENightmareRoundOutcome::Won);
-			TestTrue(TEXT("no humans yet never settles"),
+			// Spectator paths: player dead, companion alive -> ongoing
+			// mid-round; companion then dies -> failed.
+			TestTrue(TEXT("spectator with living companion ongoing"),
+				EvaluateOutcome(false, true, 200.0f) == ENightmareRoundOutcome::Ongoing);
+			TestTrue(TEXT("last teammate dies while spectating failed"),
+				EvaluateOutcome(true, false, 200.0f) == ENightmareRoundOutcome::Failed);
+			TestTrue(TEXT("nobody spawned yet never settles"),
 				EvaluateOutcome(false, false, 300.0f) == ENightmareRoundOutcome::Ongoing);
 			TestTrue(TEXT("alive at 299.9 not yet won"),
 				EvaluateOutcome(false, true, 299.9f) == ENightmareRoundOutcome::Ongoing);
@@ -198,15 +204,15 @@ void FNightmareRoundSpec::Define()
 		It("keeps total stamina drain survivable on the pool alone", [this]()
 		{
 			// Trapezoid integral of the drain multiplier over 300s at the
-			// base 5/s must stay under the 1000 pool with headroom.
+			// base 1/s must stay under the 200 pool with headroom (~165).
 			float Integral = 0.0f;
 			const float Step = 1.0f;
 			for (float T = 0.0f; T < 300.0f; T += Step)
 			{
 				Integral += NightmareRound::TuningForElapsed(T + Step * 0.5f).StaminaDrainMultiplier * Step;
 			}
-			TestTrue(TEXT("drain under pool"), Integral * 5.0f < 900.0f);
-			TestTrue(TEXT("drain still meaningful"), Integral * 5.0f > 600.0f);
+			TestTrue(TEXT("drain under pool"), Integral * 1.0f < 180.0f);
+			TestTrue(TEXT("drain still meaningful"), Integral * 1.0f > 120.0f);
 		});
 	});
 

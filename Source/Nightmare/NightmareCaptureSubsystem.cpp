@@ -18,6 +18,7 @@
 #include "NightmarePickupActor.h"
 #include "NightmareItemPresentation.h"
 #include "NightmareCompanionActor.h"
+#include "NightmareStaminaComponent.h"
 #include "NightmareWeaponComponent.h"
 #include "NightmareDevCharacter.h"
 #include "NightmareEnemyActor.h"
@@ -29,6 +30,7 @@
 #include "NightmareFlowGameMode.h"
 #include "NightmareFlowPlayerController.h"
 #include "NightmareFailPopupWidget.h"
+#include "NightmareMultiplayerMenuWidget.h"
 #include "NightmareDestructibleCrate.h"
 #include "Blueprint/UserWidget.h"
 #include "Components/Button.h"
@@ -229,6 +231,8 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	if (GaspCaptureMode > 0) { bAnimRow = true; }
 	bNoFog = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOFOG")) == TEXT("1");
 	bHudShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_HUD")) == TEXT("1");
+	bSpectatorShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_SPECTATOR")) == TEXT("1");
+	if (bSpectatorShot) { bHudShot = true; }
 	bMenuShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_MENU")) == TEXT("1");
 	bSettlementShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_SETTLEMENT")) == TEXT("1");
 	bFogView = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_FOGVIEW")) == TEXT("1");
@@ -1136,6 +1140,22 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 				}
 			}
 		}
+		if (bMenuShot && FPlatformMisc::GetEnvironmentVariable(
+				TEXT("NIGHTMARE_CAPTURE_MP_MENU")) == TEXT("1")
+			&& !bSettlementSetup && Elapsed >= 1.0f && GetWorld())
+		{
+			bSettlementSetup = true;
+			if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+			{
+				UNightmareMultiplayerMenuWidget* Mp = CreateWidget<UNightmareMultiplayerMenuWidget>(
+					PC, UNightmareMultiplayerMenuWidget::StaticClass());
+				if (Mp)
+				{
+					Mp->AddToViewport(210);
+					UE_LOG(LogNightmareCapture, Display, TEXT("MENUCAP multiplayer menu shown"));
+				}
+			}
+		}
 		if (!bMenuShotRequested && Elapsed >= 2.0f)
 		{
 			bMenuShotRequested = true;
@@ -1722,11 +1742,39 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 			if (FlowGM && PC)
 			{
 				// Batch 2 HUD proof: full teammate ledger (3 rows).
-				FlowGM->SetCompanionCount(3);
+				// Spectator proof: one companion who outlives the player.
+				FlowGM->SetCompanionCount(bSpectatorShot ? 1 : 3);
 				FlowGM->StartGameplay(PC);
 				bHudSetup = true;
-				HudShotAt = Elapsed + 2.0f;
+				HudShotAt = Elapsed + (bSpectatorShot ? 4.0f : 2.0f);
 			}
+			return;
+		}
+		if (bHudSetup && bSpectatorShot && !bHudShotRequested && Elapsed >= HudShotAt - 1.2f)
+		{
+			// Kill the player; companion stays topped up so the round
+			// must continue in spectator instead of settling.
+			for (TActorIterator<ANightmareCompanionActor> It(HudWorld); It; ++It)
+			{
+				if (UNightmareStaminaComponent* Stamina = It->GetStamina())
+				{
+					Stamina->SetStaminaDrainPerSecond(0.0f);
+					Stamina->ResetStamina();
+				}
+				// Capture-only freeze so the companion stays in the
+				// spectator's opening frame for the screenshot.
+				It->SetGameplayFrozen(true);
+			}
+			if (ANightmareDevCharacter* Player = Cast<ANightmareDevCharacter>(
+				HudWorld->GetFirstPlayerController() ? HudWorld->GetFirstPlayerController()->GetPawn() : nullptr))
+			{
+				if (UNightmareStaminaComponent* Stamina = Player->GetNightmareStamina())
+				{
+					Stamina->ApplyDelta(-10000.0f);
+				}
+				UE_LOG(LogNightmareCapture, Display, TEXT("SPECTATORCAP player killed, companion alive"));
+			}
+			bHudShotRequested = true;
 			return;
 		}
 		if (bHudSetup && !bHudShotRequested && Elapsed >= HudShotAt - 1.0f)
@@ -1770,6 +1818,23 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 			}
 			bHudShotRequested = true;
 			return;
+		}
+		if (bSpectatorShot && bHudShotRequested && !bSpectatorToastShown
+			&& Elapsed >= HudShotAt - 0.6f)
+		{
+			// Proof companion toasts reach the spectator HUD: fire the
+			// real announce path after the player is dead.
+			bSpectatorToastShown = true;
+			for (TActorIterator<ANightmareCompanionActor> It(HudWorld); It; ++It)
+			{
+				FNightmareItemDef Def;
+				Def.EffectType = ENightmareItemEffectType::Stamina;
+				Def.StaminaDeltaOnUse = 25.0f;
+				It->AnnounceItemAction(TEXT("GOT"), TEXT("撿到"), Def);
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("SPECTATORCAP companion toast fired while spectating"));
+				break;
+			}
 		}
 		if (bHudShotRequested && !bCaptured && Elapsed >= HudShotAt)
 		{

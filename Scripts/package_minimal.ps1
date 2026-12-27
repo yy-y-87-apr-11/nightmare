@@ -5,6 +5,12 @@
 $ErrorActionPreference = 'Continue'
 $log = 'D:\DDD\agent\package-out\package.log'
 New-Item -ItemType Directory -Force 'D:\DDD\agent\package-out' | Out-Null
+# UAT archive copies staged files over the existing Windows folder without
+# deleting removed ones; stale DLLs from disabled plugins (DirectML/ONNX,
+# 34MB) survived a repack on 2026-12-27. Clean the archive target first.
+if (Test-Path 'D:\DDD\agent\package-out\Windows') {
+  Remove-Item 'D:\DDD\agent\package-out\Windows' -Recurse -Force
+}
 & 'D:\Epic Games\UE_5.8\Engine\Build\BatchFiles\RunUAT.bat' BuildCookRun `
   -project='D:\DDD\agent\nightmare\Nightmare.uproject' `
   -noP4 -platform=Win64 -clientconfig=Shipping `

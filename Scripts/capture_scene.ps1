@@ -24,9 +24,12 @@ param(
     [switch]$PlayerRecovery,
     # HUD viewport screenshot: filled inventory + toast (UMG).
     [switch]$Hud,
+    # Spectator proof: kill player, companion alive, viewport shot with observer HUD.
+    [switch]$Spectator,
     [switch]$Weapon,
     [switch]$WeaponPose,
     [switch]$Menu,
+    [switch]$MpMenu,
     [switch]$Settlement,
     # Viewport screenshot from the player camera at spawn (gameplay fog).
     [switch]$FogView,
@@ -122,10 +125,15 @@ if ($Weapon -or $WeaponPose) {
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_WEAPON -ErrorAction SilentlyContinue
 }
-if ($Menu) {
+if ($Menu -or $MpMenu) {
     $env:NIGHTMARE_CAPTURE_MENU = "1"
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_MENU -ErrorAction SilentlyContinue
+}
+if ($MpMenu) {
+    $env:NIGHTMARE_CAPTURE_MP_MENU = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_MP_MENU -ErrorAction SilentlyContinue
 }
 if ($Settlement) {
     $env:NIGHTMARE_CAPTURE_SETTLEMENT = "1"
@@ -136,6 +144,11 @@ if ($Hud) {
     $env:NIGHTMARE_CAPTURE_HUD = "1"
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_HUD -ErrorAction SilentlyContinue
+}
+if ($Spectator) {
+    $env:NIGHTMARE_CAPTURE_SPECTATOR = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_SPECTATOR -ErrorAction SilentlyContinue
 }
 if ($FogView) { $env:NIGHTMARE_CAPTURE_FOGVIEW = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_FOGVIEW -ErrorAction SilentlyContinue }
 if ($PlayerView) { $env:NIGHTMARE_CAPTURE_PLAYERVIEW = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_PLAYERVIEW -ErrorAction SilentlyContinue }
@@ -163,7 +176,7 @@ if (-not $Proc.WaitForExit($TimeoutSeconds * 1000)) {
     exit 1
 }
 if ((Test-Path $LogPath)) {
-    Select-String -Path $LogPath -Pattern "PROPCAP|PROPSHOVE|FLOORTRACE|PROPLOC|PICKUPCAP|ANIMCAP|JUMPCAP|COMPANIONCAP|COMPANION_RECOVERY|RECOVERYCAP|PLAYER_RECOVERY|PLAYERRECOVERYCAP|HUDCAP|HUDTOAST|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
+    Select-String -Path $LogPath -Pattern "PROPCAP|PROPSHOVE|FLOORTRACE|PROPLOC|PICKUPCAP|ANIMCAP|JUMPCAP|COMPANIONCAP|COMPANION_RECOVERY|RECOVERYCAP|PLAYER_RECOVERY|PLAYERRECOVERYCAP|HUDCAP|HUDTOAST|SPECTATORCAP|SPECTATOR|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
 }
 if ($CompanionRecovery -or $PlayerRecovery) {
     $SeqPath = $OutPath -replace '\.png$', '_2_recovered.png'

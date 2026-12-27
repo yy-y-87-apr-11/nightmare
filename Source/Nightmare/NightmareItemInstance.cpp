@@ -9,6 +9,12 @@ void UNightmareItemInstance::InitializeFromDef(const FNightmareItemDef& InDef)
 	RemainingUses = Def.MaxUses;
 }
 
+void UNightmareItemInstance::InitializeFromDefWithUses(const FNightmareItemDef& InDef, int32 InRemainingUses)
+{
+	InitializeFromDef(InDef);
+	RemainingUses = FMath::Clamp(InRemainingUses, 0, Def.MaxUses);
+}
+
 bool UNightmareItemInstance::CanUse() const
 {
 	return RemainingUses > 0;

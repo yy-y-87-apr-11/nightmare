@@ -8,6 +8,7 @@
 
 class ANightmareFlowGameMode;
 class ANightmareFlowPlayerController;
+class ANightmareEnemyActor;
 
 /**
  * Headless acceptance harness (route 1): drives the U1-U8 flow without a
@@ -32,6 +33,14 @@ private:
 		WaitMainMenu,
 		StartGame,
 		WaitPlaying,
+		WaitCompanionItem,
+		WaitCompanionJump,
+		WaitWeaponRoll,
+		WaitPlayerJump,
+		KillPlayerSpectator,
+		WaitSpectator,
+		SpectatorTurnMove,
+		KillCompanionWipe,
 		DrainToFail1,
 		WaitPopup1,
 		CheckFrozen,
@@ -48,6 +57,7 @@ private:
 		WaitCountdownExpiry,
 		StartGame3,
 		WaitPlaying4,
+		WaitSpectatorWin,
 		WaitWonPopup,
 		Done
 	};
@@ -58,6 +68,9 @@ private:
 	ANightmareFlowGameMode* GetFlowGM() const;
 	ANightmareFlowPlayerController* GetFlowPC() const;
 	void SetPawnDrain(float DrainPerSecond);
+	void SetCompanionDrain(float DrainPerSecond);
+	void TopUpCompanions();
+	void KillAllCompanions();
 	int32 CountActorsOfClass(UClass* Class) const;
 	void TakeShot(const FString& Name);
 
@@ -68,4 +81,28 @@ private:
 	int32 FailCount = 0;
 	FVector FrozenEnemyLocation = FVector::ZeroVector;
 	bool bHasFrozenEnemy = false;
+	bool bCompanionItemSetup = false;
+	int32 CompanionCollectedBaseline = 0;
+	int32 CompanionUsedBaseline = 0;
+	bool bCompanionJumpSetup = false;
+	int32 CompanionJumpBaseline = 0;
+	bool bWeaponRollSetup = false;
+	bool bRollTuckChecked = false;
+	bool bPlayerJumpWasAirborne = false;
+	bool bJumpAirborneChecked = false;
+	bool bJumpLandingChecked = false;
+	bool bHoverHitChecked = false;
+	TWeakObjectPtr<ANightmareEnemyActor> HoverTarget;
+	float HoverTargetHealthBaseline = 0.0f;
+	FVector HoverTargetLocation = FVector::ZeroVector;
+	FVector RollStartLocation = FVector::ZeroVector;
+	bool bSpectatorTurnSetup = false;
+	bool bSpectatorTurnMeasured = false;
+	float SpectatorMoveStartStepTime = 0.0f;
+	FVector SpectatorTurnStartLocation = FVector::ZeroVector;
+	FVector SpectatorOldForward = FVector::ForwardVector;
+	FVector SpectatorNewForward = FVector::ForwardVector;
+	float SpectatorDeathYaw = 0.0f;
+	float SpectatorTurnedYaw = 0.0f;
+	float RollStartStepTime = -1.0f;
 };

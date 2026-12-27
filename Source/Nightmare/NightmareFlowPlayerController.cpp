@@ -11,6 +11,12 @@
 #include "NightmareGameInstance.h"
 #include "NightmareMainMenuWidget.h"
 #include "NightmareMultiplayerMenuWidget.h"
+#include "NightmareSpectatorHudWidget.h"
+#include "NightmareHudWidget.h"
+#include "NightmareHudLayout.h"
+#include "NightmareInventoryComponent.h"
+#include "NightmareCompanionActor.h"
+#include "EngineUtils.h"
 #include "NightmareGameState.h"
 #include "NightmareOnlineSessionSubsystem.h"
 #include "Engine/GameInstance.h"
@@ -77,9 +83,29 @@ void ANightmareFlowPlayerController::Tick(float DeltaSeconds)
 			}
 		}
 	}
+	if (IsLocalController() && bMainMenuVisible && MainMenuWidget && GetWorld())
+	{
+		const ANightmareGameState* GS = GetWorld()->GetGameState<ANightmareGameState>();
+		const int32 Humans = GS ? GS->HumanPlayerCount : 1;
+		FString LobbyText;
+		if (GetWorld()->GetNetMode() == NM_Client)
+		{
+			LobbyText = FString::Printf(TEXT("已加入房間，等待房主開始（真人 %d/4）"), Humans);
+		}
+		else if (GetWorld()->GetNetMode() == NM_ListenServer)
+		{
+			LobbyText = FString::Printf(TEXT("房間真人 %d/4 — 按「開始遊戲」全員進入"), Humans);
+		}
+		MainMenuWidget->SetLobbyStatusText(LobbyText);
+	}
 	if (!bFailPopupVisible)
 	{
 		TryDetectMatchFailed();
+	}
+	if (bSpectating)
+	{
+		RefreshSpectatorHud();
+		RefreshSpectatorStatusHud();
 	}
 
 	if (bFailPopupVisible && FailPopupState && FailPopupState->IsOpen())
@@ -152,6 +178,10 @@ void ANightmareFlowPlayerController::SetUiInputMode(bool bUiOnly)
 
 void ANightmareFlowPlayerController::EnterMainMenuState()
 {
+	if (!IsLocalController())
+	{
+		return; // remote PCs on the host have no local UI to build
+	}
 	EnsureMainMenuWidget();
 	if (!MainMenuWidget)
 	{
@@ -310,26 +340,18 @@ void ANightmareFlowPlayerController::TryDetectMatchFailed()
 	{
 		return;
 	}
-	// Depleted stamina is the death fact itself; do not wait for the
-	// per-pawn MatchComponent to notice it on its own tick. The
-	// GameMode tick performs the same check for every human (and the
-	// 300s win), so this is a same-frame fast path, not the only path.
-	const bool bDepleted = Stamina && (Stamina->IsDepleted() || Stamina->GetCurrentStamina() <= 0.0f);
+	// Depleted stamina no longer fails the round from here
+	// (2026-12-27): a dead player spectates while any teammate
+	// (human or AI companion) lives, and only the GameMode tick
+	// knows the whole team. It eliminates this player or settles
+	// the wipe on its next tick. This stays only as the alive-at-
+	// time-up win fast path; the GameMode check covers spectators.
+	(void)Stamina;
 	const ENightmareMatchState MatchState = Match ? Match->GetMatchState() : ENightmareMatchState::Playing;
 
 	if (ANightmareFlowGameMode* MutableGM = GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>())
 	{
-		if (FlowGM->GetFlowPhase() == ENightmareFlowPhase::Playing
-			&& (bDepleted || ShouldEnterFailPopup(FlowGM->GetFlowPhase(), MatchState)))
-		{
-			// Single-human rounds end here; in multiplayer the GameMode
-			// tick eliminates only this player, so defer to it there.
-			if (MutableGM->GetHumanPlayerCount() <= 1)
-			{
-				MutableGM->EnterFailedPopupPhase(this);
-			}
-		}
-		else if (ShouldEnterWonPopup(FlowGM->GetFlowPhase(), MatchState)
+		if (ShouldEnterWonPopup(FlowGM->GetFlowPhase(), MatchState)
 			&& MutableGM->GetRoundElapsedSeconds() >= NightmareRound::SurviveDurationSeconds)
 		{
 			MutableGM->EnterWonPopupPhase(this);
@@ -416,13 +438,16 @@ void ANightmareFlowPlayerController::ClientShowRoundAnnouncement_Implementation(
 	}
 	if (!Text.IsEmpty())
 	{
-		if (ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(GetPawn()))
+		if (bSpectating)
+		{
+			ShowSpectatorAnnouncement(Text, Subtitle, Color);
+		}
+		else if (ANightmareDevCharacter* DevChar = Cast<ANightmareDevCharacter>(GetPawn()))
 		{
 			DevChar->ShowHudAnnouncement(Text, Subtitle, Color);
 		}
 		else if (GEngine)
 		{
-			// Spectator / pawnless: still surface the phase entry.
 			GEngine->AddOnScreenDebugMessage(9102, 4.5f, Color.ToFColor(true),
 				Subtitle.IsEmpty() ? Text : FString::Printf(TEXT("%s\n%s"), *Text, *Subtitle));
 		}
@@ -440,12 +465,225 @@ void ANightmareFlowPlayerController::ClientEnterSpectator_Implementation()
 	if (MainMenuWidget) { MainMenuWidget->SetVisibility(ESlateVisibility::Collapsed); }
 	bMainMenuVisible = false;
 	SetUiInputMode(false);
-	if (GEngine)
+	EnsureSpectatorHudWidget();
+	if (SpectatorHudWidget)
 	{
-		GEngine->AddOnScreenDebugMessage(9101, 6.0f, FColor::Cyan,
-			TEXT("體力歸零：觀察者模式（WASD 飛行、Space 上升、Ctrl 下降）"));
+		if (!SpectatorHudWidget->IsInViewport())
+		{
+			SpectatorHudWidget->AddToViewport(90);
+		}
+		SpectatorHudWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+	}
+	EnsureSpectatorStatusHudWidget();
+	RefreshSpectatorHud();
+	RefreshSpectatorStatusHud();
+	UE_LOG(LogTemp, Display, TEXT("SPECTATOR hud shown"));
+}
+
+void ANightmareFlowPlayerController::EnsureSpectatorHudWidget()
+{
+	if (!SpectatorHudWidget && IsLocalController())
+	{
+		SpectatorHudWidget = CreateWidget<UNightmareSpectatorHudWidget>(
+			this, UNightmareSpectatorHudWidget::StaticClass());
 	}
 }
+
+void ANightmareFlowPlayerController::HideSpectatorHud()
+{
+	if (SpectatorHudWidget)
+	{
+		SpectatorHudWidget->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	if (SpectatorStatusHudWidget)
+	{
+		SpectatorStatusHudWidget->SetVisibility(ESlateVisibility::Collapsed);
+	}
+}
+
+bool ANightmareFlowPlayerController::IsSpectatorHudVisible() const
+{
+	return SpectatorHudWidget && SpectatorHudWidget->IsInViewport()
+		&& SpectatorHudWidget->GetVisibility() != ESlateVisibility::Collapsed;
+}
+
+void ANightmareFlowPlayerController::RefreshSpectatorHud()
+{
+	if (!SpectatorHudWidget || !IsLocalController() || !GetWorld())
+	{
+		return;
+	}
+	// Living teammates from this client's view: AI companions plus
+	// other humans still in a survivor pawn.
+	int32 AliveTeammates = 0;
+	for (TActorIterator<ANightmareCompanionActor> It(GetWorld()); It; ++It)
+	{
+		if (!It->IsHumanControlled()
+			&& !(It->GetStamina() && It->GetStamina()->IsDepleted()))
+		{
+			++AliveTeammates;
+		}
+	}
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		const APlayerController* Other = It->Get();
+		if (Other && Other != this && Cast<ANightmareDevCharacter>(Other->GetPawn()))
+		{
+			++AliveTeammates;
+		}
+	}
+	float Elapsed = 0.0f;
+	if (const ANightmareGameState* GS = GetWorld()->GetGameState<ANightmareGameState>())
+	{
+		Elapsed = GS->ElapsedSeconds;
+	}
+	else if (const ANightmareFlowGameMode* GM = GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>())
+	{
+		Elapsed = GM->GetRoundElapsedSeconds();
+	}
+	SpectatorHudWidget->SetStatusText(FString::Printf(
+		TEXT("隊友存活 %d · 剩餘 %s"), AliveTeammates,
+		*NightmareRound::FormatCountdown(Elapsed)));
+}
+void ANightmareFlowPlayerController::EnsureSpectatorStatusHudWidget()
+{
+	if (!SpectatorStatusHudWidget && IsLocalController())
+	{
+		SpectatorStatusHudWidget = CreateWidget<UNightmareHudWidget>(
+			this, UNightmareHudWidget::StaticClass());
+		if (SpectatorStatusHudWidget)
+		{
+			SpectatorStatusHudWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+			SpectatorStatusHudWidget->AddToViewport(50);
+		}
+	}
+}
+
+bool ANightmareFlowPlayerController::IsSpectatorStatusHudVisible() const
+{
+	return SpectatorStatusHudWidget && SpectatorStatusHudWidget->IsInViewport()
+		&& SpectatorStatusHudWidget->GetVisibility() != ESlateVisibility::Collapsed;
+}
+
+void ANightmareFlowPlayerController::ShowSpectatorToast(const FString& Text, const FLinearColor& Color)
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+	EnsureSpectatorStatusHudWidget();
+	if (SpectatorStatusHudWidget)
+	{
+		SpectatorStatusHudWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+		SpectatorStatusHudWidget->ShowToast(Text, Color);
+	}
+	UE_LOG(LogTemp, Display, TEXT("SPECTATORTOAST %s"), *Text);
+}
+
+void ANightmareFlowPlayerController::ShowSpectatorAnnouncement(
+	const FString& Title, const FString& Subtitle, const FLinearColor& Color)
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+	EnsureSpectatorStatusHudWidget();
+	if (SpectatorStatusHudWidget)
+	{
+		SpectatorStatusHudWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+		SpectatorStatusHudWidget->ShowAnnouncement(Title, Subtitle, Color);
+	}
+	UE_LOG(LogTemp, Display, TEXT("SPECTATORANNOUNCE %s | %s"), *Title, *Subtitle);
+}
+
+void ANightmareFlowPlayerController::RefreshSpectatorStatusHud()
+{
+	if (!bSpectating || !IsLocalController() || !GetWorld())
+	{
+		return;
+	}
+	EnsureSpectatorStatusHudWidget();
+	if (!SpectatorStatusHudWidget)
+	{
+		return;
+	}
+	// Same HUD the survivor sees, minus the dead player's own ledger:
+	// teammate bars, round clock/phase, toasts and announcements stay
+	// live so spectating keeps participating (user PIE 2026-12-27).
+	FNightmareHudBuildInput Input;
+	Input.bSpectatorMode = true;
+	Input.StaminaCurrent = 0.0f;
+	Input.StaminaMax = 200.0f;
+	Input.RoundDurationSeconds = NightmareRound::SurviveDurationSeconds;
+	if (const ANightmareFlowGameMode* FlowGM = GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>())
+	{
+		Input.RoundElapsedSeconds = FlowGM->GetRoundElapsedSeconds();
+		Input.RoundPhase = FlowGM->GetRoundPhase();
+		Input.bRoundClockActive = FlowGM->IsGameplayActive();
+	}
+	else if (const ANightmareGameState* GS = GetWorld()->GetGameState<ANightmareGameState>())
+	{
+		Input.RoundElapsedSeconds = GS->ElapsedSeconds;
+		if (GS->SurviveDurationSeconds > 0.0f)
+		{
+			Input.RoundDurationSeconds = GS->SurviveDurationSeconds;
+		}
+		Input.RoundPhase = GS->RoundPhase;
+		Input.bRoundClockActive = GS->FlowPhase == ENightmareFlowPhase::Playing;
+	}
+	auto AddRow = [&Input](const FString& Name, const UNightmareStaminaComponent* MateStamina,
+		const UNightmareInventoryComponent* MateInv)
+	{
+		FNightmareHudTeammate Row;
+		Row.Name = Name;
+		Row.StaminaRatio = (MateStamina && MateStamina->GetMaxStamina() > 0.0f)
+			? MateStamina->GetCurrentStamina() / MateStamina->GetMaxStamina() : 0.0f;
+		Row.bAlive = Row.StaminaRatio > 0.0f;
+		if (MateInv)
+		{
+			for (int32 Slot = 0; Slot < MateInv->GetSlotCount(); ++Slot)
+			{
+				if (MateInv->GetSlotItem(Slot))
+				{
+					++Row.ItemCount;
+				}
+			}
+		}
+		Input.Teammates.Add(Row);
+	};
+	TArray<ANightmareCompanionActor*> Companions;
+	for (TActorIterator<ANightmareCompanionActor> It(GetWorld()); It; ++It)
+	{
+		if (!It->IsHumanControlled())
+		{
+			Companions.Add(*It);
+		}
+	}
+	Companions.Sort([](const ANightmareCompanionActor& A, const ANightmareCompanionActor& B)
+	{
+		return A.GetSlotIndex() < B.GetSlotIndex();
+	});
+	for (ANightmareCompanionActor* Companion : Companions)
+	{
+		AddRow(FString::Printf(TEXT("隊友 %d"), Companion->GetSlotIndex()),
+			Companion->GetStamina(), Companion->GetInventory());
+	}
+	// Human teammates still in a survivor pawn get rows too.
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		const APlayerController* Other = It->Get();
+		if (Other && Other != this)
+		{
+			if (ANightmareDevCharacter* Mate = Cast<ANightmareDevCharacter>(Other->GetPawn()))
+			{
+				AddRow(TEXT("隊友"), Mate->GetNightmareStamina(), Mate->GetInventory());
+			}
+		}
+	}
+	SpectatorStatusHudWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+	SpectatorStatusHudWidget->ApplySnapshot(UNightmareHudLayout::BuildSnapshot(Input));
+}
+
 void ANightmareFlowPlayerController::SyncUiToPhase(ENightmareFlowPhase Phase)
 {
 	LastSyncedPhase = Phase;
@@ -455,17 +693,20 @@ void ANightmareFlowPlayerController::SyncUiToPhase(ENightmareFlowPhase Phase)
 	{
 	case ENightmareFlowPhase::MainMenu:
 		bSpectating = false;
+		HideSpectatorHud();
 		HideFailPopup();
 		EnterMainMenuState();
 		break;
 	case ENightmareFlowPhase::Playing:
 		bSpectating = false;
+		HideSpectatorHud();
 		HideFailPopup();
 		ExitMainMenuState();
 		if (MultiplayerWidget) { MultiplayerWidget->SetVisibility(ESlateVisibility::Collapsed); }
 		break;
 	case ENightmareFlowPhase::FailedPopup:
 	case ENightmareFlowPhase::WonPopup:
+		HideSpectatorHud();
 		ShowFailPopup();
 		break;
 	}

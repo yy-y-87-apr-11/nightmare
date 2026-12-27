@@ -1,9 +1,42 @@
 # Nightmare — 多人連線（Steam）設計與待辦
 
-> 更新日期：2026-08-13  
-> 狀態：**僅文件／規格** — 尚未開始任何實作階段（階段 0–3 皆 `[ ]`）  
+> 更新日期：2026-12-27  
+> 狀態：**階段 1–2 已實作（2026-12-20）＋批次 B 同步補齊（2026-12-27）** — 找房介面/Steam Session(AppId 480)/SteamSockets Relay/host 權威/觀察者/背包與世界同步；**雙機 Steam 實測待驗證，正式 AppId 待換**  
 > 用途：Steam 為例的多人連線架構分析、產品契約、技術缺口、分階段計畫與詳細待辦。  
-> 行為對錯（實作後）以 Automation Spec 為準；本頁為設計與進度追蹤。
+> 行為對錯（實作後）以 Automation Spec 為準；本頁為設計與進度追蹤。下方 §1 起為早期設計紀錄，與現況不一致處以本檔頭批次 B 段為準。
+
+## 2026-12-27 批次 B：同步補齊（本機雙實例驗證，非雙機 Steam）
+
+盤點結論：Steam session（AppId 480、`NIGHTMARE_ROOMNAME`/`NIGHTMARE_KEYWORD` 標記過濾）、SteamSockets＋IpNetDriver fallback、host 權威 flow（GameState 複製 phase/時鐘/結算）、玩家生成 slot offset、真人取代 NPC（上限 4）先前已存在。缺口與補法：
+
+| 缺口 | 補法 |
+|------|------|
+| 背包未複製、撿取/使用 client 本機執行 | `FNightmareInventorySlotState` 陣列複製＋OnRep 重建 item；`ServerTryCollectNearbyPickups`/`ServerTryUseInventorySlot`/`ServerTryReload`/`ServerStartRoll`，toast/音效走 `ClientShowHudFeedback` |
+| 彈匣/效果未複製、client movement 參數不一致 | Ammo 與 PlayerEffects 複製；效果 OnRep 套本地 CharacterMovement（速度/跳躍/重力） |
+| pickup def/已撿/凍結未複製、touch client 重複套用 | 三欄複製＋OnRep 視覺；touch/撿取只在 authority；touch 物品生成即重疊時立即套用（無 BeginOverlap 問題） |
+| 敵人 stats/血量/凍結未複製、受擊只 host 看得到 | 複製＋`MulticastHitReaction`；擊退走 `ClientApplyKnockback`、受傷音 `ClientNotifyHurt` |
+| 隊友 slot/凍結未複製、撿物提示只到 host | 複製＋提示 multicast 到各機本地玩家 |
+| crate 每台機器各 spawn 一份、物理與複製打架 | 初始 mesh/scale/血量/質量複製；client 本機副本自刪只留 host proxy（kinematic）；破壞 `MulticastBreakFX` |
+| 中途加入疊在 host、結算期生倖存者、lobby 人數不可見 | Playing 中途加入 slot offset 安全生成；選單/結算期不生；`HumanPlayerCount` 複製＋主選單等待狀態文字 |
+| 回主選單銷毀 session 但 client 還連著 | 改保留 session＋已連 client 作 lobby，可同隊再開（**決策待使用者 PIE 確認**） |
+| client 離開不補 NPC | Logout 時 Playing 且隊伍未滿補 1 名 AI 隊友 |
+| 無 IP 直連 | 多人選單加 IP 開房/加入；**僅 Steam 未運行或 `-nosteam` 時可用**（GameNetDriver 是 SteamSockets），Steam 房仍主路線 |
+
+驗證（2026-12-27，同 PC 雙程序 `-nosteam` IpNetDriver 連 127.0.0.1）：`Scripts/run_net_dual.ps1`（`UNightmareNetTestSubsystem`，`-NightmareNetHost`/`-NightmareNetClient`）**25/25 PASS**——join、2 真人生成、2 真人+2 NPC 上限、pickup def 複製、crate 數 host=client=48、撿取/使用/touch RPC 與背包複製、開火/換彈/翻滾視覺同步、敵人血量與 crate 破壞複製、client 離開補 NPC。Tests 216/217（既知 Music）、Acceptance 39/39。
+
+## 2026-12-27 追加批次：三殘留風險＋房間代碼＋IP 行收起（本機 commit，未 push）
+
+| 項目 | 作法 |
+|------|------|
+| 伺服器端關鍵字過濾 | `FindRooms` QuerySettings 加 `NIGHTMARE_KEYWORD`=關鍵字（空=Nightmare）Equals。已查 UE 5.8 `OnlineSubsystemSteam` 原始碼：lobby 搜尋把自訂字串 query key 轉 `AddRequestLobbyListStringFilter("KEY_s")`，與開房廣告設定同名同型，**OSS 支援**；100 間上限回傳全是 Nightmare 房，本機標記過濾保留雙保險。注意精確比對：搜部分關鍵字找不到，UI 預設完整 `Nightmare` |
+| 列表點選 | 移除 hover/focus 猜測＋fallback 第一間；每列按鈕綁專屬 `UNightmareRoomRowHandler`，建列時確切綁定該列 `SearchIndex` |
+| 加入逾時 | JoinSession／代碼搜尋 20 秒逾時、ClientTravel 後 20 秒未離開選單世界判定連線逾時；顯示明確失敗訊息、`bBusy` 解除、清 delegate、銷毀半成品 session，恢復可操作，不卡「加入中」 |
+| 房間代碼 | 開房生成 6 碼代碼（去 0/O/1/I/L）廣告為 `NIGHTMARE_CODE` 設定，狀態列與選單代碼區顯示；輸入代碼走伺服器端精確 code 搜尋、單一命中自動加入，不走列表瀏覽；格式錯誤／找不到房間有明確提示。**誠實限制**：UE OSS 不暴露原始 `JoinLobby(lobbyId)`，代碼搜尋仍經 Steam lobby list（預設距離過濾），是精確命中但非真正繞開區域搜尋；真繞開需直連 Steamworks 或正式 AppId 後實測判斷 |
+| IP 行收起 | IP 位址欄／IP 開房／IP 加入預設隱藏，收進「開發者進階」切換（功能保留給 `-nosteam` 測試）；正式多人畫面只有開房／搜尋／代碼／列表 |
+
+驗證：build＋Tests（新增代碼生成/正規化/格式、server keyword 預設值 spec）＋Acceptance＋多人選單抓圖（無 IP 行、代碼區清楚）。**未驗**：真雙機 Steam 代碼加入、server 過濾實際回傳、逾時實機觸發（需雙機/斷網情境）、正式 AppId。
+
+**待驗（不可假裝完成）**：真雙機 Steam AppId 480 建房/搜房/加入/SteamSockets relay NAT、正式 AppId（Partner 後台/商店素材/審核，需使用者）、Overlay 邀請、host 斷線與 client 斷線重連、踢人/超時、打包版雙機、真 1080p 多人效能與手感 PIE、回主選單保留 lobby 與中途加入的產品判讀。
 
 ---
 

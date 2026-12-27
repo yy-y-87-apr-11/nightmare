@@ -78,8 +78,10 @@ private:
 	// (beneficial/harmful/neutral), show pickup toast, viewport
 	// screenshot (SceneCapture cannot see UMG HUD).
 	bool bHudShot = false;
+	bool bSpectatorShot = false;
 	bool bHudSetup = false;
 	bool bHudShotRequested = false;
+	bool bSpectatorToastShown = false;
 	bool bMenuShot = false;
 	bool bMenuShotRequested = false;
 	// NIGHTMARE_CAPTURE_SETTLEMENT=1: settlement modal viewport shot

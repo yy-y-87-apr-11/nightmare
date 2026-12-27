@@ -32,6 +32,7 @@ public:
 
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void BeginPlay() override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Pickup")
 	bool TryCollectInto(UNightmareInventoryComponent* Inventory);
@@ -61,7 +62,13 @@ public:
 
 protected:
 	void MarkCollectedAndHide();
+	void ApplyCollectedVisual();
+	void ApplyFrozenVisual();
 	void RefreshVisual();
+
+	UFUNCTION() void OnRep_ItemDef();
+	UFUNCTION() void OnRep_Collected();
+	UFUNCTION() void OnRep_GameplayFrozen();
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<USceneComponent> SceneRoot;
@@ -97,13 +104,15 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UMaterialInstanceDynamic> RingMid;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Pickup")
+	// Replicated: spawner rolls the def on the host after SpawnActor;
+	// without this clients showed the constructor default item.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_ItemDef, Category = "Nightmare|Pickup")
 	FNightmareItemDef ItemDef;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Pickup")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_Collected, Category = "Nightmare|Pickup")
 	bool bCollected;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Pickup")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_GameplayFrozen, Category = "Nightmare|Pickup")
 	bool bGameplayFrozen;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Graybox", meta = (ClampMin = "0.0"))

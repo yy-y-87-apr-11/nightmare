@@ -2730,8 +2730,22 @@ void UNightmareArtSubsystem::ApplyArtPass()
 			FVector(1150.0f, 590.0f, GroundZ + 120.0f), 0.0f, true);
 		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Chair_05a.SM_Chair_05a"),
 			FVector(1150.0f, 815.0f, GroundZ + 120.0f), 180.0f, true);
+		// Stove SM_Stove_01a (96x122x145, flue pipe local -Y,
+		// front local +Y; geometry Y -76..+46). History: floated
+		// outside the CommonHouse east wall, then inside its NE
+		// corner with the pipe facing into the room (user PIE
+		// 2026-12-27: flue must exhaust outside, against a wall).
+		// House wall survey (captures 2026-12-27): north wall =
+		// window / built-in bookshelf / window, east = window /
+		// door / window, south = door + window, west = staircase
+		// partition -- no solid exterior segment fits the stove,
+		// so it moves to the Hotel lobby east wall, solid segment
+		// south of the bar. Yaw +90 turns pipe local -Y to +X
+		// (east, into/through the wall; tip at centre+76=-259,
+		// wall interior face ~-270) and the front west into the
+		// lobby. Interior floor top GroundZ+120 like the piano.
 		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Stove_01a.SM_Stove_01a"),
-			FVector(1650.0f, 950.0f, GroundZ + 120.0f), -90.0f, true);
+			FVector(-335.0f, 300.0f, GroundZ + 120.0f), 90.0f, true);
 		// Closed chest SM_Chest_05c (66x104x69 probed 2026-12-26):
 		// 05a alone is the open body and 05b the lid; the open
 		// body's inner faces are backface-culled (material

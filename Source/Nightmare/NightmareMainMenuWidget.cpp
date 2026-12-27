@@ -152,7 +152,7 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 	AddSized(Divider, 380.0f, 1.0f, 18.0f);
 	StartButton = MakeMenuButton(WidgetTree, TEXT("StartButton"), TEXT("開始遊戲"), true, 28);
 	StartButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleStartClicked);
-	AddSized(StartButton, 184.0f, 52.0f, 96.0f);
+	AddSized(StartButton, 184.0f, 52.0f, 64.0f);
 
 	MultiplayerButton = MakeMenuButton(WidgetTree, TEXT("MultiplayerButton"), TEXT("多人連線"), true, 28);
 	MultiplayerButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleMultiplayerClicked);
@@ -215,6 +215,11 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 	QuitButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleQuitClicked);
 	AddSized(QuitButton, 184.0f, 52.0f, 6.0f);
 
+	LobbyLabel = MakeMenuLabel(WidgetTree, TEXT("LobbyLabel"), LobbyStatusText, 19,
+		FLinearColor(0.62f, 0.85f, 0.62f, 1.0f));
+	LobbyLabel->SetJustification(ETextJustify::Left);
+	AddSized(LobbyLabel, 640.0f, 26.0f, 10.0f);
+
 	// Controls hint in Cinzel (latin only; no new subset glyphs).
 	UTextBlock* ControlsHint = MakeMenuLabel(WidgetTree, TEXT("ControlsHint"),
 		TEXT("WASD MOVE  SPACE JUMP  SHIFT ROLL  LMB FIRE  RMB RELOAD  E COLLECT  1/2/3 USE"),
@@ -238,6 +243,19 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 	}
 
 	return Super::RebuildWidget();
+}
+
+void UNightmareMainMenuWidget::SetLobbyStatusText(const FString& Text)
+{
+	if (LobbyStatusText == Text)
+	{
+		return;
+	}
+	LobbyStatusText = Text;
+	if (LobbyLabel)
+	{
+		LobbyLabel->SetText(FText::FromString(Text));
+	}
 }
 
 void UNightmareMainMenuWidget::HandleStartClicked()

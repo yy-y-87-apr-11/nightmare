@@ -23,6 +23,7 @@
 #include "Engine/Texture2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
+#include "Net/UnrealNetwork.h"
 
 ANightmarePickupActor::ANightmarePickupActor()
 {
@@ -115,6 +116,18 @@ void ANightmarePickupActor::BeginPlay()
 	}
 }
 
+void ANightmarePickupActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ANightmarePickupActor, ItemDef);
+	DOREPLIFETIME(ANightmarePickupActor, bCollected);
+	DOREPLIFETIME(ANightmarePickupActor, bGameplayFrozen);
+}
+
+void ANightmarePickupActor::OnRep_ItemDef() { RefreshVisual(); }
+void ANightmarePickupActor::OnRep_Collected() { if (bCollected) { ApplyCollectedVisual(); } }
+void ANightmarePickupActor::OnRep_GameplayFrozen() { ApplyFrozenVisual(); }
+
 void ANightmarePickupActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -177,11 +190,16 @@ void ANightmarePickupActor::Tick(float DeltaSeconds)
 void ANightmarePickupActor::SetGameplayFrozen(bool bFrozen)
 {
 	bGameplayFrozen = bFrozen;
+	ApplyFrozenVisual();
+}
+
+void ANightmarePickupActor::ApplyFrozenVisual()
+{
 	// Tick stays enabled while frozen so the effect label keeps
 	// billboarding; spin and touch are gated on bGameplayFrozen.
 	if (TouchSphere && !bCollected)
 	{
-		TouchSphere->SetCollisionEnabled(bFrozen ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryOnly);
+		TouchSphere->SetCollisionEnabled(bGameplayFrozen ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryOnly);
 	}
 }
 
@@ -189,6 +207,19 @@ void ANightmarePickupActor::SetItemDef(const FNightmareItemDef& InDef)
 {
 	ItemDef = InDef;
 	RefreshVisual();
+	// A touch item spawned already overlapping a pawn never gets
+	// a BeginOverlap (delegate binds in BeginPlay, pawn may be
+	// stationary). Apply immediately on the authority.
+	if (HasAuthority() && ItemDef.InteractMode == ENightmareItemInteractMode::TouchInstant)
+	{
+		TArray<AActor*> Overlapping;
+		GetOverlappingActors(Overlapping, ACharacter::StaticClass());
+		for (AActor* Actor : Overlapping)
+		{
+			OnTouchBeginOverlap(nullptr, Actor, nullptr, 0, false, FHitResult());
+			if (bCollected) { break; }
+		}
+	}
 }
 
 void ANightmarePickupActor::RefreshVisual()
@@ -362,16 +393,21 @@ void ANightmarePickupActor::MarkCollectedAndHide()
 		return;
 	}
 	bCollected = true;
-	// Nothing left to spin or billboard; stop ticking entirely
-	// instead of early-outing every interval until respawn cleanup.
-	SetActorTickEnabled(false);
 	if (UWorld* World = GetWorld())
 	{
 		if (ANightmareGameState* GS = World->GetGameState<ANightmareGameState>())
 		{
-			GS->RecordRoundPickup();
+			GS->RecordRoundPickup(); // authority-checked inside
 		}
 	}
+	ApplyCollectedVisual();
+}
+
+void ANightmarePickupActor::ApplyCollectedVisual()
+{
+	// Nothing left to spin or billboard; stop ticking entirely
+	// instead of early-outing every interval until respawn cleanup.
+	SetActorTickEnabled(false);
 	if (GrayboxMesh)
 	{
 		GrayboxMesh->SetVisibility(false);
@@ -406,6 +442,12 @@ void ANightmarePickupActor::MarkCollectedAndHide()
 
 bool ANightmarePickupActor::TryCollectInto(UNightmareInventoryComponent* Inventory)
 {
+	// Host authority: a client proxy must never collect locally;
+	// clients ask via DevCharacter::ServerTryCollectNearbyPickups.
+	if (GetWorld() && GetWorld()->GetNetMode() == NM_Client && !HasAuthority())
+	{
+		return false;
+	}
 	if (bCollected || bGameplayFrozen || !Inventory)
 	{
 		return false;
@@ -432,6 +474,10 @@ bool ANightmarePickupActor::TryTouchApply(
 	UNightmarePlayerEffectComponent* Effects,
 	ACharacter* KnockbackCharacter)
 {
+	if (GetWorld() && GetWorld()->GetNetMode() == NM_Client && !HasAuthority())
+	{
+		return false;
+	}
 	if (bCollected || bGameplayFrozen)
 	{
 		return false;
@@ -456,11 +502,18 @@ bool ANightmarePickupActor::TryTouchApply(
 
 	if (ItemDef.EffectType == ENightmareItemEffectType::Stamina && ItemDef.StaminaDeltaOnUse < 0.0f && KnockbackCharacter)
 	{
-		NightmareItemEffectApply::ApplyHitKnockback(
-			KnockbackCharacter,
-			GetActorLocation(),
-			KnockbackHorizontalSpeed,
-			KnockbackUpSpeed);
+		if (ANightmareDevCharacter* Player = Cast<ANightmareDevCharacter>(KnockbackCharacter))
+		{
+			Player->ApplyKnockbackFrom(GetActorLocation(), KnockbackHorizontalSpeed, KnockbackUpSpeed);
+		}
+		else
+		{
+			NightmareItemEffectApply::ApplyHitKnockback(
+				KnockbackCharacter,
+				GetActorLocation(),
+				KnockbackHorizontalSpeed,
+				KnockbackUpSpeed);
+		}
 	}
 
 	MarkCollectedAndHide();
@@ -481,6 +534,12 @@ void ANightmarePickupActor::OnTouchBeginOverlap(
 	(void)bFromSweep;
 	(void)SweepResult;
 
+	// Touch effects are host-simulated; the client proxy overlap
+	// would double-apply stamina/effects locally.
+	if (GetWorld() && GetWorld()->GetNetMode() == NM_Client && !HasAuthority())
+	{
+		return;
+	}
 	if (bCollected || !OtherActor || ItemDef.InteractMode != ENightmareItemInteractMode::TouchInstant)
 	{
 		return;

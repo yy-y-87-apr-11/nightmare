@@ -57,6 +57,8 @@ public:
 	/** TouchInstant item applied to this pawn: toast name + effect. */
 	void NotifyTouchItemApplied(const FNightmareItemDef& Def);
 	UNightmareInventoryComponent* GetInventory() const { return Inventory; }
+	/** Collect/use feedback delivered to this pawn's HUD (net evidence). */
+	int32 GetHudFeedbackCount() const { return HudFeedbackCount; }
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void SelectInventorySlot(int32 SlotIndex);
@@ -222,6 +224,24 @@ public:
 	void TryReload();
 	UNightmareAmmoComponent* GetAmmo() const { return Ammo; }
 	UFUNCTION(Server, Reliable) void ServerFireProjectile(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation);
+	// Host-authority gameplay requests (2026-12-27 net batch): clients
+	// ask, the listen-server host validates and mutates replicated
+	// state (inventory slots, pickup collected, ammo, effects).
+	UFUNCTION(Server, Reliable) void ServerTryCollectNearbyPickups();
+	UFUNCTION(Server, Reliable) void ServerTryUseInventorySlot(int32 SlotIndex);
+	UFUNCTION(Server, Reliable) void ServerTryReload();
+	UFUNCTION(Server, Reliable) void ServerStartRoll(FVector_NetQuantizeNormal Direction);
+	/** Toast + sfx feedback to the owning client (SfxKind 0 none, 1 pickup, 2 use). */
+	UFUNCTION(Client, Reliable) void ClientShowHudFeedback(const FString& Text, FLinearColor Color, int32 SfxKind);
+	UFUNCTION(Client, Reliable) void ClientNotifyTouchItemApplied(FNightmareItemDef Def);
+	UFUNCTION(Client, Reliable) void ClientApplyKnockback(FVector_NetQuantize SourceLocation, float HorizontalSpeed, float UpSpeed);
+	UFUNCTION(Client, Reliable) void ClientNotifyHurt();
+	/** Roll visual for simulated proxies (owner already rolls locally). */
+	UFUNCTION(NetMulticast, Unreliable) void MulticastStartRollVisual(FVector_NetQuantizeNormal Direction);
+	/** Knockback entry point: remote-owned pawns get a Client RPC so
+	 *  their local CharacterMovement applies the launch (a server-side
+	 *  LaunchCharacter on an autonomous proxy is predicted away). */
+	void ApplyKnockbackFrom(const FVector& SourceLocation, float HorizontalSpeed, float UpSpeed);
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Dev")
 	float GetProjectileSpeed() const { return ProjectileSpeed; }
@@ -287,6 +307,10 @@ protected:
 	void UpdateSkeletalAnimation();
 	void SyncProjectileDefaultsFromBaselines();
 	bool IsGameplaySimulationActive() const;
+	void CollectNearbyPickupsAuthority();
+	void UseInventorySlotAuthority(int32 SlotIndex);
+	void ReloadAuthority();
+	void DeliverHudFeedback(const FString& Text, const FLinearColor& Color, int32 SfxKind);
 	void UpdateBoundsRecovery(float DeltaSeconds);
 	bool TryBoundsRecovery();
 
@@ -404,6 +428,7 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Weapon")
 	TObjectPtr<UNightmareAmmoComponent> Ammo;
 	float FireCooldownRemaining = 0.0f;
+	int32 HudFeedbackCount = 0;
 	// Bounds recovery state: last grounded in-bounds location
 	// (recorded every Tick while standing inside the fence with
 	// margin), short cooldown so one excursion teleports once.

@@ -140,13 +140,13 @@ FString AnnouncementSubtitle(ENightmareRoundPhase Phase, float ElapsedSeconds)
 }
 
 ENightmareRoundOutcome EvaluateOutcome(
-	bool bAllHumansDepleted, bool bAnyHumanAlive, float ElapsedSeconds, float DurationSeconds)
+	bool bAllTeammatesDepleted, bool bAnyTeammateAlive, float ElapsedSeconds, float DurationSeconds)
 {
-	if (bAllHumansDepleted && !bAnyHumanAlive)
+	if (bAllTeammatesDepleted && !bAnyTeammateAlive)
 	{
 		return ENightmareRoundOutcome::Failed;
 	}
-	if (bAnyHumanAlive && ElapsedSeconds >= DurationSeconds)
+	if (bAnyTeammateAlive && ElapsedSeconds >= DurationSeconds)
 	{
 		return ENightmareRoundOutcome::Won;
 	}

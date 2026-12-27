@@ -9,7 +9,7 @@ UNightmareEnemyRoller::UNightmareEnemyRoller()
 	MoveSpeedMax = 520.0f;
 	AttackPowerMin = 5.0f;
 	AttackPowerMax = 20.0f;
-	// 10x sync with player MaxStamina 1000 (was 5–70 when Max was 100).
+	// Absolute band; player pool is 200 since 2026-12-27, enemy HP unchanged.
 	HealthMin = 50.0f;
 	HealthMax = 700.0f;
 	// More Wander so motion isn't "always chase at similar feel".

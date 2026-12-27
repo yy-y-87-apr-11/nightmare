@@ -13,6 +13,8 @@ class UNightmareMainMenuWidget;
 class UNightmareFailPopupWidget;
 class UNightmareFailPopupState;
 class UNightmareMultiplayerMenuWidget;
+class UNightmareSpectatorHudWidget;
+class UNightmareHudWidget;
 class ACameraActor;
 
 /** Owns main-menu and fail-popup widgets; bridges UI to ANightmareFlowGameMode. */
@@ -71,6 +73,14 @@ public:
 		const FString& Text, const FString& Subtitle, FLinearColor Color,
 		ENightmareRoundCue Cue, bool bPlayCue);
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow") bool IsSpectating() const { return bSpectating; }
+	/** Observer banner actually on screen (acceptance evidence). */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow") bool IsSpectatorHudVisible() const;
+	/** Spectator status HUD (teammate bars/clock/toast) on screen. */
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow") bool IsSpectatorStatusHudVisible() const;
+	/** Toast/announcement routing while spectating (companion item
+	 *  actions and phase announcements keep reaching the dead player). */
+	void ShowSpectatorToast(const FString& Text, const FLinearColor& Color);
+	void ShowSpectatorAnnouncement(const FString& Title, const FString& Subtitle, const FLinearColor& Color);
 
 protected:
 	void EnsureMainMenuWidget();
@@ -91,6 +101,11 @@ protected:
 	UFUNCTION() void HandleMultiplayerBackClicked();
 	UFUNCTION() void HandleCompanionCountChanged(int32 Count);
 	void EnsureMultiplayerWidget();
+	void EnsureSpectatorHudWidget();
+	void EnsureSpectatorStatusHudWidget();
+	void HideSpectatorHud();
+	void RefreshSpectatorHud();
+	void RefreshSpectatorStatusHud();
 	void SyncUiToPhase(ENightmareFlowPhase Phase);
 
 	void SetUiInputMode(bool bUiOnly);
@@ -101,6 +116,8 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UNightmareFailPopupWidget> FailPopupWidget;
 	UPROPERTY() TObjectPtr<UNightmareMultiplayerMenuWidget> MultiplayerWidget;
+	UPROPERTY() TObjectPtr<UNightmareSpectatorHudWidget> SpectatorHudWidget;
+	UPROPERTY() TObjectPtr<UNightmareHudWidget> SpectatorStatusHudWidget;
 	UPROPERTY() TObjectPtr<ACameraActor> MenuCamera;
 	bool bSpectating = false;
 	ENightmareFlowPhase LastSyncedPhase = ENightmareFlowPhase::MainMenu;

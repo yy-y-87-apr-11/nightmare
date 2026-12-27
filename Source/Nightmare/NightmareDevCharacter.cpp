@@ -31,6 +31,7 @@
 #include "NightmareHudWidget.h"
 #include "NightmareItemPresentation.h"
 #include "NightmareInventoryComponent.h"
+#include "NightmareItemEffectApply.h"
 #include "NightmareItemInstance.h"
 #include "NightmareMatchComponent.h"
 #include "NightmarePickupActor.h"
@@ -575,6 +576,13 @@ bool ANightmareDevCharacter::IsGameplaySimulationActive() const
 	{
 		return FlowGM->IsGameplayActive();
 	}
+	// Client: GameMode does not exist here; the replicated flow phase
+	// is the truth (previously this returned true even in the menu,
+	// so clients could fire/collect against a frozen world).
+	if (const ANightmareGameState* GS = GetWorld() ? GetWorld()->GetGameState<ANightmareGameState>() : nullptr)
+	{
+		return GS->FlowPhase == ENightmareFlowPhase::Playing;
+	}
 	return true;
 }
 
@@ -874,17 +882,18 @@ void ANightmareDevCharacter::SyncProjectileDefaultsFromBaselines()
 	{
 		ProjectileSpeed = ANightmareProjectileActor::ComputeDefaultSpeed(Movement->MaxWalkSpeed);
 	}
-	if (Stamina)
-	{
-		ProjectileDamage = ANightmareProjectileActor::ComputeDefaultDamage(Stamina->GetMaxStamina());
-	}
+	// Damage is decoupled from the stamina pool (2026-12-27): the pool
+	// was cut to 200, but enemy health bands did not change, so deriving
+	// damage as MaxStamina/20 would silently quintuple time-to-kill.
+	// 50 matches the companion's absolute ProjectileDamage.
+	ProjectileDamage = 50.0f;
 }
 
 void ANightmareDevCharacter::OnCapsuleHitProp(UPrimitiveComponent*,
 	AActor* OtherActor, UPrimitiveComponent*, FVector, const FHitResult& Hit)
 {
 	ANightmareDestructibleCrate* Prop = Cast<ANightmareDestructibleCrate>(OtherActor);
-	if (!Prop || !GetWorld()) { return; }
+	if (!Prop || !GetWorld() || !HasAuthority()) { return; } // host physics shoves; movement replicates
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (double* Last = PropShoveCooldown.Find(Prop))
 	{
@@ -978,8 +987,10 @@ void ANightmareDevCharacter::Tick(float DeltaSeconds)
 	}
 	ClampSelectedInventorySlot();
 	FireCooldownRemaining = FMath::Max(0.0f, FireCooldownRemaining - DeltaSeconds);
-	if (Ammo)
+	if (Ammo && HasAuthority())
 	{
+		// Reload timer is host-simulated; clients receive replicated
+		// magazine/reloading state (local ticking fought the rep).
 		Ammo->TickAmmo(DeltaSeconds);
 	}
 	UpdateRollVisual();
@@ -1034,13 +1045,28 @@ void ANightmareDevCharacter::StopJump() { StopJumping(); }
 
 void ANightmareDevCharacter::TryReload()
 {
+	if (!HasAuthority())
+	{
+		ServerTryReload();
+		return;
+	}
+	ReloadAuthority();
+}
+
+void ANightmareDevCharacter::ServerTryReload_Implementation()
+{
+	ReloadAuthority();
+}
+
+void ANightmareDevCharacter::ReloadAuthority()
+{
 	if (!IsGameplaySimulationActive() || IsRolling() || !Ammo)
 	{
 		return;
 	}
 	if (Ammo->TryStartReload())
 	{
-		ShowHudToast(TEXT("換彈匣中…"), FLinearColor(0.85f, 0.78f, 0.62f, 1.0f));
+		DeliverHudFeedback(TEXT("換彈匣中…"), FLinearColor(0.85f, 0.78f, 0.62f, 1.0f), 0);
 		UE_LOG(LogTemp, Display, TEXT("RELOAD start ammo=%d/%d"),
 			Ammo->GetAmmoInMagazine(), Ammo->MagazineCapacity);
 	}
@@ -1267,7 +1293,9 @@ FNightmareHudBuildInput ANightmareDevCharacter::BuildHudInput() const
 
 void ANightmareDevCharacter::EnsureStatusHudWidget()
 {
-	if (StatusHudWidget)
+	// Remote pawns on the host have a non-local PC; CreateWidget
+	// with it errors every tick (10k log lines in dual test).
+	if (!IsLocallyControlled() || StatusHudWidget)
 	{
 		return;
 	}
@@ -1373,6 +1401,25 @@ void ANightmareDevCharacter::Look(const FInputActionValue& Value)
 
 void ANightmareDevCharacter::TryCollectNearbyPickups()
 {
+	if (!HasAuthority())
+	{
+		ServerTryCollectNearbyPickups();
+		return;
+	}
+	CollectNearbyPickupsAuthority();
+}
+
+void ANightmareDevCharacter::ServerTryCollectNearbyPickups_Implementation()
+{
+	if (!IsGameplaySimulationActive())
+	{
+		return;
+	}
+	CollectNearbyPickupsAuthority();
+}
+
+void ANightmareDevCharacter::CollectNearbyPickupsAuthority()
+{
 	if (!Inventory || !GetWorld())
 	{
 		return;
@@ -1435,17 +1482,16 @@ void ANightmareDevCharacter::TryCollectNearbyPickups()
 			ToastColor = Pres.Color;
 		}
 		Toast += TEXT("（按 1/2/3 直接使用）");
-		UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::Pickup);
-		ShowHudToast(Toast, ToastColor);
-		RefreshStatusHud();
+		UE_LOG(LogTemp, Display, TEXT("NET collect ok count=%d owner=%s"), CollectedCount, *GetName());
+		DeliverHudFeedback(Toast, ToastColor, 1);
 	}
 	else if (RejectedFull > 0 || (NearbyUncollected > 0 && Inventory->IsFull()))
 	{
-		ShowHudToast(TEXT("物品欄已滿，無法撿取"), FLinearColor(1.0f, 0.55f, 0.15f, 1.0f));
+		DeliverHudFeedback(TEXT("物品欄已滿，無法撿取"), FLinearColor(1.0f, 0.55f, 0.15f, 1.0f), 0);
 	}
 	else if (RejectedTouchOnly > 0)
 	{
-		ShowHudToast(TEXT("觸碰型物品：直接走過去觸碰"), FLinearColor(1.0f, 0.85f, 0.4f, 1.0f));
+		DeliverHudFeedback(TEXT("觸碰型物品：直接走過去觸碰"), FLinearColor(1.0f, 0.85f, 0.4f, 1.0f), 0);
 	}
 }
 
@@ -1456,6 +1502,26 @@ void ANightmareDevCharacter::TryUseSelectedInventorySlot()
 }
 
 void ANightmareDevCharacter::TryUseInventorySlot(int32 SlotIndex)
+{
+	SelectInventorySlot(SlotIndex);
+	if (!HasAuthority())
+	{
+		ServerTryUseInventorySlot(SelectedInventorySlot);
+		return;
+	}
+	UseInventorySlotAuthority(SelectedInventorySlot);
+}
+
+void ANightmareDevCharacter::ServerTryUseInventorySlot_Implementation(int32 SlotIndex)
+{
+	if (!IsGameplaySimulationActive())
+	{
+		return;
+	}
+	UseInventorySlotAuthority(SlotIndex);
+}
+
+void ANightmareDevCharacter::UseInventorySlotAuthority(int32 SlotIndex)
 {
 	if (!Inventory || !Stamina)
 	{
@@ -1468,18 +1534,43 @@ void ANightmareDevCharacter::TryUseInventorySlot(int32 SlotIndex)
 	const bool bUsed = Inventory->TryUseSlot(SlotIndex, Stamina, PlayerEffects);
 	if (bUsed)
 	{
-		UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::UseItem);
 		const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(HeldDef);
-		ShowHudToast(
-			FString::Printf(TEXT("使用 %s %s"), *Pres.ItemName, *Pres.Label), Pres.Color);
+		UE_LOG(LogTemp, Display, TEXT("NET use ok slot=%d owner=%s"), SlotIndex, *GetName());
+		DeliverHudFeedback(
+			FString::Printf(TEXT("使用 %s %s"), *Pres.ItemName, *Pres.Label), Pres.Color, 2);
 	}
 	else
 	{
-		ShowHudToast(
+		DeliverHudFeedback(
 			FString::Printf(TEXT("欄位 %d 是空的"), SlotIndex + 1),
-			FLinearColor(1.0f, 0.55f, 0.15f, 1.0f));
+			FLinearColor(1.0f, 0.55f, 0.15f, 1.0f), 0);
 	}
+}
+
+void ANightmareDevCharacter::DeliverHudFeedback(const FString& Text, const FLinearColor& Color, int32 SfxKind)
+{
+	++HudFeedbackCount;
+	if (IsLocallyControlled() || !GetWorld() || GetWorld()->GetNetMode() == NM_Standalone)
+	{
+		if (SfxKind == 1) { UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::Pickup); }
+		else if (SfxKind == 2) { UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::UseItem); }
+		ShowHudToast(Text, Color);
+		RefreshStatusHud();
+	}
+	else
+	{
+		ClientShowHudFeedback(Text, Color, SfxKind);
+	}
+}
+
+void ANightmareDevCharacter::ClientShowHudFeedback_Implementation(const FString& Text, FLinearColor Color, int32 SfxKind)
+{
+	++HudFeedbackCount;
+	if (SfxKind == 1) { UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::Pickup); }
+	else if (SfxKind == 2) { UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::UseItem); }
+	ShowHudToast(Text, Color);
 	RefreshStatusHud();
+	UE_LOG(LogTemp, Display, TEXT("NET feedback %s"), *Text);
 }
 
 void ANightmareDevCharacter::ShowHudToast(const FString& Text, const FLinearColor& Color)
@@ -1513,6 +1604,12 @@ void ANightmareDevCharacter::ShowHudAnnouncement(
 
 void ANightmareDevCharacter::NotifyTouchItemApplied(const FNightmareItemDef& Def)
 {
+	if (HasAuthority() && !IsLocallyControlled()
+		&& GetWorld() && GetWorld()->GetNetMode() != NM_Standalone)
+	{
+		ClientNotifyTouchItemApplied(Def);
+		return;
+	}
 	if (IsLocallyControlled())
 	{
 		UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::Pickup);
@@ -1521,6 +1618,32 @@ void ANightmareDevCharacter::NotifyTouchItemApplied(const FNightmareItemDef& Def
 	ShowHudToast(
 		FString::Printf(TEXT("觸碰 %s %s"), *Pres.ItemName, *Pres.Label), Pres.Color);
 	RefreshStatusHud();
+}
+
+void ANightmareDevCharacter::ClientNotifyTouchItemApplied_Implementation(FNightmareItemDef Def)
+{
+	NotifyTouchItemApplied(Def);
+}
+
+void ANightmareDevCharacter::ApplyKnockbackFrom(const FVector& SourceLocation, float HorizontalSpeed, float UpSpeed)
+{
+	if (HasAuthority() && !IsLocallyControlled()
+		&& GetWorld() && GetWorld()->GetNetMode() != NM_Standalone)
+	{
+		ClientApplyKnockback(FVector_NetQuantize(SourceLocation), HorizontalSpeed, UpSpeed);
+		return;
+	}
+	NightmareItemEffectApply::ApplyHitKnockback(this, SourceLocation, HorizontalSpeed, UpSpeed);
+}
+
+void ANightmareDevCharacter::ClientApplyKnockback_Implementation(FVector_NetQuantize SourceLocation, float HorizontalSpeed, float UpSpeed)
+{
+	NightmareItemEffectApply::ApplyHitKnockback(this, FVector(SourceLocation), HorizontalSpeed, UpSpeed);
+}
+
+void ANightmareDevCharacter::ClientNotifyHurt_Implementation()
+{
+	UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::PlayerHurt);
 }
 
 FQuat ANightmareDevCharacter::ComputeRollVisualQuat(
@@ -1569,7 +1692,42 @@ bool ANightmareDevCharacter::TryStartRoll(const FVector& Direction)
 		this, ENightmareSfx::RollCloth, GetActorLocation());
 	UE_LOG(LogTemp, Display, TEXT("ROLL start dir=%s count=%d"),
 		*RollDirection.ToCompactString(), RollsPerformed);
+	if (GetWorld() && GetWorld()->GetNetMode() != NM_Standalone)
+	{
+		if (HasAuthority())
+		{
+			MulticastStartRollVisual(FVector_NetQuantizeNormal(RollDirection));
+		}
+		else
+		{
+			ServerStartRoll(FVector_NetQuantizeNormal(RollDirection));
+		}
+	}
 	return true;
+}
+
+void ANightmareDevCharacter::ServerStartRoll_Implementation(FVector_NetQuantizeNormal Direction)
+{
+	if (!IsGameplaySimulationActive() || FVector(Direction).IsNearlyZero())
+	{
+		return;
+	}
+	MulticastStartRollVisual(Direction);
+}
+
+void ANightmareDevCharacter::MulticastStartRollVisual_Implementation(FVector_NetQuantizeNormal Direction)
+{
+	if (IsLocallyControlled() || !GetWorld())
+	{
+		return; // owner already rolling with velocity + visual
+	}
+	RollDirection = FVector(Direction).GetSafeNormal2D();
+	const float Now = GetWorld()->GetTimeSeconds();
+	RollStartTime = Now;
+	RollUntilTime = Now + 0.65f;
+	RollCooldownUntilTime = Now + 1.05f;
+	++RollsPerformed;
+	UE_LOG(LogTemp, Display, TEXT("NET roll visual pawn=%s count=%d"), *GetName(), RollsPerformed);
 }
 
 bool ANightmareDevCharacter::IsRolling() const
@@ -1685,6 +1843,21 @@ void ANightmareDevCharacter::ServerFireProjectile_Implementation(FVector_NetQuan
 	if (FVector::Dist(FVector(SpawnLocation), GetActorLocation()) > 600.0f)
 	{
 		return;
+	}
+	// Host validates cadence + magazine: the client's local consume
+	// is prediction only, replicated ammo corrects any divergence.
+	if (FireCooldownRemaining > 0.0f || IsRolling())
+	{
+		return;
+	}
+	if (Ammo && !Ammo->TryConsumeRound())
+	{
+		return;
+	}
+	FireCooldownRemaining = 0.32f;
+	if (Weapon)
+	{
+		Weapon->PlayFireFX(Dir); // authority: multicasts FX to other clients
 	}
 	FActorSpawnParameters Params;
 	Params.Owner = this;

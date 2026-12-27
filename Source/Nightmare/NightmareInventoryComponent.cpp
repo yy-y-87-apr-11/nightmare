@@ -5,12 +5,20 @@
 #include "NightmareItemInstance.h"
 #include "NightmarePlayerEffectComponent.h"
 #include "NightmareStaminaComponent.h"
+#include "Net/UnrealNetwork.h"
 
 UNightmareInventoryComponent::UNightmareInventoryComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
+	SetIsReplicatedByDefault(true);
 	SlotCount = 3;
 	EnsureSlotArray();
+}
+
+void UNightmareInventoryComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(UNightmareInventoryComponent, SlotStates);
 }
 
 void UNightmareInventoryComponent::EnsureSlotArray()
@@ -19,6 +27,54 @@ void UNightmareInventoryComponent::EnsureSlotArray()
 	if (Slots.Num() != SlotCount)
 	{
 		Slots.SetNum(SlotCount);
+	}
+	if (SlotStates.Num() != SlotCount)
+	{
+		SlotStates.SetNum(SlotCount);
+	}
+}
+
+void UNightmareInventoryComponent::SyncSlotStates()
+{
+	EnsureSlotArray();
+	for (int32 Index = 0; Index < Slots.Num(); ++Index)
+	{
+		FNightmareInventorySlotState& State = SlotStates[Index];
+		if (Slots[Index])
+		{
+			State.bOccupied = true;
+			State.Def = Slots[Index]->GetDef();
+			State.RemainingUses = Slots[Index]->GetRemainingUses();
+		}
+		else
+		{
+			State = FNightmareInventorySlotState();
+		}
+	}
+}
+
+void UNightmareInventoryComponent::AdoptSlotStates(const TArray<FNightmareInventorySlotState>& InStates)
+{
+	SlotStates = InStates;
+	OnRep_SlotStates();
+}
+
+void UNightmareInventoryComponent::OnRep_SlotStates()
+{
+	// Client (or test) rebuild: local instances mirror the host.
+	SlotCount = FMath::Clamp(SlotStates.Num(), 1, 16);
+	Slots.SetNum(SlotCount);
+	for (int32 Index = 0; Index < SlotCount; ++Index)
+	{
+		const FNightmareInventorySlotState& State = SlotStates[Index];
+		if (!State.bOccupied)
+		{
+			Slots[Index] = nullptr;
+			continue;
+		}
+		UNightmareItemInstance* Instance = NewObject<UNightmareItemInstance>(this);
+		Instance->InitializeFromDefWithUses(State.Def, State.RemainingUses);
+		Slots[Index] = Instance;
 	}
 }
 
@@ -62,6 +118,7 @@ int32 UNightmareInventoryComponent::TryAddItem(UNightmareItemInstance* Item)
 		if (!Slots[Index])
 		{
 			Slots[Index] = Item;
+			SyncSlotStates();
 			return Index;
 		}
 	}
@@ -74,6 +131,7 @@ void UNightmareInventoryComponent::ClearSlot(int32 SlotIndex)
 	if (Slots.IsValidIndex(SlotIndex))
 	{
 		Slots[SlotIndex] = nullptr;
+		SyncSlotStates();
 	}
 }
 
@@ -84,6 +142,7 @@ void UNightmareInventoryComponent::ClearAll()
 	{
 		Slots[Index] = nullptr;
 	}
+	SyncSlotStates();
 }
 
 bool UNightmareInventoryComponent::TryUseSlot(
@@ -124,5 +183,6 @@ bool UNightmareInventoryComponent::TryUseSlot(
 	{
 		Slots[SlotIndex] = nullptr;
 	}
+	SyncSlotStates();
 	return true;
 }

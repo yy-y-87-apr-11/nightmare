@@ -19,6 +19,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Item")
 	void InitializeFromDef(const FNightmareItemDef& InDef);
 
+	/** Replication rebuild: def + authoritative remaining uses. */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Item")
+	void InitializeFromDefWithUses(const FNightmareItemDef& InDef, int32 InRemainingUses);
+
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Item")
 	bool CanUse() const;
 

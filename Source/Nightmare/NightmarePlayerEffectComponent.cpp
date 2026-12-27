@@ -2,10 +2,13 @@
 
 #include "NightmarePlayerEffectComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/Character.h"
+#include "Net/UnrealNetwork.h"
 
 UNightmarePlayerEffectComponent::UNightmarePlayerEffectComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
+	SetIsReplicatedByDefault(true);
 	BaselineMaxWalkSpeed = 600.0f;
 	BaselineJumpZVelocity = 700.0f;
 	BaselineGravityScale = 1.0f;
@@ -15,6 +18,29 @@ UNightmarePlayerEffectComponent::UNightmarePlayerEffectComponent()
 	ActiveGravityScale = 1.0f;
 	JumpTimeRemaining = 0.0f;
 	bBaselineCaptured = false;
+}
+
+void UNightmarePlayerEffectComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(UNightmarePlayerEffectComponent, SpeedMultiplier);
+	DOREPLIFETIME(UNightmarePlayerEffectComponent, SpeedTimeRemaining);
+	DOREPLIFETIME(UNightmarePlayerEffectComponent, JumpHeightMultiplier);
+	DOREPLIFETIME(UNightmarePlayerEffectComponent, ActiveGravityScale);
+	DOREPLIFETIME(UNightmarePlayerEffectComponent, JumpTimeRemaining);
+}
+
+void UNightmarePlayerEffectComponent::OnRep_EffectState()
+{
+	if (ACharacter* OwnerChar = Cast<ACharacter>(GetOwner()))
+	{
+		UCharacterMovementComponent* Movement = OwnerChar->GetCharacterMovement();
+		if (Movement && !bBaselineCaptured)
+		{
+			CaptureBaselineFromMovement(Movement);
+		}
+		ApplyToMovement(Movement);
+	}
 }
 
 void UNightmarePlayerEffectComponent::CaptureBaselineFromMovement(UCharacterMovementComponent* Movement)

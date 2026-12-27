@@ -115,8 +115,10 @@ void ANightmareEnemyActor::BeginPlay()
 	{
 		TouchSphere->OnComponentBeginOverlap.AddDynamic(this, &ANightmareEnemyActor::OnTouchBeginOverlap);
 	}
-	if (EnemyHealth)
+	if (EnemyHealth && !(GetWorld() && GetWorld()->GetNetMode() == NM_Client && !HasAuthority()))
 	{
+		// Client proxies keep replicated health; resetting here would
+		// refill the bar to the constructor default on join.
 		EnemyHealth->ResetHealth();
 	}
 	ApplyLocomotionHeight();
@@ -129,6 +131,20 @@ void ANightmareEnemyActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>&
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ANightmareEnemyActor, LocomotionType);
+	DOREPLIFETIME(ANightmareEnemyActor, Stats);
+	DOREPLIFETIME(ANightmareEnemyActor, bGameplayFrozen);
+}
+
+void ANightmareEnemyActor::OnRep_Stats() { RefreshVisualFromStats(); }
+void ANightmareEnemyActor::OnRep_GameplayFrozen() { ApplyFrozenVisual(true); }
+
+void ANightmareEnemyActor::MulticastHitReaction_Implementation()
+{
+	if (!HasAuthority())
+	{
+		HitReactionTime = 0.35f;
+		UNightmareSfxSubsystem::PlaySfxAtLocation(this, ENightmareSfx::EnemyHit, GetActorLocation());
+	}
 }
 
 void ANightmareEnemyActor::OnRep_LocomotionType()
@@ -138,6 +154,10 @@ void ANightmareEnemyActor::OnRep_LocomotionType()
 
 void ANightmareEnemyActor::Despawn()
 {
+	if (GetWorld() && GetWorld()->GetNetMode() == NM_Client && !HasAuthority())
+	{
+		return; // host destroys; the destroy replicates
+	}
 	if (bDespawned)
 	{
 		return;
@@ -423,14 +443,19 @@ void ANightmareEnemyActor::ApplyLocomotionHeight()
 void ANightmareEnemyActor::SetGameplayFrozen(bool bFrozen, bool bPauseAnims)
 {
 	bGameplayFrozen = bFrozen;
-	SetActorTickEnabled(!bFrozen);
+	ApplyFrozenVisual(bPauseAnims);
+}
+
+void ANightmareEnemyActor::ApplyFrozenVisual(bool bPauseAnims)
+{
+	SetActorTickEnabled(!bGameplayFrozen);
 	if (CharacterMesh)
 	{
-		CharacterMesh->bPauseAnims = bFrozen && bPauseAnims;
+		CharacterMesh->bPauseAnims = bGameplayFrozen && bPauseAnims;
 	}
 	if (TouchSphere && !bDespawned)
 	{
-		TouchSphere->SetCollisionEnabled(bFrozen ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryOnly);
+		TouchSphere->SetCollisionEnabled(bGameplayFrozen ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryOnly);
 	}
 }
 
@@ -448,6 +473,10 @@ bool ANightmareEnemyActor::IsDebugTextEnabled() const
 
 bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, ACharacter* KnockbackCharacter)
 {
+	if (GetWorld() && GetWorld()->GetNetMode() == NM_Client && !HasAuthority())
+	{
+		return false;
+	}
 	if (bDespawned || bGameplayFrozen || !Stamina)
 	{
 		return false;
@@ -471,11 +500,23 @@ bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, 
 
 	if (KnockbackCharacter && Stats.AttackPower > 0.0f)
 	{
-		NightmareItemEffectApply::ApplyHitKnockback(
-			KnockbackCharacter,
-			GetActorLocation(),
-			KnockbackHorizontalSpeed,
-			KnockbackUpSpeed);
+		if (ANightmareDevCharacter* Player = Cast<ANightmareDevCharacter>(KnockbackCharacter))
+		{
+			Player->ApplyKnockbackFrom(GetActorLocation(), KnockbackHorizontalSpeed, KnockbackUpSpeed);
+			if (!Player->IsLocallyControlled() && GetWorld()
+				&& GetWorld()->GetNetMode() != NM_Standalone)
+			{
+				Player->ClientNotifyHurt();
+			}
+		}
+		else
+		{
+			NightmareItemEffectApply::ApplyHitKnockback(
+				KnockbackCharacter,
+				GetActorLocation(),
+				KnockbackHorizontalSpeed,
+				KnockbackUpSpeed);
+		}
 	}
 
 	if (GEngine && IsDebugTextEnabled())
@@ -493,6 +534,10 @@ bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, 
 
 bool ANightmareEnemyActor::TryTakeProjectileHit(float DamageAmount)
 {
+	if (GetWorld() && GetWorld()->GetNetMode() == NM_Client && !HasAuthority())
+	{
+		return false;
+	}
 	if (bDespawned || bGameplayFrozen || !EnemyHealth || DamageAmount <= 0.0f)
 	{
 		return false;
@@ -502,6 +547,10 @@ bool ANightmareEnemyActor::TryTakeProjectileHit(float DamageAmount)
 	HitReactionTime = 0.35f;
 	UNightmareSfxSubsystem::PlaySfxAtLocation(
 		this, ENightmareSfx::EnemyHit, GetActorLocation());
+	if (GetWorld() && GetWorld()->GetNetMode() != NM_Standalone)
+	{
+		MulticastHitReaction();
+	}
 
 	if (GEngine && IsDebugTextEnabled())
 	{

@@ -1,13 +1,23 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "NightmareEnemyHealthComponent.h"
+#include "Net/UnrealNetwork.h"
 
 UNightmareEnemyHealthComponent::UNightmareEnemyHealthComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
+	SetIsReplicatedByDefault(true);
 	MaxHealth = 250.0f;
 	CurrentHealth = 250.0f;
 	bIsDepleted = false;
+}
+
+void UNightmareEnemyHealthComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(UNightmareEnemyHealthComponent, MaxHealth);
+	DOREPLIFETIME(UNightmareEnemyHealthComponent, CurrentHealth);
+	DOREPLIFETIME(UNightmareEnemyHealthComponent, bIsDepleted);
 }
 
 float UNightmareEnemyHealthComponent::ComputeDefaultBaseline(float PlayerMaxStamina)

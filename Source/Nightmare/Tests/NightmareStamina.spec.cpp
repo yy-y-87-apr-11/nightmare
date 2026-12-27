@@ -16,14 +16,14 @@ void FNightmareStaminaSpec::Define()
 {
 	Describe("UNightmareStaminaComponent", [this]()
 	{
-		It("defaults MaxStamina and CurrentStamina to 1000", [this]()
+		It("defaults MaxStamina and CurrentStamina to 200 (1/5 pool)", [this]()
 		{
 			UNightmareStaminaComponent* Stamina = NewObject<UNightmareStaminaComponent>(GetTransientPackage());
 			TestNotNull(TEXT("stamina component"), Stamina);
 
-			TestEqual(TEXT("default max"), Stamina->GetMaxStamina(), 1000.0f);
-			TestEqual(TEXT("default current"), Stamina->GetCurrentStamina(), 1000.0f);
-			TestEqual(TEXT("default drain"), Stamina->GetStaminaDrainPerSecond(), 5.0f);
+			TestEqual(TEXT("default max"), Stamina->GetMaxStamina(), 200.0f);
+			TestEqual(TEXT("default current"), Stamina->GetCurrentStamina(), 200.0f);
+			TestEqual(TEXT("default drain"), Stamina->GetStaminaDrainPerSecond(), 1.0f);
 			TestFalse(TEXT("not depleted by default"), Stamina->IsDepleted());
 		});
 
@@ -76,6 +76,20 @@ void FNightmareStaminaSpec::Define()
 
 			TestEqual(TEXT("current at floor"), Stamina->GetCurrentStamina(), 0.0f);
 			TestTrue(TEXT("depleted signal"), Stamina->IsDepleted());
+		});
+
+		It("latches at zero: a heal after depletion cannot revive", [this]()
+		{
+			UNightmareStaminaComponent* Stamina = NewObject<UNightmareStaminaComponent>(GetTransientPackage());
+			Stamina->SetMaxStamina(100.0f);
+			Stamina->ResetStamina();
+			Stamina->ApplyDelta(-100.0f);
+			TestTrue(TEXT("depleted at zero"), Stamina->IsDepleted());
+			TestEqual(TEXT("heal does not revive"), Stamina->ApplyDelta(50.0f), 0.0f);
+			TestTrue(TEXT("still depleted"), Stamina->IsDepleted());
+			Stamina->ResetStamina();
+			TestEqual(TEXT("reset revives for new round"), Stamina->GetCurrentStamina(), 100.0f);
+			TestFalse(TEXT("not depleted after reset"), Stamina->IsDepleted());
 		});
 
 		It("drains stamina over TickStamina using StaminaDrainPerSecond", [this]()

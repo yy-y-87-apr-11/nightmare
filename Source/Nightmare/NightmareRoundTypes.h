@@ -53,8 +53,8 @@ struct FNightmareRoundTuning
 	int32 MaxAliveEnemies = 4;
 
 	/**
-	 * Multiplier on the base stamina drain (5/s, pool 1000). The anchor
-	 * curve integrates to ~165 base-seconds (~826 stamina) over 300s, so a
+	 * Multiplier on the base stamina drain (1/s, pool 200). The anchor
+	 * curve integrates to ~165 base-seconds (~165 stamina) over 300s, so a
 	 * clean run survives on the pool alone with headroom for enemy hits;
 	 * pickups cover mistakes. A flat 1.0 would drain 1500 and be
 	 * mathematically unwinnable.
@@ -172,14 +172,19 @@ namespace NightmareRound
 	FString AnnouncementSubtitle(ENightmareRoundPhase Phase, float ElapsedSeconds);
 
 	/**
-	 * Round outcome from the two authoritative facts. Depletion of every
-	 * human wins over the clock on the same tick (dying at 300.0s is a
-	 * loss, matching UNightmareMatchComponent::Evaluate priority).
-	 * bAnyHumanAlive=false with bAllHumansDepleted=false (no humans yet)
-	 * stays Ongoing so menu / login frames never settle the round.
+	 * Round outcome from the two authoritative facts. "Teammate" means
+	 * every survivor: human players plus AI companions. A dead human
+	 * spectates while any teammate lives; the round fails only when
+	 * every teammate is depleted, and wins at time-up if any teammate
+	 * is still alive (even if the local player is spectating).
+	 * Total depletion wins over the clock on the same tick (the last
+	 * teammate dying at 300.0s is a loss, matching
+	 * UNightmareMatchComponent::Evaluate priority).
+	 * bAnyTeammateAlive=false with bAllTeammatesDepleted=false (nobody
+	 * spawned yet) stays Ongoing so menu / login frames never settle.
 	 */
 	ENightmareRoundOutcome EvaluateOutcome(
-		bool bAllHumansDepleted, bool bAnyHumanAlive, float ElapsedSeconds,
+		bool bAllTeammatesDepleted, bool bAnyTeammateAlive, float ElapsedSeconds,
 		float DurationSeconds = SurviveDurationSeconds);
 
 	/** True exactly when the clock crosses BoundarySeconds this step. */

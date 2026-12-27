@@ -271,6 +271,11 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	bool bTestMode;
 
+	/** Spectator: hide own stamina/inventory/ammo, keep teammate
+	 *  bars, toasts, announcements and the round clock. */
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	bool bSpectatorMode;
+
 	/** Teammates for the left-side status ledger (max 3 rows drawn). */
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	TArray<FNightmareHudTeammate> Teammates;
@@ -303,6 +308,7 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 		, ProjectileSpeed(0.0f)
 		, ProjectileDamage(0.0f)
 		, bTestMode(false)
+		, bSpectatorMode(false)
 	{
 	}
 };
@@ -365,6 +371,9 @@ struct NIGHTMARE_API FNightmareHudSnapshot
 
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	bool bTestMode;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	bool bSpectatorMode = false;
 
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	TArray<FNightmareHudTeammate> Teammates;

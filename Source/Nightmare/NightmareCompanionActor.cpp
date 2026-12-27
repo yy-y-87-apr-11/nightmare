@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "NightmareCompanionActor.h"
+#include "Net/UnrealNetwork.h"
 
 #include "Animation/AnimSequence.h"
 #include "Components/CapsuleComponent.h"
@@ -14,6 +15,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "NightmareDevCharacter.h"
+#include "NightmareFlowPlayerController.h"
 #include "NightmareEnemyActor.h"
 #include "NightmareItemPresentation.h"
 #include "NightmareInventoryComponent.h"
@@ -124,6 +126,16 @@ ANightmareCompanionActor::ANightmareCompanionActor()
 	}
 }
 
+void ANightmareCompanionActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ANightmareCompanionActor, SlotIndex);
+	DOREPLIFETIME(ANightmareCompanionActor, bHumanControlled);
+	DOREPLIFETIME(ANightmareCompanionActor, bGameplayFrozen);
+}
+
+void ANightmareCompanionActor::OnRep_SlotIndex() { ApplySlotTint(); }
+
 void ANightmareCompanionActor::BeginPlay()
 {
 	Super::BeginPlay();
@@ -134,7 +146,7 @@ void ANightmareCompanionActor::BeginPlay()
 	// Spawn Z comes from the leader (safe spawn Z=220, feet ~32cm over
 	// the lot pad). Snap the capsule onto the ground below so the
 	// companion starts grounded instead of hovering/falling in.
-	if (UWorld* World = GetWorld())
+	if (UWorld* World = GetWorld(); World && HasAuthority())
 	{
 		const FVector Loc = GetActorLocation();
 		FHitResult Hit;
@@ -183,6 +195,25 @@ void ANightmareCompanionActor::ApplySlotTint()
 void ANightmareCompanionActor::AnnounceItemAction(
 	const TCHAR* VerbEn, const TCHAR* VerbZh, const FNightmareItemDef& Def)
 {
+	AnnounceItemActionLocal(VerbEn, VerbZh, Def);
+	if (GetWorld() && GetWorld()->GetNetMode() != NM_Standalone && HasAuthority())
+	{
+		MulticastAnnounceItemAction(FString(VerbEn), FString(VerbZh), Def);
+	}
+}
+
+void ANightmareCompanionActor::MulticastAnnounceItemAction_Implementation(
+	const FString& VerbEn, const FString& VerbZh, FNightmareItemDef Def)
+{
+	if (!HasAuthority())
+	{
+		AnnounceItemActionLocal(*VerbEn, *VerbZh, Def);
+	}
+}
+
+void ANightmareCompanionActor::AnnounceItemActionLocal(
+	const TCHAR* VerbEn, const TCHAR* VerbZh, const FNightmareItemDef& Def)
+{
 	const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(Def);
 	LastActionLabelText = FString::Printf(TEXT("ALLY %s %s\n%s"),
 		VerbEn, *NightmareItemPresentation::WorldItemNameFor(Def.EffectType), *Pres.Label);
@@ -197,10 +228,45 @@ void ANightmareCompanionActor::AnnounceItemAction(
 	}
 	// Chinese toast on the local player's HUD (same channel as the
 	// player's own pickup/use toasts).
-	if (ANightmareDevCharacter* LeaderChar = Cast<ANightmareDevCharacter>(ResolveLeader()))
+	// Toast goes to this machine's local player (host leader on the
+	// server, the joining player on a client).
+	ANightmareDevCharacter* ToastTarget = Cast<ANightmareDevCharacter>(ResolveLeader());
+	if (!ToastTarget || !ToastTarget->IsLocallyControlled())
 	{
-		LeaderChar->ShowHudToast(FString::Printf(TEXT("隊友%s %s %s"),
-			VerbZh, *Pres.ItemName, *Pres.Label), Pres.Color);
+		ToastTarget = nullptr;
+		if (GetWorld())
+		{
+			for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+			{
+				if (ANightmareDevCharacter* Pawn = Cast<ANightmareDevCharacter>(It->Get() ? It->Get()->GetPawn() : nullptr);
+					Pawn && Pawn->IsLocallyControlled())
+				{
+					ToastTarget = Pawn;
+					break;
+				}
+			}
+		}
+	}
+	const FString ToastText = FString::Printf(TEXT("隊友%s %s %s"),
+		VerbZh, *Pres.ItemName, *Pres.Label);
+	if (ToastTarget)
+	{
+		ToastTarget->ShowHudToast(ToastText, Pres.Color);
+	}
+	else if (GetWorld())
+	{
+		// Local player is dead/spectating: companion toasts keep
+		// reaching them on the spectator status HUD.
+		for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+		{
+			if (ANightmareFlowPlayerController* FlowPC =
+				Cast<ANightmareFlowPlayerController>(It->Get());
+				FlowPC && FlowPC->IsLocalController() && FlowPC->IsSpectating())
+			{
+				FlowPC->ShowSpectatorToast(ToastText, Pres.Color);
+				break;
+			}
+		}
 	}
 	UE_LOG(LogTemp, Display, TEXT("COMPANION_ANNOUNCE slot=%d %s"),
 		SlotIndex, *LastActionLabelText.Replace(TEXT("\n"), TEXT(" | ")));
@@ -445,13 +511,27 @@ FString ANightmareCompanionActor::GetCurrentAnimName() const
 
 APawn* ANightmareCompanionActor::ResolveLeader()
 {
-	if (Leader)
+	// Only a living survivor pawn leads (2026-12-27): when the player
+	// dies their pawn is destroyed and replaced by a spectator, and
+	// following either would let the observer steer the companion (or
+	// chase a corpse location). With no survivor leader the companion
+	// holds its own ground: LeaderDist reads 0, flee biases to centre.
+	if (Leader && IsValid(Leader) && Leader->IsA<ANightmareDevCharacter>())
 	{
 		return Leader;
 	}
+	Leader = nullptr;
 	if (UWorld* World = GetWorld())
 	{
-		Leader = UGameplayStatics::GetPlayerPawn(World, 0);
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			APawn* Pawn = It->Get() ? It->Get()->GetPawn() : nullptr;
+			if (Pawn && Pawn->IsA<ANightmareDevCharacter>())
+			{
+				Leader = Pawn;
+				break;
+			}
+		}
 	}
 	return Leader;
 }
@@ -661,7 +741,7 @@ int32 ANightmareCompanionActor::DecideItemUseEffect(
 	{
 		return static_cast<int32>(ENightmareItemEffectType::Speed);
 	}
-	// Heal early: drain is constant and a rolled heal (<= +30 of 1000)
+	// Heal early: drain is constant and a rolled heal (<= +30 of 200)
 	// is fully absorbed below 90%, so waiting for 50% only hid the
 	// behaviour for ~100s and risked dying with the item unused.
 	if (StaminaFraction < 0.90f && bHasStaminaItem)

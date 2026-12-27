@@ -42,8 +42,8 @@
 
 | 參數 | 起始假設 |
 |------|----------|
-| `MaxStamina` | **1000** |
-| `StaminaDrainPerSecond` | > 0（實作預設 5） |
+| `MaxStamina` | **200**（2026-12-27 由 1000 減剩 1/5，玩家＋NPC 隊友） |
+| `StaminaDrainPerSecond` | > 0（實作預設 **1**，隨血池等比；敵擊 5–20／回復 ≤30 維持絕對值） |
 | `SurviveDurationSeconds` | 120 |
 | 物品 `MaxUses` | ≥ 1 |
 | 物品 `StaminaDeltaOnUse` | 可正可負 |

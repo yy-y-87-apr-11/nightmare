@@ -16,6 +16,7 @@ class NIGHTMARE_API UNightmareEnemyHealthComponent : public UActorComponent
 
 public:
 	UNightmareEnemyHealthComponent();
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|EnemyHealth")
 	void ResetHealth();
@@ -41,13 +42,13 @@ public:
 	static float ComputeDefaultBaseline(float PlayerMaxStamina);
 
 protected:
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Nightmare|EnemyHealth", meta = (ClampMin = "1.0"))
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Replicated, Category = "Nightmare|EnemyHealth", meta = (ClampMin = "1.0"))
 	float MaxHealth;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|EnemyHealth")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|EnemyHealth", Replicated)
 	float CurrentHealth;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|EnemyHealth")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|EnemyHealth", Replicated)
 	bool bIsDepleted;
 
 private:

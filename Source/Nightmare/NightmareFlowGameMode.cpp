@@ -80,12 +80,70 @@ void ANightmareFlowGameMode::PostLogin(APlayerController* NewPlayer)
 	// Human takes a survivor slot: despawn that slot's AI companion.
 	const int32 Slot = GetHumanPlayerCount() - 1;
 	if (Slot >= 1) { OnHumanTookSlot(Slot); }
+	if (ANightmareGameState* GS = GetGameState<ANightmareGameState>())
+	{
+		GS->HumanPlayerCount = GetHumanPlayerCount();
+	}
+	UE_LOG(LogTemp, Display, TEXT("NET postlogin slot=%d humans=%d phase=%d local=%d"),
+		Slot, GetHumanPlayerCount(), static_cast<int32>(FlowPhase),
+		NewPlayer && NewPlayer->IsLocalController() ? 1 : 0);
 	if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(NewPlayer))
 	{
 		if (FlowPC->IsLocalController()) { FlowPC->ClientSyncFlowPhase_Implementation(FlowPhase); }
 		else { FlowPC->ClientSyncFlowPhase(FlowPhase); }
 	}
 }
+void ANightmareFlowGameMode::Logout(AController* Exiting)
+{
+	const int32 HumansAfter = FMath::Max(0, GetHumanPlayerCount() - 1);
+	UE_LOG(LogTemp, Display, TEXT("NET logout humansAfter=%d phase=%d companions=%d"),
+		HumansAfter, static_cast<int32>(FlowPhase), Companions.Num());
+	Super::Logout(Exiting);
+	if (ANightmareGameState* GS = GetGameState<ANightmareGameState>())
+	{
+		GS->HumanPlayerCount = FMath::Max(1, HumansAfter);
+	}
+	// Mid-round departure: refill the empty survivor slot with an AI
+	// companion so the team does not shrink below its starting size
+	// (existing companions keep position/stamina; only the new one
+	// spawns at the leader formation point).
+	Companions.RemoveAll([](const ANightmareCompanionActor* C) { return !C || !IsValid(C); });
+	if (FlowPhase != ENightmareFlowPhase::Playing || HumansAfter < 1
+		|| HumansAfter + Companions.Num() >= 4 || CompanionCount <= 0)
+	{
+		return;
+	}
+	APawn* LeaderPawn = nullptr;
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		if (It->Get() && It->Get() != Exiting && It->Get()->GetPawn())
+		{
+			LeaderPawn = It->Get()->GetPawn();
+			break;
+		}
+	}
+	if (!LeaderPawn)
+	{
+		return;
+	}
+	const int32 Slot = FMath::Clamp(HumansAfter + Companions.Num(), 1, 3);
+	const FRotator LeaderYaw(0.0f, LeaderPawn->GetActorRotation().Yaw, 0.0f);
+	const FVector Loc = LeaderPawn->GetActorLocation()
+		+ LeaderYaw.RotateVector(ANightmareCompanionActor::FormationOffsetForSlot(Slot))
+		+ FVector(0.0f, 0.0f, 120.0f);
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	if (ANightmareCompanionActor* Companion = GetWorld()->SpawnActor<ANightmareCompanionActor>(
+		ANightmareCompanionActor::StaticClass(), Loc, LeaderYaw, Params))
+	{
+		Companion->SetSlotIndex(Slot);
+		Companion->SetLeader(LeaderPawn);
+		Companions.Add(Companion);
+		UE_LOG(LogTemp, Display, TEXT("NET logout companion refill slot=%d team=%d/4"),
+			Slot, HumansAfter + Companions.Num());
+	}
+}
+
 void ANightmareFlowGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -104,8 +162,35 @@ void ANightmareFlowGameMode::EliminatePlayer(APlayerController* PlayerController
 		PS->bEliminated = true;
 	}
 	APawn* OldPawn = PlayerController->GetPawn();
-	const FVector DeathLoc = OldPawn ? OldPawn->GetActorLocation() : FVector(0, -600, 220);
-	const FRotator DeathRot = PlayerController->GetControlRotation();
+	FVector DeathLoc = OldPawn ? OldPawn->GetActorLocation() : FVector(0, -600, 220);
+	FRotator DeathRot = PlayerController->GetControlRotation();
+	// Start the observer above the nearest living companion, looking
+	// down at them, so death cuts straight to watching the team
+	// instead of staring at the corpse spot. Free flight from there.
+	{
+		ANightmareCompanionActor* Nearest = nullptr;
+		float BestDistSq = TNumericLimits<float>::Max();
+		for (ANightmareCompanionActor* Companion : Companions)
+		{
+			if (!Companion || !IsValid(Companion) || Companion->IsHumanControlled()
+				|| (Companion->GetStamina() && Companion->GetStamina()->IsDepleted()))
+			{
+				continue;
+			}
+			const float DistSq = FVector::DistSquared2D(DeathLoc, Companion->GetActorLocation());
+			if (DistSq < BestDistSq)
+			{
+				BestDistSq = DistSq;
+				Nearest = Companion;
+			}
+		}
+		if (Nearest)
+		{
+			const FVector CompanionLoc = Nearest->GetActorLocation();
+			DeathLoc = CompanionLoc + FVector(-350.0f, 0.0f, 0.0f);
+			DeathRot = (CompanionLoc - (DeathLoc + FVector(0, 0, 250.0f))).Rotation();
+		}
+	}
 	PlayerController->UnPossess();
 	if (OldPawn) { OldPawn->Destroy(); }
 	FActorSpawnParameters Params;
@@ -116,6 +201,10 @@ void ANightmareFlowGameMode::EliminatePlayer(APlayerController* PlayerController
 	if (Spectator)
 	{
 		PlayerController->Possess(Spectator);
+		// Camera follows control rotation, not the spawn rotation:
+		// without this the observer keeps the dead player's facing
+		// and the companion-centred framing above never shows.
+		PlayerController->SetControlRotation(DeathRot);
 	}
 	if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(PlayerController))
 	{
@@ -175,43 +264,41 @@ void ANightmareFlowGameMode::CheckEliminationAndWin()
 			++AliveHumans;
 		}
 	}
-	// Eliminated spectators do not block a wipe verdict once every
-	// remaining survivor is depleted; a pawn still spawning does.
-	const bool bAllHumansDepleted = HumanCount > 0 && AliveHumans == 0
-		&& SpawningHumans == 0 && DepletedPlayers.Num() > 0
-		&& DepletedPlayers.Num() + EliminatedHumans >= HumanCount;
+	// Teammates = humans + AI companions (2026-12-27): a dead human
+	// spectates while any teammate lives, so companions keep the
+	// round going after the local player dies. The round fails only
+	// when nobody is left alive, and time-up wins if anyone is.
+	const int32 AliveCompanions = GetAliveCompanionCount();
+	const bool bAnyTeammateAlive = AliveHumans > 0 || AliveCompanions > 0;
+	// A pawn still spawning blocks a wipe verdict; already-eliminated
+	// spectators do not. At least one death must have happened, so a
+	// login frame with no survivor pawns yet never settles.
+	const bool bAllTeammatesDepleted = HumanCount > 0 && !bAnyTeammateAlive
+		&& SpawningHumans == 0
+		&& (DepletedPlayers.Num() + EliminatedHumans > 0);
 	const ENightmareRoundOutcome Outcome = NightmareRound::EvaluateOutcome(
-		bAllHumansDepleted, AliveHumans > 0, RoundElapsedSeconds);
+		bAllTeammatesDepleted, bAnyTeammateAlive, RoundElapsedSeconds);
 	if (Outcome == ENightmareRoundOutcome::Failed)
 	{
-		UE_LOG(LogTemp, Display, TEXT("ROUND failed: all humans depleted t=%.1f humans=%d"),
-			RoundElapsedSeconds, HumanCount);
+		UE_LOG(LogTemp, Display, TEXT("ROUND failed: all teammates depleted t=%.1f humans=%d companionsAlive=%d"),
+			RoundElapsedSeconds, HumanCount, AliveCompanions);
 		EnterFailedPopupPhase(GetWorld()->GetFirstPlayerController());
 		return;
 	}
 	if (Outcome == ENightmareRoundOutcome::Won)
 	{
-		UE_LOG(LogTemp, Display, TEXT("ROUND won: time up t=%.1f aliveHumans=%d"),
-			RoundElapsedSeconds, AliveHumans);
+		UE_LOG(LogTemp, Display, TEXT("ROUND won: time up t=%.1f aliveHumans=%d companionsAlive=%d"),
+			RoundElapsedSeconds, AliveHumans, AliveCompanions);
 		EnterWonPopupPhase(GetWorld()->GetFirstPlayerController());
 		return;
 	}
-	// Ongoing: in multiplayer a depleted player becomes a spectator
-	// while teammates play on; single-player depletion already
-	// returned Failed above (AliveHumans == 0).
-	if (HumanCount > 1)
+	// Ongoing: depleted humans become spectators while teammates
+	// (human or AI) play on. With nobody left alive the Failed
+	// branch above already returned, so this never spectates a
+	// solo wipe.
+	for (APlayerController* PC : DepletedPlayers)
 	{
-		for (APlayerController* PC : DepletedPlayers)
-		{
-			EliminatePlayer(PC);
-		}
-		if (ANightmareGameState* GS = GetGameState<ANightmareGameState>())
-		{
-			if (GS->AreAllPlayersEliminated())
-			{
-				EnterFailedPopupPhase(GetWorld()->GetFirstPlayerController());
-			}
-		}
+		EliminatePlayer(PC);
 	}
 }
 
@@ -253,16 +340,35 @@ void ANightmareFlowGameMode::DebugSetRoundElapsedAndApplyVisuals(float NewElapse
 
 void ANightmareFlowGameMode::HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer)
 {
-	if (FlowPhase == ENightmareFlowPhase::MainMenu)
+	if (FlowPhase != ENightmareFlowPhase::Playing)
 	{
-		if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(NewPlayer))
+		// Menu / settlement lobby: no survivor pawn yet. The phase
+		// sync in PostLogin drives each local UI; spawning here put
+		// mid-settlement joiners into the frozen world as survivors
+		// and created menu widgets on remote PCs (host-side error).
+		if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(NewPlayer);
+			FlowPC && FlowPC->IsLocalController())
 		{
 			FlowPC->EnterMainMenuState();
 		}
 		return;
 	}
 
+	// Mid-round join: spawn a survivor at this human's slot offset
+	// through the same safe-spawn ground/capsule check as round
+	// start (previously the raw PlayerStart, stacked on the host).
 	Super::HandleStartingNewPlayer_Implementation(NewPlayer);
+	const int32 Slot = FMath::Max(0, GetHumanPlayerCount() - 1);
+	if (ANightmarePlayerState* PS = NewPlayer ? NewPlayer->GetPlayerState<ANightmarePlayerState>() : nullptr)
+	{
+		PS->bEliminated = false;
+	}
+	if (NewPlayer && NewPlayer->GetPawn())
+	{
+		EnsurePawnSafeSpawn(NewPlayer->GetPawn(), FVector(Slot * 220.0f, 0.0f, 0.0f));
+		UE_LOG(LogTemp, Display, TEXT("NET midjoin spawn slot=%d loc=%s"),
+			Slot, *NewPlayer->GetPawn()->GetActorLocation().ToCompactString());
+	}
 }
 
 void ANightmareFlowGameMode::SetSpawnersActive(bool bActive)
@@ -565,13 +671,13 @@ void ANightmareFlowGameMode::ReturnToMainMenu(APlayerController* PlayerControlle
 		if (APawn* Pawn = PC->GetPawn()) { PC->UnPossess(); Pawn->Destroy(); }
 	}
 	SetFlowPhase(ENightmareFlowPhase::MainMenu);
-	if (UGameInstance* GI = GetGameInstance())
-	{
-		if (UNightmareOnlineSessionSubsystem* Net = GI->GetSubsystem<UNightmareOnlineSessionSubsystem>())
-		{
-			Net->LeaveRoom(); // Host destroys the Steam room on return to menu.
-		}
-	}
+	// Keep the Steam session + connected clients as the lobby: the
+	// party returns to the menu together and the host can start the
+	// next round with everyone still joined. Destroying the session
+	// here (previous behaviour) silently stranded clients in a
+	// room that no longer accepted joins. Leaving is explicit via
+	// the multiplayer menu / quit.
+	UE_LOG(LogTemp, Display, TEXT("NET return to menu lobby humans=%d"), GetHumanPlayerCount());
 }
 
 // ---------------------------------------------------------------------------

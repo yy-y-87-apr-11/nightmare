@@ -376,6 +376,7 @@ FNightmareHudSnapshot UNightmareHudLayout::BuildSnapshot(const FNightmareHudBuil
 {
 	FNightmareHudSnapshot Snapshot;
 	Snapshot.bTestMode = Input.bTestMode;
+	Snapshot.bSpectatorMode = Input.bSpectatorMode;
 	Snapshot.StaminaBlocks = BuildStaminaBlocks(
 		Input.StaminaCurrent,
 		Input.StaminaMax,

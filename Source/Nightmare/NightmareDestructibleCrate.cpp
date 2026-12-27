@@ -10,6 +10,7 @@
 #include "PhysicsEngine/AggregateGeom.h"
 #include "PhysicsEngine/BoxElem.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
+#include "Net/UnrealNetwork.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNightmareCrate, Log, All);
 
@@ -31,9 +32,52 @@ ANightmareDestructibleCrate::ANightmareDestructibleCrate()
 	MeshComp->bUseAsOccluder = false;
 }
 
+bool ANightmareDestructibleCrate::IsClientLocalDuplicate() const
+{
+	// Art placement spawns crates on every machine. On a client the
+	// locally spawned copy has local authority, while the host's
+	// replicated copy is a simulated proxy: keep only the proxy.
+	return GetWorld() && GetWorld()->GetNetMode() == NM_Client && HasAuthority();
+}
+
+void ANightmareDestructibleCrate::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ANightmareDestructibleCrate, InitMesh);
+	DOREPLIFETIME(ANightmareDestructibleCrate, InitScale);
+	DOREPLIFETIME(ANightmareDestructibleCrate, CrateTag);
+	DOREPLIFETIME(ANightmareDestructibleCrate, ExtraMesh);
+	DOREPLIFETIME(ANightmareDestructibleCrate, ExtraRelativeLoc);
+	DOREPLIFETIME(ANightmareDestructibleCrate, MassKg);
+	DOREPLIFETIME(ANightmareDestructibleCrate, Health);
+	DOREPLIFETIME(ANightmareDestructibleCrate, MaxHealth);
+}
+
+void ANightmareDestructibleCrate::OnRep_CrateInit()
+{
+	ApplyCrateInit();
+	ApplyExtraMesh();
+}
+
 void ANightmareDestructibleCrate::InitCrate(UStaticMesh* Mesh, float InScale, float InHealth,
 	float InMassKg, const FName& InTag)
 {
+	if (IsClientLocalDuplicate())
+	{
+		return;
+	}
+	InitMesh = Mesh;
+	InitScale = FMath::Max(0.1f, InScale);
+	MaxHealth = FMath::Max(1.0f, InHealth);
+	Health = MaxHealth;
+	MassKg = FMath::Max(0.5f, InMassKg);
+	CrateTag = InTag;
+	ApplyCrateInit();
+}
+
+void ANightmareDestructibleCrate::ApplyCrateInit()
+{
+	UStaticMesh* Mesh = InitMesh;
 	if (MeshComp && Mesh)
 	{
 		MeshComp->SetStaticMesh(Mesh);
@@ -60,12 +104,9 @@ void ANightmareDestructibleCrate::InitCrate(UStaticMesh* Mesh, float InScale, fl
 			Body->CollisionTraceFlag = CTF_UseSimpleAsComplex;
 		}
 	}
-	SetActorScale3D(FVector(FMath::Max(0.1f, InScale)));
-	MaxHealth = FMath::Max(1.0f, InHealth);
-	Health = MaxHealth;
-	MassKg = FMath::Max(0.5f, InMassKg);
+	SetActorScale3D(FVector(FMath::Max(0.1f, InitScale)));
 	Tags.Remove(TEXT("PilotCrate"));
-	Tags.AddUnique(InTag);
+	Tags.AddUnique(CrateTag);
 	// InitCrate runs after SpawnActor, i.e. after BeginPlay: the
 	// physics body must be (re)created now that the mesh exists,
 	// or the prop never simulates (verified 2026-12-26: impulse
@@ -74,6 +115,14 @@ void ANightmareDestructibleCrate::InitCrate(UStaticMesh* Mesh, float InScale, fl
 	{
 		MeshComp->SetSimulatePhysics(false);
 		MeshComp->RecreatePhysicsState();
+		if (GetWorld()->GetNetMode() == NM_Client && !HasAuthority())
+		{
+			// Client proxy: kinematic blocking body, host physics +
+			// replicated movement own the transform (local simulation
+			// fought the replication and duplicated every prop).
+			MeshComp->SetSimulatePhysics(false);
+			return;
+		}
 		MeshComp->SetSimulatePhysics(true);
 		MeshComp->SetEnableGravity(true);
 		MeshComp->SetMassOverrideInKg(NAME_None, MassKg, true);
@@ -90,11 +139,26 @@ void ANightmareDestructibleCrate::InitCrate(UStaticMesh* Mesh, float InScale, fl
 void ANightmareDestructibleCrate::BeginPlay()
 {
 	Super::BeginPlay();
+	if (IsClientLocalDuplicate())
+	{
+		Destroy();
+		return;
+	}
 	if (!MeshComp)
 	{
 		return;
 	}
 	MeshComp->OnComponentHit.AddDynamic(this, &ANightmareDestructibleCrate::OnCrateHit);
+	if (GetWorld() && GetWorld()->GetNetMode() == NM_Client && !HasAuthority())
+	{
+		MeshComp->SetSimulatePhysics(false);
+		if (InitMesh)
+		{
+			ApplyCrateInit();
+			ApplyExtraMesh();
+		}
+		return;
+	}
 	MeshComp->SetSimulatePhysics(true);
 	MeshComp->SetEnableGravity(true);
 	MeshComp->SetMassOverrideInKg(NAME_None, MassKg, true);
@@ -120,6 +184,10 @@ float ANightmareDestructibleCrate::ComputeImpactDamage(float ImpactSpeed)
 
 bool ANightmareDestructibleCrate::ApplyCrateDamage(float DamageAmount, const FVector& Impulse)
 {
+	if (GetWorld() && GetWorld()->GetNetMode() == NM_Client && !HasAuthority())
+	{
+		return false;
+	}
 	if (bBroken || DamageAmount <= 0.0f)
 	{
 		return false;
@@ -151,7 +219,7 @@ void ANightmareDestructibleCrate::OnCrateHit(UPrimitiveComponent* HitComp,
 	AActor* OtherActor, UPrimitiveComponent* OtherComp, FVector NormalImpulse,
 	const FHitResult& Hit)
 {
-	if (bBroken || !MeshComp)
+	if (bBroken || !MeshComp || !HasAuthority())
 	{
 		return;
 	}
@@ -175,6 +243,27 @@ void ANightmareDestructibleCrate::BreakCrate(const FVector& Impulse)
 	bBroken = true;
 	UE_LOG(LogNightmareCrate, Display,
 		TEXT("CRATEBREAK at %s"), *GetActorLocation().ToCompactString());
+	if (GetWorld() && GetWorld()->GetNetMode() != NM_Standalone)
+	{
+		MulticastBreakFX(FVector_NetQuantize(Impulse));
+	}
+	SpawnDebris(Impulse);
+	Destroy();
+}
+
+void ANightmareDestructibleCrate::MulticastBreakFX_Implementation(FVector_NetQuantize Impulse)
+{
+	if (!HasAuthority() && !bBroken)
+	{
+		bBroken = true;
+		SpawnDebris(FVector(Impulse));
+		SetActorHiddenInGame(true);
+		SetActorEnableCollision(false);
+	}
+}
+
+void ANightmareDestructibleCrate::SpawnDebris(const FVector& Impulse)
+{
 
 	UWorld* World = GetWorld();
 	if (World && MeshComp)
@@ -226,23 +315,34 @@ void ANightmareDestructibleCrate::BreakCrate(const FVector& Impulse)
 			Plank->SetLifeSpan(5.0f);
 		}
 	}
-	Destroy();
 }
 
 void ANightmareDestructibleCrate::AttachExtraMesh(UStaticMesh* Mesh,
 	const FVector& RelativeLoc)
 {
-	if (!Mesh || !MeshComp)
+	if (!Mesh || !MeshComp || IsClientLocalDuplicate())
 	{
 		return;
 	}
+	ExtraMesh = Mesh;
+	ExtraRelativeLoc = RelativeLoc;
+	ApplyExtraMesh();
+}
+
+void ANightmareDestructibleCrate::ApplyExtraMesh()
+{
+	if (!ExtraMesh || !MeshComp || bExtraApplied)
+	{
+		return;
+	}
+	bExtraApplied = true;
 	UStaticMeshComponent* Extra = NewObject<UStaticMeshComponent>(this);
 	Extra->SetMobility(EComponentMobility::Movable);
-	Extra->SetStaticMesh(Mesh);
+	Extra->SetStaticMesh(ExtraMesh);
 	Extra->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Extra->bUseAsOccluder = false;
 	Extra->SetupAttachment(MeshComp);
-	Extra->SetRelativeLocation(RelativeLoc);
+	Extra->SetRelativeLocation(ExtraRelativeLoc);
 	AddInstanceComponent(Extra);
 	Extra->RegisterComponent();
 }
@@ -254,7 +354,7 @@ float ANightmareDestructibleCrate::ComputeShoveDeltaV(float InMassKg)
 
 float ANightmareDestructibleCrate::ApplyPlayerShove(const FVector& Direction)
 {
-	if (bBroken || !MeshComp) { return 0.0f; }
+	if (bBroken || !MeshComp || !HasAuthority()) { return 0.0f; }
 	FVector Dir = Direction; Dir.Z = 0.0f;
 	if (!Dir.Normalize()) { return 0.0f; }
 	const float DeltaV = ComputeShoveDeltaV(MassKg);

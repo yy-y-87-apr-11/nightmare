@@ -175,10 +175,12 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
 	bool bDespawned;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_GameplayFrozen, Category = "Nightmare|Enemy")
 	bool bGameplayFrozen;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
+	// Replicated: rolled speed/attack drive the client visual scale;
+	// clients previously kept constructor defaults for every enemy.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_Stats, Category = "Nightmare|Enemy")
 	FNightmareEnemyStats Stats;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
@@ -247,6 +249,14 @@ protected:
 
 	UFUNCTION()
 	void OnRep_LocomotionType();
+	UFUNCTION()
+	void OnRep_Stats();
+	UFUNCTION()
+	void OnRep_GameplayFrozen();
+	void ApplyFrozenVisual(bool bPauseAnims);
+	/** Hit recoil + sfx for clients (host already played both). */
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastHitReaction();
 
 	void RefreshChaseTargetFromPlayer();
 	void UpdateSkeletalAnimation(float DeltaSeconds);

@@ -29,6 +29,16 @@ PREFIX_KEEPS = [
     "/Game/Map/",
 ]
 
+# MetaHuman deferred (plugin disabled in .uproject to drop 776.7MB of
+# AlwaysCook plugin content from the package); its prototype asset must
+# not enter the cook closure or cook fails on the missing plugin class.
+EXCLUDE_PREFIXES = ["/Game/Art/Characters/MetaHuman/"]
+
+
+def excluded(pkg):
+    return any(pkg.startswith(x) for x in EXCLUDE_PREFIXES)
+
+
 registry = unreal.AssetRegistryHelpers.get_asset_registry()
 options = unreal.AssetRegistryDependencyOptions(
     include_soft_package_references=True,
@@ -65,7 +75,7 @@ all_assets = registry.get_assets_by_path("/Game", recursive=True)
 prefix_seed_count = 0
 for data in all_assets:
     pkg = str(data.package_name)
-    if any(pkg.startswith(p.rstrip("/")) for p in PREFIX_KEEPS):
+    if not excluded(pkg) and any(pkg.startswith(p.rstrip("/")) for p in PREFIX_KEEPS):
         if pkg not in keep_packages:
             keep_packages.add(pkg)
             queue.append(pkg)
@@ -83,7 +93,7 @@ while queue:
     pkg = queue.pop()
     for dep in registry.get_dependencies(pkg, options) or []:
         dep = str(dep)
-        if dep.startswith("/Game/") and dep not in keep_packages:
+        if dep.startswith("/Game/") and not excluded(dep) and dep not in keep_packages:
             keep_packages.add(dep)
             queue.append(dep)
 

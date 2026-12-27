@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "NightmareWeaponComponent.h"
+#include "GameFramework/Pawn.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/PointLightComponent.h"
@@ -352,8 +353,12 @@ void UNightmareWeaponComponent::PlayFireFX(const FVector& Direction)
 
 void UNightmareWeaponComponent::MulticastFireFX_Implementation(FVector_NetQuantizeNormal Direction)
 {
-	// Host already played it locally in PlayFireFX.
-	if (GetOwner() && !GetOwner()->HasAuthority())
+	// Host already played it locally in PlayFireFX; a client shooter
+	// also played it locally before ServerFireProjectile, so only
+	// simulated proxies (other players / companions) apply it here.
+	APawn* OwnerPawn = Cast<APawn>(GetOwner());
+	if (GetOwner() && !GetOwner()->HasAuthority()
+		&& !(OwnerPawn && OwnerPawn->IsLocallyControlled()))
 	{
 		ApplyFireFX(FVector(Direction));
 	}

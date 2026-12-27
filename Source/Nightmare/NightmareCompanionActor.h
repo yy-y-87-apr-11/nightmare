@@ -59,6 +59,7 @@ public:
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	/** Survivor slot 1..3 (0 = local player). Set before BeginPlay ideally. */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Companion")
@@ -117,6 +118,10 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Companion")
 	UNightmareStaminaComponent* GetStamina() const { return Stamina; }
+	/** Overhead English label + local HUD toast (spectator HUD when
+	 *  the local player is dead). Public for capture proof. */
+	void AnnounceItemAction(const TCHAR* VerbEn, const TCHAR* VerbZh,
+		const FNightmareItemDef& Def);
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Companion")
 	UNightmareInventoryComponent* GetInventory() const { return Inventory; }
@@ -149,7 +154,7 @@ public:
 	 * use now, or INDEX_NONE. Only beneficial rolls are passed in as
 	 * available (see IsBeneficialItemDef), so the companion never drinks
 	 * a debuff. Stamina is life and drains constantly, and a rolled heal
-	 * is at most +30 of 1000, so hoarding is pointless: heal as soon as
+	 * is at most +30 of 200, so hoarding is pointless: heal as soon as
 	 * the missing stamina can absorb it (< 90%). Speed fires while an
 	 * enemy is inside flee range or to reach a far seek target; jump
 	 * fires for a contact-range escape / high ground / stuck detour.
@@ -198,13 +203,13 @@ public:
 	FString GetCurrentBehaviorName() const { return BehaviorName(CurrentBehavior); }
 
 protected:
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Companion")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_SlotIndex, Category = "Nightmare|Companion")
 	int32 SlotIndex = 1;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Companion")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Nightmare|Companion")
 	bool bHumanControlled = false;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Companion")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Nightmare|Companion")
 	bool bGameplayFrozen = false;
 
 	UPROPERTY()
@@ -284,9 +289,10 @@ private:
 	void TryUseItemByCondition(float NearestEnemyDist, bool bNeedHighGround, float SeekPickupDist, bool bTraversalJumpDue = false);
 	ANightmarePickupActor* FindSeekPickup(const ANightmareEnemyActor* Enemy, const APawn* LeaderPawn) const;
 	void ApplySlotTint();
-	/** Overhead English label (TextRender font has no CJK) + leader HUD toast. */
-	void AnnounceItemAction(const TCHAR* VerbEn, const TCHAR* VerbZh,
-		const FNightmareItemDef& Def);
+	UFUNCTION() void OnRep_SlotIndex();
+	void AnnounceItemActionLocal(const TCHAR* VerbEn, const TCHAR* VerbZh, const FNightmareItemDef& Def);
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastAnnounceItemAction(const FString& VerbEn, const FString& VerbZh, FNightmareItemDef Def);
 	void UpdateActionLabel(float DeltaSeconds);
 	/** Low obstacle ahead with head clearance -> plain jump over it. */
 	bool TryObstacleJump(const FVector& MoveDirection, float DistToTarget);
