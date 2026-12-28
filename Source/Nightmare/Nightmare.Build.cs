@@ -29,7 +29,9 @@ public class Nightmare : ModuleRules
 			// FShaderPipelineCache (RenderCore) for the loading gate.
 			"RHI",
 			"RenderCore",
-			"PhysicsCore"
+			"PhysicsCore",
+			// Multiplayer menu copy-code button: FPlatformApplicationMisc::ClipboardCopy.
+			"ApplicationCore"
 		});
 
 		// Ensure Source/Nightmare is visible to files under Tests/.

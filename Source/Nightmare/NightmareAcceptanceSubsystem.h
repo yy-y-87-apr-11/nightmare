@@ -9,6 +9,7 @@
 class ANightmareFlowGameMode;
 class ANightmareFlowPlayerController;
 class ANightmareEnemyActor;
+class ANightmarePickupActor;
 
 /**
  * Headless acceptance harness (route 1): drives the U1-U8 flow without a
@@ -33,6 +34,7 @@ private:
 		WaitMainMenu,
 		StartGame,
 		WaitPlaying,
+		EnemyDebuff,
 		WaitCompanionItem,
 		WaitCompanionJump,
 		WaitWeaponRoll,
@@ -40,6 +42,7 @@ private:
 		KillPlayerSpectator,
 		WaitSpectator,
 		SpectatorTurnMove,
+		SpectatorBounds,
 		KillCompanionWipe,
 		DrainToFail1,
 		WaitPopup1,
@@ -104,5 +107,14 @@ private:
 	FVector SpectatorNewForward = FVector::ForwardVector;
 	float SpectatorDeathYaw = 0.0f;
 	float SpectatorTurnedYaw = 0.0f;
+	int32 SpectatorBoundsPhase = 0;
+	float SpectatorBoundsPhaseTime = 0.0f;
 	float RollStartStepTime = -1.0f;
+	int32 EnemyDebuffPhase = 0;
+	float EnemyDebuffPhaseTime = 0.0f;
+	TWeakObjectPtr<ANightmareEnemyActor> DebuffEnemy;
+	TWeakObjectPtr<ANightmarePickupActor> DebuffPickup2;
+	TWeakObjectPtr<ANightmareEnemyActor> UnstuckEnemy;
+	TWeakObjectPtr<AActor> UnstuckWall;
+	FVector UnstuckStartLocation = FVector::ZeroVector;
 };

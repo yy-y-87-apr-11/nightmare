@@ -83,7 +83,10 @@ void ANightmareFlowPlayerController::Tick(float DeltaSeconds)
 			}
 		}
 	}
-	if (IsLocalController() && bMainMenuVisible && MainMenuWidget && GetWorld())
+	if (IsLocalController() && bMainMenuVisible && MainMenuWidget && GetWorld()
+		// Capture harness injects a fake host-lobby state; do not
+		// overwrite it with the standalone (no-session) values.
+		&& FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_LOBBY_CODE")) != TEXT("1"))
 	{
 		const ANightmareGameState* GS = GetWorld()->GetGameState<ANightmareGameState>();
 		const int32 Humans = GS ? GS->HumanPlayerCount : 1;
@@ -97,6 +100,24 @@ void ANightmareFlowPlayerController::Tick(float DeltaSeconds)
 			LobbyText = FString::Printf(TEXT("房間真人 %d/4 — 按「開始遊戲」全員進入"), Humans);
 		}
 		MainMenuWidget->SetLobbyStatusText(LobbyText);
+		// Host waits on this menu after hosting; surface the room
+		// code + copy button here so copying needs no page switch.
+		FString LobbyCode;
+		if (GetWorld()->GetNetMode() == NM_ListenServer)
+		{
+			if (UGameInstance* GI = GetWorld()->GetGameInstance())
+			{
+				if (UNightmareOnlineSessionSubsystem* Net =
+					GI->GetSubsystem<UNightmareOnlineSessionSubsystem>())
+				{
+					if (Net->IsInSession())
+					{
+						LobbyCode = Net->GetRoomCode();
+					}
+				}
+			}
+		}
+		MainMenuWidget->SetLobbyRoomCode(LobbyCode);
 	}
 	if (!bFailPopupVisible)
 	{
@@ -542,7 +563,7 @@ void ANightmareFlowPlayerController::RefreshSpectatorHud()
 		Elapsed = GM->GetRoundElapsedSeconds();
 	}
 	SpectatorHudWidget->SetStatusText(FString::Printf(
-		TEXT("隊友存活 %d · 剩餘 %s"), AliveTeammates,
+		TEXT("隊友存活 %d | 剩餘 %s"), AliveTeammates,
 		*NightmareRound::FormatCountdown(Elapsed)));
 }
 void ANightmareFlowPlayerController::EnsureSpectatorStatusHudWidget()

@@ -271,13 +271,28 @@ TStatId UNightmareArtSubsystem::GetStatId() const
 
 void UNightmareArtSubsystem::Tick(float DeltaTime)
 {
-	if (bApplied)
+	UWorld* World = GetWorld();
+	if (!World)
 	{
 		return;
 	}
+	if (bApplied && AppliedWorld.Get() == World)
+	{
+		return;
+	}
+	if (AppliedWorld.Get() != World)
+	{
+		// New world after travel (host room ServerTravel, client join,
+		// return to menu): previous world's scene is gone, re-run.
+		bApplied = false;
+		Elapsed = 0.0f;
+		AppliedWorld = World;
+		UE_LOG(LogNightmareArt, Display,
+			TEXT("WESTERN art pass re-arm for new world %s"), *World->GetName());
+	}
 	Elapsed += DeltaTime;
 	// Wait for the level actors to exist.
-	if (Elapsed < 0.5f || !GetWorld())
+	if (Elapsed < 0.5f)
 	{
 		return;
 	}
@@ -830,9 +845,13 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	SpawnGround(FVector(0.0f, 300.0f, GroundZ - 10.0f),
 		FVector(7600.0f, 6400.0f, 20.0f), SoilMat, Sand);
 	// Main street: worn asphalt/dirt road surface, east-west.
+	// Ground sheets are visual only (2026-12-28 route probe): their
+	// 4-8cm raised edges snagged the ground-enemy capsule (bottom
+	// GroundZ+4, no step-up) across both side lanes. The play soil
+	// sheet below stays the blocking floor.
 	SpawnGround(FVector(0.0f, Layout::StreetCentreY, GroundZ),
 		FVector(Layout::PlayHalfExtentX * 2.0f, Layout::StreetWidthY, 8.0f),
-		StreetMat, DirtStreet);
+		StreetMat, DirtStreet, false);
 	for (const float RutY : { -980.0f, -620.0f })
 	{
 		SpawnGround(FVector(0.0f, RutY, GroundZ + 5.0f),
@@ -843,10 +862,10 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	{
 		SpawnGround(FVector(X, Layout::BoardwalkCentreY, GroundZ + 4.0f),
 			FVector(86.0f, Layout::BoardwalkWidthY, 8.0f), WoodWorld,
-			(FMath::RoundToInt(X) / 92) % 2 == 0 ? BoardwalkWood : WoodWallAlt);
+			(FMath::RoundToInt(X) / 92) % 2 == 0 ? BoardwalkWood : WoodWallAlt, false);
 	}
 	SpawnBox(FVector(0.0f, Layout::BoardwalkCentreY - Layout::BoardwalkWidthY * 0.5f, GroundZ + 2.0f),
-		FVector(5100.0f, 16.0f, 12.0f), WoodDark);
+		FVector(5100.0f, 16.0f, 12.0f), WoodDark, false);
 	// Backyard soil strip + dirt paths (alley, backyard facilities).
 	SpawnGround(FVector(0.0f, 2050.0f, GroundZ + 1.0f),
 		FVector(5400.0f, 900.0f, 4.0f), SoilMat, DirtStreet, false);
@@ -2174,10 +2193,12 @@ void UNightmareArtSubsystem::ApplyArtPass()
 				FVector(Size, Size, Size), WoodWallAlt, true, FRotator(0.0f, Yaw, 0.0f));
 		}
 	};
-	SpawnBarrel(FVector(-2080.0f, -430.0f, GroundZ), 20.0f);
-	SpawnBarrel(FVector(-1970.0f, -470.0f, GroundZ), 95.0f);
-	SpawnCrate(FVector(2080.0f, -440.0f, GroundZ), 18.0f, 92.0f);
-	SpawnCrate(FVector(2080.0f, -440.0f, GroundZ + 92.0f), -12.0f, 76.0f);
+	// Route lane (2026-12-28): barrels/crates moved wall-side out of
+	// the X=+/-2150 ground-enemy ring lane; dressing kept, lane clear.
+	SpawnBarrel(FVector(-1880.0f, -430.0f, GroundZ), 20.0f);
+	SpawnBarrel(FVector(-1880.0f, -560.0f, GroundZ), 95.0f);
+	SpawnCrate(FVector(1880.0f, -440.0f, GroundZ), 18.0f, 92.0f);
+	SpawnCrate(FVector(1880.0f, -440.0f, GroundZ + 92.0f), -12.0f, 76.0f);
 	SpawnBarrel(FVector(1920.0f, -480.0f, GroundZ), 60.0f);
 	SpawnCrate(FVector(-140.0f, 120.0f, GroundZ), 24.0f, 84.0f);
 	SpawnBarrel(FVector(360.0f, 100.0f, GroundZ), 140.0f);

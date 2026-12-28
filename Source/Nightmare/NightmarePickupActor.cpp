@@ -386,18 +386,31 @@ void ANightmarePickupActor::RefreshVisual()
 	}
 }
 
-void ANightmarePickupActor::MarkCollectedAndHide()
+bool ANightmarePickupActor::TryConsumeByEnemy()
+{
+	if (!HasAuthority() || bCollected || bGameplayFrozen)
+	{
+		return false;
+	}
+	MarkCollectedAndHide(false);
+	return true;
+}
+
+void ANightmarePickupActor::MarkCollectedAndHide(bool bRecordRoundPickup)
 {
 	if (bCollected)
 	{
 		return;
 	}
 	bCollected = true;
-	if (UWorld* World = GetWorld())
+	if (bRecordRoundPickup)
 	{
-		if (ANightmareGameState* GS = World->GetGameState<ANightmareGameState>())
+		if (UWorld* World = GetWorld())
 		{
-			GS->RecordRoundPickup(); // authority-checked inside
+			if (ANightmareGameState* GS = World->GetGameState<ANightmareGameState>())
+			{
+				GS->RecordRoundPickup(); // authority-checked inside
+			}
 		}
 	}
 	ApplyCollectedVisual();

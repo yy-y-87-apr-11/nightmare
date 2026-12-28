@@ -13,6 +13,7 @@ param(
     # Spawn walk/run players + shamble/attack enemies in a row and log
     # ANIMCAP limb-bone samples proving skeletal animation playback.
     [switch]$Anim,
+    [switch]$DebuffEnemy,
     # Disable fog in the capture only (fence top-down verification).
     [switch]$NoFog,
     # Skip the temporary capture-only light: honest gameplay lighting.
@@ -30,6 +31,8 @@ param(
     [switch]$WeaponPose,
     [switch]$Menu,
     [switch]$MpMenu,
+    # Main menu with fake host-lobby code row (layout only).
+    [switch]$LobbyCode,
     [switch]$Settlement,
     # Viewport screenshot from the player camera at spawn (gameplay fog).
     [switch]$FogView,
@@ -47,7 +50,9 @@ param(
     [int]$ResX = 0,
     [int]$ResY = 0,
     [double]$Delay = 5.0,
-    [double]$RollOffset = 0.33
+    [double]$RollOffset = 0.33,
+    # Force perf preset for honest preset captures (low|high|auto).
+    [string]$PerfPreset = ""
 )
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -92,6 +97,13 @@ if ($Anim) {
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_ANIM -ErrorAction SilentlyContinue
 }
+if ($DebuffEnemy) {
+    $env:NIGHTMARE_CAPTURE_DEBUFF_ENEMY = "1"
+    if ($Loc -eq "-2500,-2500,1500") { $Loc = "60,-1450,340" }
+    if ($Rot -eq "-30,45,0") { $Rot = "-6,90,0" }
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_DEBUFF_ENEMY -ErrorAction SilentlyContinue
+}
 if ($Gasp -gt 0) {
     $env:NIGHTMARE_CAPTURE_GASP = "$Gasp"
     $env:NIGHTMARE_CAPTURE_ANIM = "1"
@@ -125,7 +137,12 @@ if ($Weapon -or $WeaponPose) {
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_WEAPON -ErrorAction SilentlyContinue
 }
-if ($Menu -or $MpMenu) {
+if ($LobbyCode) {
+    $env:NIGHTMARE_CAPTURE_LOBBY_CODE = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_LOBBY_CODE -ErrorAction SilentlyContinue
+}
+if ($Menu -or $MpMenu -or $LobbyCode) {
     $env:NIGHTMARE_CAPTURE_MENU = "1"
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_MENU -ErrorAction SilentlyContinue
@@ -163,6 +180,7 @@ $env:NIGHTMARE_CAPTURE_ROLL_OFFSET = "$RollOffset"
 $env:NIGHTMARE_CAPTURE_PATH = $OutPath
 $env:NIGHTMARE_CAPTURE_LOC = $Loc
 $env:NIGHTMARE_CAPTURE_ROT = $Rot
+if ($PerfPreset -ne "") { $Args += "-NightmarePerf=$PerfPreset" }
 if ($ResX -gt 0 -and $ResY -gt 0) {
     $Args += "-ResX=$ResX"
     $Args += "-ResY=$ResY"
@@ -176,7 +194,7 @@ if (-not $Proc.WaitForExit($TimeoutSeconds * 1000)) {
     exit 1
 }
 if ((Test-Path $LogPath)) {
-    Select-String -Path $LogPath -Pattern "PROPCAP|PROPSHOVE|FLOORTRACE|PROPLOC|PICKUPCAP|ANIMCAP|JUMPCAP|COMPANIONCAP|COMPANION_RECOVERY|RECOVERYCAP|PLAYER_RECOVERY|PLAYERRECOVERYCAP|HUDCAP|HUDTOAST|SPECTATORCAP|SPECTATOR|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
+    Select-String -Path $LogPath -Pattern "PROPCAP|PROPSHOVE|FLOORTRACE|PROPLOC|PICKUPCAP|ANIMCAP|DEBUFFCAP|ENEMY_DEBUFF|JUMPCAP|COMPANIONCAP|COMPANION_RECOVERY|RECOVERYCAP|PLAYER_RECOVERY|PLAYERRECOVERYCAP|HUDCAP|HUDTOAST|SPECTATORCAP|SPECTATOR|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
 }
 if ($CompanionRecovery -or $PlayerRecovery) {
     $SeqPath = $OutPath -replace '\.png$', '_2_recovered.png'

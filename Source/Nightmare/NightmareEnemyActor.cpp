@@ -14,6 +14,7 @@
 #include "DrawDebugHelpers.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
@@ -22,6 +23,11 @@
 #include "NightmareEnemyHealthComponent.h"
 #include "NightmareGameState.h"
 #include "NightmareEnemyRoller.h"
+#include "EngineUtils.h"
+#include "NightmareItemPresentation.h"
+#include "NightmarePickupActor.h"
+#include "NightmarePlayerEffectComponent.h"
+#include "NightmareSceneLayout.h"
 #include "NightmareItemEffectApply.h"
 #include "NightmareSfxSubsystem.h"
 #include "NightmareSkeletalAnim.h"
@@ -125,6 +131,7 @@ void ANightmareEnemyActor::BeginPlay()
 	RefreshChaseTargetFromPlayer();
 	RefreshVisualFromStats();
 	RefreshVisualFromLocomotion();
+	ApplyDebuffStackVisual();
 }
 
 void ANightmareEnemyActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -133,6 +140,7 @@ void ANightmareEnemyActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>&
 	DOREPLIFETIME(ANightmareEnemyActor, LocomotionType);
 	DOREPLIFETIME(ANightmareEnemyActor, Stats);
 	DOREPLIFETIME(ANightmareEnemyActor, bGameplayFrozen);
+	DOREPLIFETIME(ANightmareEnemyActor, DebuffStacks);
 }
 
 void ANightmareEnemyActor::OnRep_Stats() { RefreshVisualFromStats(); }
@@ -150,6 +158,7 @@ void ANightmareEnemyActor::MulticastHitReaction_Implementation()
 void ANightmareEnemyActor::OnRep_LocomotionType()
 {
 	RefreshVisualFromLocomotion();
+	ApplyDebuffStackVisual();
 }
 
 void ANightmareEnemyActor::Despawn()
@@ -337,14 +346,240 @@ void ANightmareEnemyActor::ApplyStats(const FNightmareEnemyStats& InStats)
 
 float ANightmareEnemyActor::GetEffectiveMoveSpeed() const
 {
-	const float Scale = (MoveMode == ENightmareEnemyMoveMode::Wander) ? WanderSpeedScale : 1.0f;
-	return Stats.MoveSpeed * Scale;
+	const float Scale = (MoveMode == ENightmareEnemyMoveMode::Wander && !DebuffTargetPickup.IsValid()) ? WanderSpeedScale : 1.0f;
+	return Stats.MoveSpeed * DebuffSpeedMultiplier(DebuffStacks) * Scale;
+}
+
+bool ANightmareEnemyActor::IsDebuffItem(const FNightmareItemDef& Def)
+{
+	// Same classification the player sees (red label): stamina < 0,
+	// speed multiplier < 1, jump/gravity effective ratio < 1, each
+	// outside the presentation dead band.
+	return NightmareItemPresentation::Describe(Def).bHarmful;
+}
+
+float ANightmareEnemyActor::DebuffSpeedMultiplier(int32 Stacks)
+{
+	return FMath::Pow(DebuffSpeedMultPerStack,
+		static_cast<float>(FMath::Clamp(Stacks, 0, MaxDebuffStacks)));
+}
+
+float ANightmareEnemyActor::DebuffScaleMultiplier(int32 Stacks)
+{
+	return FMath::Pow(DebuffScalePerStack,
+		static_cast<float>(FMath::Clamp(Stacks, 0, MaxDebuffStacks)));
+}
+
+float ANightmareEnemyActor::GetEffectiveAttackPower() const
+{
+	return Stats.AttackPower
+		+ DebuffAttackPerStack * static_cast<float>(FMath::Clamp(DebuffStacks, 0, MaxDebuffStacks));
+}
+
+void ANightmareEnemyActor::SetDebuffStacks(int32 Stacks)
+{
+	DebuffStacks = FMath::Clamp(Stacks, 0, GetMaxDebuffStacks());
+	ApplyDebuffStackVisual();
+	ApplyLocomotionHeight();
+}
+
+void ANightmareEnemyActor::OnRep_DebuffStacks()
+{
+	ApplyDebuffStackVisual();
+	ApplyLocomotionHeight();
+}
+
+void ANightmareEnemyActor::ApplyDebuffStackVisual()
+{
+	const float Scale = DebuffScaleMultiplier(DebuffStacks);
+	SetActorScale3D(FVector(Scale));
+	// Blood-red emissive tint, intensity by stack (material emissive
+	// only, no per-enemy point light). Base tint lerps toward dark
+	// blood so the read survives fog without turning neon.
+	const float Alpha = static_cast<float>(DebuffStacks)
+		/ static_cast<float>(FMath::Max(1, GetMaxDebuffStacks()));
+	const FLinearColor BaseTint = (LocomotionType == ENightmareEnemyLocomotionType::Hover)
+		? FLinearColor(0.50f, 1.05f, 0.90f)
+		: FLinearColor(0.66f, 0.58f, 0.38f);
+	const FLinearColor Tint = FMath::Lerp(BaseTint,
+		FLinearColor(0.85f, 0.22f, 0.18f), Alpha * 0.85f);
+	const FLinearColor Emissive(1.0f, 0.08f, 0.06f);
+	UMeshComponent* Mesh = (CharacterMesh && CharacterMesh->IsVisible())
+		? static_cast<UMeshComponent*>(CharacterMesh.Get())
+		: static_cast<UMeshComponent*>(GrayboxMesh.Get());
+	if (!Mesh)
+	{
+		return;
+	}
+	// Blood rim glow overlay (self-made M_EnemyDebuffGlow, fresnel
+	// unlit translucent): the glTF emissive path is multiplied by an
+	// empty emissive texture and never showed (capture-verified), so
+	// the readable glow lives in the overlay, intensity by stack.
+	if (DebuffStacks > 0)
+	{
+		if (UMaterialInterface* GlowMat = LoadObject<UMaterialInterface>(
+				nullptr, TEXT("/Game/Art/Materials/M_EnemyDebuffGlow.M_EnemyDebuffGlow")))
+		{
+			UMaterialInstanceDynamic* GlowMid =
+				UMaterialInstanceDynamic::Create(GlowMat, this);
+			if (GlowMid)
+			{
+				// 2026-12-28 PIE: only bigger/redder, no visible glow
+				// under Low preset (r.BloomQuality=0) + gameplay fog.
+				// Rim overlay carries the read without bloom: raise
+				// it well past the old 0.45 cap, still blood-red.
+				GlowMid->SetScalarParameterValue(TEXT("GlowIntensity"), Alpha * 0.7f);
+				GlowMid->SetVectorParameterValue(TEXT("GlowColor"),
+					FLinearColor(1.0f, 0.08f, 0.06f));
+				Mesh->SetOverlayMaterial(GlowMid);
+				UE_LOG(LogTemp, Display,
+					TEXT("ENEMY_DEBUFF glow overlay stacks=%d alpha=%.2f mesh=%s"),
+					DebuffStacks, Alpha, *Mesh->GetName());
+			}
+		}
+	}
+	else
+	{
+		Mesh->SetOverlayMaterial(nullptr);
+	}
+	for (int32 Index = 0; Index < Mesh->GetNumMaterials(); ++Index)
+	{
+		UMaterialInterface* Base = Mesh->GetMaterial(Index);
+		if (!Base) { continue; }
+		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, this);
+		if (!Mid) { continue; }
+		Mid->SetVectorParameterValue(TEXT("BaseColorFactor"), Tint);
+		Mid->SetVectorParameterValue(TEXT("BaseColorTint"), Tint);
+		Mid->SetVectorParameterValue(TEXT("Color"), Tint);
+		Mid->SetVectorParameterValue(TEXT("Tint"), Tint);
+		Mid->SetVectorParameterValue(TEXT("EmissiveFactor"), Emissive);
+		Mid->SetVectorParameterValue(TEXT("EmissiveColor"), Emissive);
+		// Interchange glTF parent: EmissiveFactor is gated by the
+		// EmissiveStrength scalar (verified parameter list on
+		// zombie_ragged material); without it the glow never shows.
+		Mid->SetScalarParameterValue(TEXT("EmissiveStrength"), Alpha * 0.9f);
+		// glTF emissive = EmissiveTexture * EmissiveFactor * strength;
+		// the imported zombie has no emissive texture (black), so bind
+		// white or the glow is multiplied away (capture-verified).
+		if (UTexture2D* White = LoadObject<UTexture2D>(
+				nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture")))
+		{
+			Mid->SetTextureParameterValue(TEXT("EmissiveTexture"), White);
+			UE_LOG(LogTemp, Display, TEXT("ENEMY_DEBUFF white tex loaded"));
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("ENEMY_DEBUFF white tex MISSING"));
+		}
+		Mid->SetScalarParameterValue(TEXT("EmissiveIntensity"), Alpha * 1.8f);
+		Mesh->SetMaterial(Index, Mid);
+		FLinearColor Readback;
+		Mid->GetVectorParameterValue(TEXT("EmissiveFactor"), Readback);
+		float StrengthReadback = -1.0f;
+		Mid->GetScalarParameterValue(TEXT("EmissiveStrength"), StrengthReadback);
+		UE_LOG(LogTemp, Display,
+			TEXT("ENEMY_DEBUFF mat slot=%d base=%s emissive=(%.2f,%.2f,%.2f) strength=%.2f"),
+			Index, *Base->GetName(), Readback.R, Readback.G, Readback.B,
+			StrengthReadback);
+	}
+}
+
+void ANightmareEnemyActor::UpdateDebuffSeeking(float DeltaSeconds)
+{
+	// Host only (called from the authority side of Tick). Walk cap 5,
+	// Hover cap 3 (2026-12-28). Full stacks stop seeking entirely.
+	if (DebuffStacks >= GetMaxDebuffStacks() || bGameplayFrozen || bDespawned)
+	{
+		DebuffTargetPickup.Reset();
+		return;
+	}
+	if (ANightmarePickupActor* Target = DebuffTargetPickup.Get())
+	{
+		if (Target->IsCollected() || Target->IsGameplayFrozen())
+		{
+			DebuffTargetPickup.Reset();
+		}
+		else if (FVector::Dist2D(GetActorLocation(), Target->GetActorLocation())
+			< 130.0f * DebuffScaleMultiplier(DebuffStacks))
+		{
+			if (Target->TryConsumeByEnemy())
+			{
+				++DebuffStacks;
+				ApplyDebuffStackVisual();
+				ApplyLocomotionHeight();
+				DebuffSeekCooldown = 4.0f;
+				bHoverEasingZ = true; // ease back up to flight height
+				UE_LOG(LogTemp, Display,
+					TEXT("ENEMY_DEBUFF eat loco=%s stacks=%d/%d attack=%.1f speed=%.1f scale=%.3f"),
+					LocomotionType == ENightmareEnemyLocomotionType::Hover ? TEXT("hover") : TEXT("walk"),
+					DebuffStacks, GetMaxDebuffStacks(), GetEffectiveAttackPower(),
+					Stats.MoveSpeed * DebuffSpeedMultiplier(DebuffStacks),
+					DebuffScaleMultiplier(DebuffStacks));
+			}
+			DebuffTargetPickup.Reset();
+		}
+		return;
+	}
+	DebuffSeekCooldown = FMath::Max(0.0f, DebuffSeekCooldown - DeltaSeconds);
+	DebuffDecisionTimer -= DeltaSeconds;
+	if (DebuffSeekCooldown > 0.0f || DebuffDecisionTimer > 0.0f || !GetWorld())
+	{
+		return;
+	}
+	DebuffDecisionTimer = 1.5f;
+	// Outdoor only, both ends: no detouring into buildings where the
+	// straight-line steering would grind on walls.
+	if (NightmareSceneLayout::IsInsideBuildingFootprint(
+			FVector2D(GetActorLocation().X, GetActorLocation().Y)))
+	{
+		return;
+	}
+	ANightmarePickupActor* Best = nullptr;
+	float BestDist = 950.0f;
+	for (TActorIterator<ANightmarePickupActor> It(GetWorld()); It; ++It)
+	{
+		ANightmarePickupActor* Pickup = *It;
+		if (!Pickup || Pickup->IsCollected() || Pickup->IsGameplayFrozen()
+			|| !IsDebuffItem(Pickup->GetItemDef()))
+		{
+			continue;
+		}
+		const FVector Loc = Pickup->GetActorLocation();
+		// Hover flies above ground pickups and descends to them, so
+		// allow items well below; Walk keeps the same-floor band.
+		const float ZDiff = Loc.Z - GetActorLocation().Z;
+		const bool bZOk = (LocomotionType == ENightmareEnemyLocomotionType::Hover)
+			? (ZDiff > -450.0f && ZDiff < 200.0f)
+			: (FMath::Abs(ZDiff) <= 200.0f);
+		if (!bZOk
+			|| NightmareSceneLayout::IsInsideBuildingFootprint(FVector2D(Loc.X, Loc.Y)))
+		{
+			continue;
+		}
+		const float Dist = FVector::Dist2D(GetActorLocation(), Loc);
+		if (Dist < BestDist)
+		{
+			BestDist = Dist;
+			Best = Pickup;
+		}
+	}
+	if (Best && (bForceDebuffSeek || FMath::FRand() < 0.65f))
+	{
+		bForceDebuffSeek = false;
+		DebuffTargetPickup = Best;
+		bHoverEasingZ = true;
+		UE_LOG(LogTemp, Display,
+			TEXT("ENEMY_DEBUFF seek loco=%s dist=%.0f stacks=%d/%d"),
+			LocomotionType == ENightmareEnemyLocomotionType::Hover ? TEXT("hover") : TEXT("walk"),
+			BestDist, DebuffStacks, GetMaxDebuffStacks());
+	}
 }
 
 void ANightmareEnemyActor::SetLocomotionType(ENightmareEnemyLocomotionType InType)
 {
 	LocomotionType = InType;
 	RefreshVisualFromLocomotion();
+	ApplyDebuffStackVisual();
 	ApplyLocomotionHeight();
 }
 
@@ -373,7 +608,8 @@ float ANightmareEnemyActor::GetDesiredHeightAboveGround() const
 	float HalfHeight = 72.0f;
 	if (BodyCollision)
 	{
-		HalfHeight = BodyCollision->GetUnscaledCapsuleHalfHeight();
+		HalfHeight = BodyCollision->GetUnscaledCapsuleHalfHeight()
+			* DebuffScaleMultiplier(DebuffStacks);
 	}
 	return HalfHeight + FMath::Max(0.0f, GroundClearance);
 }
@@ -381,6 +617,18 @@ float ANightmareEnemyActor::GetDesiredHeightAboveGround() const
 float ANightmareEnemyActor::ComputeDesiredWorldZ(float GroundZ) const
 {
 	const float GroundDesiredZ = GroundZ + GetDesiredHeightAboveGround();
+	// Hover detouring to a debuff pickup descends to item height to
+	// trigger the eat, then ApplyLocomotionHeight eases it back up
+	// to flight height once the target clears. Takes precedence
+	// over chase height while the detour is active.
+	if (LocomotionType == ENightmareEnemyLocomotionType::Hover)
+	{
+		if (const ANightmarePickupActor* Target = DebuffTargetPickup.Get())
+		{
+			return FMath::Min(GroundDesiredZ,
+				static_cast<float>(Target->GetActorLocation().Z) + 20.0f);
+		}
+	}
 	// Hover chasing a player on another floor rises to that floor instead of
 	// staying pinned to the ground below (2026-12-20 PIE: hover could not
 	// reach the second floor).
@@ -412,7 +660,10 @@ bool ANightmareEnemyActor::TryResolveGroundZ(float& OutGroundZ) const
 	}
 
 	const FVector Loc = GetActorLocation();
-	const FVector TraceStart(Loc.X, Loc.Y, Loc.Z + 500.0f);
+	// Trace from the capsule centre down (2026-12-28 route probe):
+	// starting 500cm above picked up the water-tower tank / roofs
+	// overhead and teleported ground enemies on top of them.
+	const FVector TraceStart(Loc.X, Loc.Y, Loc.Z);
 	const FVector TraceEnd(Loc.X, Loc.Y, Loc.Z - 2000.0f);
 	FHitResult Hit;
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(NightmareEnemyGround), false, this);
@@ -433,7 +684,20 @@ void ANightmareEnemyActor::ApplyLocomotionHeight()
 	}
 
 	const FVector Loc = GetActorLocation();
-	const float DesiredZ = ComputeDesiredWorldZ(GroundZ);
+	float DesiredZ = ComputeDesiredWorldZ(GroundZ);
+	// Hover eases vertically only around a debuff detour (descend /
+	// climb back); otherwise it keeps the altitude snap tests and
+	// chase-height logic rely on. Walk keeps the ground snap.
+	if (LocomotionType == ENightmareEnemyLocomotionType::Hover && bHoverEasingZ)
+	{
+		const float MaxStep = 350.0f * FMath::Max(LastDeltaSeconds, 1.0f / 240.0f);
+		DesiredZ = Loc.Z + FMath::Clamp(DesiredZ - Loc.Z, -MaxStep, MaxStep);
+		if (!DebuffTargetPickup.IsValid()
+			&& FMath::IsNearlyEqual(DesiredZ, ComputeDesiredWorldZ(GroundZ), 1.0f))
+		{
+			bHoverEasingZ = false;
+		}
+	}
 	if (!FMath::IsNearlyEqual(Loc.Z, DesiredZ, 0.1f))
 	{
 		SetActorLocation(FVector(Loc.X, Loc.Y, DesiredZ), false, nullptr, ETeleportType::TeleportPhysics);
@@ -492,13 +756,28 @@ bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, 
 	}
 
 	AttackAnimTime = 1.2f;
-	Stamina->ApplyDelta(-Stats.AttackPower);
+	const float EffectiveAttack = GetEffectiveAttackPower();
+	Stamina->ApplyDelta(-EffectiveAttack);
+	if (DebuffStacks > 0 && KnockbackCharacter)
+	{
+		// Chain: stacked hit slows the victim so following enemies
+		// connect (frenzy pressure). Unstacked enemies never slow.
+		if (UNightmarePlayerEffectComponent* Effects =
+			KnockbackCharacter->FindComponentByClass<UNightmarePlayerEffectComponent>())
+		{
+			Effects->ApplySpeedEffect(DebuffHitSlowMultiplier, DebuffHitSlowSeconds);
+			UE_LOG(LogTemp, Display,
+				TEXT("ENEMY_DEBUFF hit slow x%.2f %.1fs stacks=%d attack=%.1f"),
+				DebuffHitSlowMultiplier, DebuffHitSlowSeconds,
+				DebuffStacks, EffectiveAttack);
+		}
+	}
 	if (KnockbackCharacter && KnockbackCharacter->IsLocallyControlled())
 	{
 		UNightmareSfxSubsystem::PlaySfx2D(this, ENightmareSfx::PlayerHurt);
 	}
 
-	if (KnockbackCharacter && Stats.AttackPower > 0.0f)
+	if (KnockbackCharacter && EffectiveAttack > 0.0f)
 	{
 		if (ANightmareDevCharacter* Player = Cast<ANightmareDevCharacter>(KnockbackCharacter))
 		{
@@ -525,7 +804,7 @@ bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, 
 			210,
 			2.0f,
 			FColor::Red,
-			FString::Printf(TEXT("Enemy hit! stamina -%.0f -> %.1f"), Stats.AttackPower, Stamina->GetCurrentStamina()));
+			FString::Printf(TEXT("Enemy hit! stamina -%.0f -> %.1f"), EffectiveAttack, Stamina->GetCurrentStamina()));
 	}
 
 	Despawn();
@@ -653,6 +932,32 @@ void ANightmareEnemyActor::RefreshChaseTargetFromPlayer()
 	}
 }
 
+bool ANightmareEnemyActor::IsStuckSample(float IntendedDist, float ActualDist)
+{
+	// Per-frame intended distance shrinks with frame rate (and enemy
+	// speed): a 1cm floor made detection never fire at high FPS or
+	// for slow enemies. Any real intent with near-zero result counts.
+	return IntendedDist > 0.05f && ActualDist < IntendedDist * UnstuckMoveRatio;
+}
+
+FVector ANightmareEnemyActor::ComputeUnstuckDirection(const FVector& ObstacleNormal, float SideSign)
+{
+	FVector Normal = ObstacleNormal;
+	Normal.Z = 0.0f;
+	if (!Normal.Normalize())
+	{
+		Normal = FVector(1.0f, 0.0f, 0.0f);
+	}
+	const float Sign = (SideSign < 0.0f) ? -1.0f : 1.0f;
+	// Tangent along the obstacle face, biased away from it so the burst
+	// both slides around the corner and breaks contact.
+	const FVector Tangent = FVector::CrossProduct(FVector::UpVector, Normal) * Sign;
+	FVector Dir = Tangent + Normal * 0.35f;
+	Dir.Z = 0.0f;
+	Dir.Normalize();
+	return Dir;
+}
+
 FVector ANightmareEnemyActor::TickMovement(float DeltaSeconds)
 {
 	if (bDespawned || DeltaSeconds <= 0.0f || Stats.MoveSpeed <= 0.0f)
@@ -662,8 +967,24 @@ FVector ANightmareEnemyActor::TickMovement(float DeltaSeconds)
 
 	ApplyLocomotionHeight();
 
+	const bool bWalk = (LocomotionType == ENightmareEnemyLocomotionType::Walk);
+	if (bWalk)
+	{
+		UnstuckCooldownRemaining = FMath::Max(0.0f, UnstuckCooldownRemaining - DeltaSeconds);
+	}
+
 	FVector Direction = FVector::ZeroVector;
-	if (MoveMode == ENightmareEnemyMoveMode::Chase && bHasChaseTarget)
+	if (ANightmarePickupActor* DebuffTarget = DebuffTargetPickup.Get())
+	{
+		FVector ToTarget = DebuffTarget->GetActorLocation() - GetActorLocation();
+		ToTarget.Z = 0.0f;
+		if (!ToTarget.Normalize())
+		{
+			return FVector::ZeroVector;
+		}
+		Direction = ToTarget;
+	}
+	else if (MoveMode == ENightmareEnemyMoveMode::Chase && bHasChaseTarget)
 	{
 		FVector ToTarget = ChaseTargetLocation - GetActorLocation();
 		ToTarget.Z = 0.0f;
@@ -676,6 +997,14 @@ FVector ANightmareEnemyActor::TickMovement(float DeltaSeconds)
 	else
 	{
 		Direction = WanderDirection;
+	}
+
+	// Unstuck burst overrides steering briefly (Walk only). The burst
+	// direction was fixed at trigger time from the obstacle normal.
+	if (bWalk && UnstuckBurstRemaining > 0.0f)
+	{
+		UnstuckBurstRemaining = FMath::Max(0.0f, UnstuckBurstRemaining - DeltaSeconds);
+		Direction = UnstuckDirection;
 	}
 
 	if (!Direction.IsNearlyZero())
@@ -702,14 +1031,53 @@ FVector ANightmareEnemyActor::TickMovement(float DeltaSeconds)
 			AddActorWorldOffset(Slide, true);
 		}
 	}
+	if (Hit.bBlockingHit)
+	{
+		LastObstacleNormal = Hit.ImpactNormal;
+	}
 
 	ApplyLocomotionHeight();
-	return GetActorLocation() - Before;
+	const FVector ActualDelta = GetActorLocation() - Before;
+
+	// Stuck detection (Walk only, not during a burst): intended motion
+	// that mostly did not happen, sustained, means wedged. Trigger a
+	// tangent sidestep burst; alternate side so a corner that defeats
+	// one direction gets tried from the other next time.
+	if (bWalk && UnstuckBurstRemaining <= 0.0f)
+	{
+		const float IntendedDist = FVector(Delta.X, Delta.Y, 0.0f).Size();
+		const float ActualDist = FVector(ActualDelta.X, ActualDelta.Y, 0.0f).Size();
+		if (IsStuckSample(IntendedDist, ActualDist))
+		{
+			StuckAccumSeconds += DeltaSeconds;
+			if (StuckAccumSeconds >= UnstuckDetectSeconds
+				&& UnstuckCooldownRemaining <= 0.0f)
+			{
+				UnstuckDirection = ComputeUnstuckDirection(LastObstacleNormal, UnstuckSideSign);
+				UE_LOG(LogTemp, Display,
+					TEXT("ENEMY_UNSTUCK trigger side=%.0f normal=(%.2f,%.2f) dir=(%.2f,%.2f) loc=(%.0f,%.0f)"),
+					UnstuckSideSign, LastObstacleNormal.X, LastObstacleNormal.Y,
+					UnstuckDirection.X, UnstuckDirection.Y,
+					GetActorLocation().X, GetActorLocation().Y);
+				UnstuckSideSign = -UnstuckSideSign;
+				UnstuckBurstRemaining = UnstuckBurstSeconds;
+				UnstuckCooldownRemaining = UnstuckBurstSeconds + UnstuckCooldownSeconds;
+				StuckAccumSeconds = 0.0f;
+			}
+		}
+		else
+		{
+			StuckAccumSeconds = 0.0f;
+		}
+	}
+
+	return ActualDelta;
 }
 
 void ANightmareEnemyActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	LastDeltaSeconds = DeltaSeconds;
 	if (bDespawned)
 	{
 		return;
@@ -732,6 +1100,7 @@ void ANightmareEnemyActor::Tick(float DeltaSeconds)
 		GrayboxMesh->SetRelativeRotation(FRotator(8 + FMath::Sin(Phase * 0.5f) * 10.0f - Recoil * 0.8f, 90, 3 + FMath::Sin(Phase * 0.5f) * 12.0f + Recoil * 0.5f));
 	}
 	if (!HasAuthority()) { return; } // Host simulates AI/movement; clients replicate.
+	UpdateDebuffSeeking(DeltaSeconds);
 	TimeUntilRetarget -= DeltaSeconds;
 	if (TimeUntilRetarget <= 0.0f)
 	{

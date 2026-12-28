@@ -168,7 +168,7 @@ namespace NightmareRound
 	 */
 	FString FormatCountdown(float ElapsedSeconds, float DurationSeconds = SurviveDurationSeconds);
 
-	/** Announcement subtitle, e.g. "狂潮 · 剩餘 2:30". */
+	/** Announcement subtitle, e.g. "狂潮 | 剩餘 2:30". */
 	FString AnnouncementSubtitle(ENightmareRoundPhase Phase, float ElapsedSeconds);
 
 	/**

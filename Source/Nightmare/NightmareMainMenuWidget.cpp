@@ -21,6 +21,7 @@
 #include "Styling/SlateBrush.h"
 #include "NightmareGothicFonts.h"
 #include "NightmareGothicStyle.h"
+#include "HAL/PlatformApplicationMisc.h"
 
 namespace NightmareMainMenuWidgetPrivate
 {
@@ -105,7 +106,7 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 	}
 	UBorder* OuterPad = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("OuterPad"));
 	OuterPad->SetBrushColor(FLinearColor::Transparent);
-	OuterPad->SetPadding(FMargin(84.0f, 96.0f, 0.0f, 36.0f));
+	OuterPad->SetPadding(FMargin(84.0f, 64.0f, 0.0f, 24.0f));
 	OuterPad->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 	ScaleBox->AddChild(OuterPad);
 	UVerticalBox* OuterColumn = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("OuterColumn"));
@@ -115,7 +116,7 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 	{
 		ColumnSlot->SetHorizontalAlignment(HAlign_Left);
 	}
-	auto AddSized = [this, MenuColumn](UWidget* Child, float Width, float Height, float TopPadding)
+	auto AddSized = [this, MenuColumn](UWidget* Child, float Width, float Height, float TopPadding, float LeftPadding = 0.0f)
 	{
 		USizeBox* Box = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
 		Box->SetWidthOverride(Width);
@@ -123,7 +124,7 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 		Box->AddChild(Child);
 		if (UVerticalBoxSlot* Slot = MenuColumn->AddChildToVerticalBox(Box))
 		{
-			Slot->SetPadding(FMargin(0.0f, TopPadding, 0.0f, 0.0f));
+			Slot->SetPadding(FMargin(LeftPadding, TopPadding, 0.0f, 0.0f));
 			Slot->SetHorizontalAlignment(HAlign_Left);
 		}
 	};
@@ -152,7 +153,7 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 	AddSized(Divider, 380.0f, 1.0f, 18.0f);
 	StartButton = MakeMenuButton(WidgetTree, TEXT("StartButton"), TEXT("開始遊戲"), true, 28);
 	StartButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleStartClicked);
-	AddSized(StartButton, 184.0f, 52.0f, 64.0f);
+	AddSized(StartButton, 184.0f, 52.0f, 36.0f);
 
 	MultiplayerButton = MakeMenuButton(WidgetTree, TEXT("MultiplayerButton"), TEXT("多人連線"), true, 28);
 	MultiplayerButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleMultiplayerClicked);
@@ -218,27 +219,146 @@ TSharedRef<SWidget> UNightmareMainMenuWidget::RebuildWidget()
 	LobbyLabel = MakeMenuLabel(WidgetTree, TEXT("LobbyLabel"), LobbyStatusText, 19,
 		FLinearColor(0.62f, 0.85f, 0.62f, 1.0f));
 	LobbyLabel->SetJustification(ETextJustify::Left);
-	AddSized(LobbyLabel, 640.0f, 26.0f, 10.0f);
+	// Empty lobby line collapses instead of reserving a blank row
+	// that pushes the controls hint into the code row (跑版
+	// 2026-12-28 screenshot).
+	LobbyLabel->SetVisibility(LobbyStatusText.IsEmpty()
+		? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+	// Indent matches the NPC companion label text (past the "-"
+	// button), and a larger gap below 結束遊戲 keeps the lobby
+	// block visually separate from the menu items (UX 2026-12-28).
+	AddSized(LobbyLabel, 640.0f, 26.0f, 30.0f, 18.0f);
 
-	// Controls hint in Cinzel (latin only; no new subset glyphs).
-	UTextBlock* ControlsHint = MakeMenuLabel(WidgetTree, TEXT("ControlsHint"),
-		TEXT("WASD MOVE  SPACE JUMP  SHIFT ROLL  LMB FIRE  RMB RELOAD  E COLLECT  1/2/3 USE"),
-		13, FLinearColor(0.55f, 0.50f, 0.40f, 0.85f));
+	// Host room-code row: hosting lands back on this menu, so the
+	// code + copy button must be here, not only on the multiplayer
+	// page (UX report 2026-12-28). Hidden until a room exists.
+	LobbyCodeRow = WidgetTree->ConstructWidget<UHorizontalBox>(
+		UHorizontalBox::StaticClass(), TEXT("LobbyCodeRow"));
+	UHorizontalBox* CodeRow = LobbyCodeRow;
+	AddSized(CodeRow, 640.0f, 40.0f, 6.0f, 18.0f);
+	LobbyCodeLabel = MakeMenuLabel(WidgetTree, TEXT("LobbyCodeLabel"), TEXT(""), 19,
+		FLinearColor(0.95f, 0.80f, 0.45f, 1.0f));
+	LobbyCodeLabel->SetJustification(ETextJustify::Left);
 	{
-		FSlateFontInfo HintFont = NightmareGothicFonts::SerifFont(13);
-		HintFont.LetterSpacing = 80;
-		ControlsHint->SetFont(HintFont);
+		// Same engine font + size as the copy button so both texts
+		// share one baseline in the row (alignment report
+		// 2026-12-28); the subset font sat lower than the button.
+		UTextBlock* Probe = WidgetTree->ConstructWidget<UTextBlock>(
+			UTextBlock::StaticClass(), TEXT("LobbyCodeFontProbe"));
+		FSlateFontInfo EngineFont = Probe->GetFont();
+		EngineFont.Size = 19;
+		EngineFont.LetterSpacing = 60;
+		LobbyCodeLabel->SetFont(EngineFont);
 	}
-	ControlsHint->SetJustification(ETextJustify::Left);
 	{
-		USizeBox* HintBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("ControlsHintBox"));
-		HintBox->SetWidthOverride(840.0f);
-		HintBox->SetHeightOverride(22.0f);
-		HintBox->AddChild(ControlsHint);
-		if (UVerticalBoxSlot* HintSlot = OuterColumn->AddChildToVerticalBox(HintBox))
+		USizeBox* CodeBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("LobbyCodeBox"));
+		CodeBox->SetWidthOverride(250.0f);
+		CodeBox->SetHeightOverride(40.0f);
+		UBorder* CodePad = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("LobbyCodePad"));
+		CodePad->SetBrushColor(FLinearColor::Transparent);
+		CodePad->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 0.0f));
+		CodePad->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+		CodePad->AddChild(LobbyCodeLabel);
+		CodeBox->AddChild(CodePad);
+		if (UHorizontalBoxSlot* CodeSlot = CodeRow->AddChildToHorizontalBox(CodeBox))
 		{
-			HintSlot->SetPadding(FMargin(0.0f, 12.0f, 0.0f, 0.0f));
-			HintSlot->SetHorizontalAlignment(HAlign_Left);
+			CodeSlot->SetVerticalAlignment(VAlign_Center);
+		}
+	}
+	LobbyCopyButton = MakeMenuButton(WidgetTree, TEXT("LobbyCopyCodeButton"), TEXT("複製代碼"), true, 19);
+	LobbyCopyButton->OnClicked.AddDynamic(this, &UNightmareMainMenuWidget::HandleCopyCodeClicked);
+	{
+		// 複/製 are missing from the Noto subset (capture-verified
+		// tofu); use the engine default font like the multiplayer
+		// page copy button.
+		UTextBlock* Probe = WidgetTree->ConstructWidget<UTextBlock>(
+			UTextBlock::StaticClass(), TEXT("LobbyFontProbe"));
+		FSlateFontInfo EngineFont = Probe->GetFont();
+		EngineFont.Size = 19;
+		EngineFont.LetterSpacing = 60;
+		if (UTextBlock* BtnLabel = Cast<UTextBlock>(LobbyCopyButton->GetContent()))
+		{
+			BtnLabel->SetFont(EngineFont);
+		}
+	}
+	{
+		USizeBox* CopyBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("LobbyCopyBox"));
+		CopyBox->SetWidthOverride(150.0f);
+		CopyBox->SetHeightOverride(40.0f);
+		CopyBox->AddChild(LobbyCopyButton);
+		if (UHorizontalBoxSlot* CopySlot = CodeRow->AddChildToHorizontalBox(CopyBox))
+		{
+			CopySlot->SetVerticalAlignment(VAlign_Center);
+		}
+	}
+	LobbyCopiedLabel = MakeMenuLabel(WidgetTree, TEXT("LobbyCopiedLabel"), TEXT(""), 19,
+		FLinearColor(0.62f, 0.85f, 0.62f, 1.0f));
+	{
+		// Same subset gap as the copy button (已複製).
+		UTextBlock* Probe = WidgetTree->ConstructWidget<UTextBlock>(
+			UTextBlock::StaticClass(), TEXT("LobbyCopiedFontProbe"));
+		FSlateFontInfo EngineFont = Probe->GetFont();
+		EngineFont.Size = 19;
+		EngineFont.LetterSpacing = 60;
+		LobbyCopiedLabel->SetFont(EngineFont);
+	}
+	LobbyCopiedLabel->SetJustification(ETextJustify::Left);
+	{
+		USizeBox* CopiedBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("LobbyCopiedBox"));
+		CopiedBox->SetWidthOverride(230.0f);
+		CopiedBox->SetHeightOverride(40.0f);
+		UBorder* CopiedPad = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("LobbyCopiedPad"));
+		CopiedPad->SetBrushColor(FLinearColor::Transparent);
+		CopiedPad->SetPadding(FMargin(12.0f, 0.0f, 0.0f, 0.0f));
+		CopiedPad->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+		CopiedPad->AddChild(LobbyCopiedLabel);
+		CopiedBox->AddChild(CopiedPad);
+		if (UHorizontalBoxSlot* CopiedSlot = CodeRow->AddChildToHorizontalBox(CopiedBox))
+		{
+			CopiedSlot->SetVerticalAlignment(VAlign_Center);
+		}
+	}
+	LobbyCodeRow->SetVisibility(ESlateVisibility::Collapsed);
+	LobbyCodeLabel->SetVisibility(ESlateVisibility::Collapsed);
+	LobbyCopyButton->SetVisibility(ESlateVisibility::Collapsed);
+	LobbyCopiedLabel->SetVisibility(ESlateVisibility::Collapsed);
+
+	// Controls hint: bottom-right bullet list (layout report
+	// 2026-12-28), one control per line, Cinzel latin only.
+	// Block sits in the bottom-right with generous edge margin;
+	// lines are left-aligned for readability.
+	{
+		UVerticalBox* HintColumn = WidgetTree->ConstructWidget<UVerticalBox>(
+			UVerticalBox::StaticClass(), TEXT("ControlsHintColumn"));
+		HintColumn->SetVisibility(ESlateVisibility::HitTestInvisible);
+		const TCHAR* HintLines[] = {
+			TEXT("- WASD MOVE"), TEXT("- SPACE JUMP"),
+			TEXT("- SHIFT ROLL"), TEXT("- LMB FIRE"),
+			TEXT("- RMB RELOAD"), TEXT("- E COLLECT"),
+			TEXT("- 1/2/3 USE"),
+		};
+		int32 HintIndex = 0;
+		for (const TCHAR* Line : HintLines)
+		{
+			UTextBlock* HintLine = MakeMenuLabel(WidgetTree,
+				*FString::Printf(TEXT("ControlsHintLine%d"), HintIndex++),
+				Line, 15, FLinearColor(0.55f, 0.50f, 0.40f, 0.85f));
+			FSlateFontInfo HintFont = NightmareGothicFonts::SerifFont(15);
+			HintFont.LetterSpacing = 80;
+			HintLine->SetFont(HintFont);
+			HintLine->SetJustification(ETextJustify::Left);
+			if (UVerticalBoxSlot* LineSlot = HintColumn->AddChildToVerticalBox(HintLine))
+			{
+				LineSlot->SetPadding(FMargin(0.0f, 2.0f, 0.0f, 2.0f));
+				LineSlot->SetHorizontalAlignment(HAlign_Left);
+			}
+		}
+		if (UCanvasPanelSlot* HintSlot = RootCanvas->AddChildToCanvas(HintColumn))
+		{
+			HintSlot->SetAnchors(FAnchors(1.0f, 1.0f, 1.0f, 1.0f));
+			HintSlot->SetAlignment(FVector2D(1.0f, 1.0f));
+			HintSlot->SetPosition(FVector2D(-84.0f, -64.0f));
+			HintSlot->SetAutoSize(true);
 		}
 	}
 
@@ -255,6 +375,53 @@ void UNightmareMainMenuWidget::SetLobbyStatusText(const FString& Text)
 	if (LobbyLabel)
 	{
 		LobbyLabel->SetText(FText::FromString(Text));
+		LobbyLabel->SetVisibility(Text.IsEmpty()
+			? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+	}
+}
+
+void UNightmareMainMenuWidget::SetLobbyRoomCode(const FString& Code)
+{
+	if (LobbyRoomCode == Code)
+	{
+		return;
+	}
+	LobbyRoomCode = Code;
+	const ESlateVisibility Vis = Code.IsEmpty()
+		? ESlateVisibility::Collapsed : ESlateVisibility::Visible;
+	if (LobbyCodeRow)
+	{
+		LobbyCodeRow->SetVisibility(Vis);
+	}
+	if (LobbyCodeLabel)
+	{
+		LobbyCodeLabel->SetText(FText::FromString(
+			FString::Printf(TEXT("房間代碼 %s"), *Code)));
+		LobbyCodeLabel->SetVisibility(Vis);
+	}
+	if (LobbyCopyButton)
+	{
+		LobbyCopyButton->SetVisibility(Vis);
+	}
+	if (LobbyCopiedLabel)
+	{
+		LobbyCopiedLabel->SetText(FText::GetEmpty());
+		LobbyCopiedLabel->SetVisibility(ESlateVisibility::Collapsed);
+	}
+}
+
+void UNightmareMainMenuWidget::HandleCopyCodeClicked()
+{
+	if (LobbyRoomCode.IsEmpty())
+	{
+		return;
+	}
+	FPlatformApplicationMisc::ClipboardCopy(*LobbyRoomCode);
+	if (LobbyCopiedLabel)
+	{
+		LobbyCopiedLabel->SetText(FText::FromString(
+			FString::Printf(TEXT("已複製 %s"), *LobbyRoomCode)));
+		LobbyCopiedLabel->SetVisibility(ESlateVisibility::Visible);
 	}
 }
 

@@ -127,6 +127,12 @@ void FNightmareNetSpec::Define()
 			TestFalse(TEXT("zero/O"), UNightmareOnlineSessionSubsystem::IsValidRoomCode(TEXT("ABC2O0")));
 			TestFalse(TEXT("empty"), UNightmareOnlineSessionSubsystem::IsValidRoomCode(TEXT("")));
 		});
+		It("local code match is normalized (fallback stage)", [this]()
+		{
+			TestTrue(TEXT("match"), UNightmareOnlineSessionSubsystem::RoomCodeMatches(TEXT("K7QX2M"), TEXT(" k7-qx2m ")));
+			TestFalse(TEXT("mismatch"), UNightmareOnlineSessionSubsystem::RoomCodeMatches(TEXT("K7QX2M"), TEXT("ABC234")));
+			TestFalse(TEXT("empty wanted"), UNightmareOnlineSessionSubsystem::RoomCodeMatches(TEXT("K7QX2M"), TEXT("")));
+		});
 		It("server keyword filter defaults to Nightmare", [this]()
 		{
 			TestEqual(TEXT("empty->default"), UNightmareOnlineSessionSubsystem::ServerKeywordFilterValue(TEXT("  ")), FString(TEXT("Nightmare")));

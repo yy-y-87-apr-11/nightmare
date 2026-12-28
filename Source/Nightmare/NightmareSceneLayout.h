@@ -272,6 +272,19 @@ inline TArray<FScatterPoint> BuildScatter()
 			Point.Scale = Stream.FRandRange(0.8f, 1.2f);
 			Point.bBlocking = false;
 		}
+		// Ground-enemy ring route (user 2026-12-28): keep a
+		// no-stuck-width lane up both side yards. Blocking scatter
+		// (rock/cactus/dead tree) inside the lane bands is dropped;
+		// non-blocking scrub/hay stays, so the yards keep their
+		// dressing outside the lane. Lane centres X=+/-2150, band
+		// covers object radius + 80cm route clearance.
+		const bool bInRouteLane =
+			FMath::Abs(FMath::Abs(P.X) - 2150.0f) < 330.0f
+			&& P.Y > -1300.0f && P.Y < 1800.0f;
+		if (bInRouteLane && Point.bBlocking && !bOutsideFence)
+		{
+			return;
+		}
 		Points.Add(Point);
 	};
 

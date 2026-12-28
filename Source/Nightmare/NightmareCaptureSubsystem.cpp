@@ -31,6 +31,7 @@
 #include "NightmareFlowPlayerController.h"
 #include "NightmareFailPopupWidget.h"
 #include "NightmareMultiplayerMenuWidget.h"
+#include "NightmareMainMenuWidget.h"
 #include "NightmareDestructibleCrate.h"
 #include "Blueprint/UserWidget.h"
 #include "Components/Button.h"
@@ -222,6 +223,8 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	bActive = FParse::Param(FCommandLine::Get(), TEXT("NightmareCapture"));
 	bPickupRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PICKUPS")) == TEXT("1");
 	bAnimRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_ANIM")) == TEXT("1");
+	bDebuffRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_DEBUFF_ENEMY")) == TEXT("1");
+	if (bDebuffRow) { bAnimRow = true; }
 	bCompanionRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_COMPANIONS")) == TEXT("1");
 	bRecoveryShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_COMPANION_RECOVERY")) == TEXT("1");
 	bPlayerRecoveryShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PLAYER_RECOVERY")) == TEXT("1");
@@ -1152,8 +1155,20 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 				if (Mp)
 				{
 					Mp->AddToViewport(210);
+					Mp->InjectFakeRoomsForCapture(); // labelled fake rows, layout only
 					UE_LOG(LogNightmareCapture, Display, TEXT("MENUCAP multiplayer menu shown"));
 				}
+			}
+		}
+		if (bMenuShot && FPlatformMisc::GetEnvironmentVariable(
+				TEXT("NIGHTMARE_CAPTURE_LOBBY_CODE")) == TEXT("1")
+			&& Elapsed >= 1.0f)
+		{
+			// Fake host-lobby state on the real main menu: layout only.
+			for (TObjectIterator<UNightmareMainMenuWidget> It; It; ++It)
+			{
+				It->SetLobbyStatusText(TEXT("房間真人 1/4 — 按「開始遊戲」全員進入"));
+				It->SetLobbyRoomCode(TEXT("K7QX2M"));
 			}
 		}
 		if (!bMenuShotRequested && Elapsed >= 2.0f)
@@ -2239,9 +2254,12 @@ void UNightmareCaptureSubsystem::SpawnAnimVerificationRow(UWorld* World)
 				Label, Player->IsSkeletalVisualActive() ? 1 : 0);
 		}
 	};
-	SpawnPlayer(-420.0f, 220.0f, TEXT("player_walk"));
-	SpawnPlayer(-140.0f, 560.0f, TEXT("player_run"));
-	if (!bWeaponRow)
+	if (!bDebuffRow)
+	{
+		SpawnPlayer(-420.0f, 220.0f, TEXT("player_walk"));
+		SpawnPlayer(-140.0f, 560.0f, TEXT("player_run"));
+	}
+	if (!bWeaponRow && !bDebuffRow)
 	{
 		// Jump-pose proof: held at apex height with the jump clip
 		// scrubbed to Vz=0 (tuck). Unpossessed preview pawns get no
@@ -2261,7 +2279,7 @@ void UNightmareCaptureSubsystem::SpawnAnimVerificationRow(UWorld* World)
 	}
 
 	auto SpawnEnemy = [&](float X, ENightmareEnemyLocomotionType Type,
-		float PreviewDistance, const TCHAR* Label)
+		float PreviewDistance, const TCHAR* Label, int32 DebuffStacks = 0)
 	{
 		FActorSpawnParameters Params;
 		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -2283,6 +2301,12 @@ void UNightmareCaptureSubsystem::SpawnAnimVerificationRow(UWorld* World)
 			Enemy->SetWanderDirection(FVector(1, 0, 0));
 			Enemy->SetWanderSpeedScale(0.15f); // slow drift, full shamble rate
 			Enemy->SetTimeUntilRetarget(60.0f);
+			Enemy->SetDebuffStacks(DebuffStacks);
+			if (bDebuffRow)
+			{
+				// Hold the comparison row in frame during shader delay.
+				Enemy->SetActorTickEnabled(false);
+			}
 			if (PreviewDistance >= 0.0f)
 			{
 				Enemy->SetAnimPreviewDistance(PreviewDistance);
@@ -2293,8 +2317,21 @@ void UNightmareCaptureSubsystem::SpawnAnimVerificationRow(UWorld* World)
 	};
 	// Side-by-side locomotion read: upright Walk Shamble (left) vs prone
 	// Hover Drag crawl floating at head height (right).
-	SpawnEnemy(140.0f, ENightmareEnemyLocomotionType::Walk, -1.0f, TEXT("enemy_walk_shamble"));
-	SpawnEnemy(420.0f, ENightmareEnemyLocomotionType::Hover, -1.0f, TEXT("enemy_hover_drag"));
+	if (bDebuffRow)
+	{
+		// 0-stack vs full 5-stack Walk pair (capture-set stacks,
+		// labelled scenario): size + blood glow must read apart.
+		SpawnEnemy(-260.0f, ENightmareEnemyLocomotionType::Walk, -1.0f, TEXT("enemy_debuff0"), 0);
+		SpawnEnemy(40.0f, ENightmareEnemyLocomotionType::Walk, -1.0f, TEXT("enemy_debuff5"), 5);
+		SpawnEnemy(340.0f, ENightmareEnemyLocomotionType::Hover, -1.0f, TEXT("enemy_hover_debuff3"), 3);
+		UE_LOG(LogNightmareCapture, Display,
+			TEXT("DEBUFFCAP walk 0 vs 5 + hover 3 (capture-set)"));
+	}
+	else
+	{
+		SpawnEnemy(140.0f, ENightmareEnemyLocomotionType::Walk, -1.0f, TEXT("enemy_walk_shamble"));
+		SpawnEnemy(420.0f, ENightmareEnemyLocomotionType::Hover, -1.0f, TEXT("enemy_hover_drag"));
+	}
 	if (bWeaponRow)
 	{
 		FActorSpawnParameters Params;

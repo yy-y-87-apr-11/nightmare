@@ -690,7 +690,7 @@ void ANightmareFlowGameMode::BroadcastRoundAnnouncement(
 	ENightmareRoundCue Cue, bool bPlayCue)
 {
 	// Subtitle pins the announcement to the phase the player is
-	// entering and the time left, e.g. "狂潮 · 剩餘 2:30" — the
+	// entering and the time left, e.g. "狂潮 | 剩餘 2:30" — the
 	// boundary itself was previously only a small bottom toast.
 	const FString Subtitle = Text.IsEmpty()
 		? FString()

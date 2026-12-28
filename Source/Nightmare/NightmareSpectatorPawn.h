@@ -22,6 +22,15 @@ class NIGHTMARE_API ANightmareSpectatorPawn : public APawn
 	GENERATED_BODY()
 public:
 	ANightmareSpectatorPawn();
+	virtual void Tick(float DeltaSeconds) override;
+	/** Spectator volume (user 2026-12-27): play rectangle X+/-2700,
+	 * Y[-1900,2500] (NightmareSceneLayout), floor GroundZ+50 so the
+	 * camera never goes under the ground, ceiling GroundZ+2000
+	 * (20m up, ~7m above the Hotel roof ridge ~1303cm) so the whole
+	 * town fits in one high view. Pure, unit-tested. */
+	static FVector ClampToSpectatorBounds(const FVector& Location);
+	static constexpr float MinZ = 150.0f;  // GroundZ(100) + 50
+	static constexpr float MaxZ = 2100.0f; // GroundZ(100) + 2000
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 	virtual void PawnClientRestart() override;
 	// Public so the acceptance harness drives the real input handlers.

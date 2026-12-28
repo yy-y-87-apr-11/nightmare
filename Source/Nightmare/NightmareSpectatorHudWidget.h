@@ -20,7 +20,7 @@ class NIGHTMARE_API UNightmareSpectatorHudWidget : public UUserWidget
 	GENERATED_BODY()
 
 public:
-	/** e.g. "隊友存活 1 · 剩餘 4:32" — refreshed by the controller. */
+	/** e.g. "隊友存活 1 | 剩餘 4:32" — refreshed by the controller. */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
 	void SetStatusText(const FString& InStatus);
 

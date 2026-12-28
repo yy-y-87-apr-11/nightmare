@@ -76,8 +76,8 @@ void FNightmareRoundSpec::Define()
 			TestTrue(TEXT("exploration"), FString(PhaseDisplayName(ENightmareRoundPhase::Exploration)) == TEXT("探索"));
 			TestTrue(TEXT("frenzy"), FString(PhaseDisplayName(ENightmareRoundPhase::Frenzy)) == TEXT("狂潮"));
 			TestTrue(TEXT("last stand"), FString(PhaseDisplayName(ENightmareRoundPhase::LastStand)) == TEXT("最後防線"));
-			TestTrue(TEXT("subtitle"), AnnouncementSubtitle(ENightmareRoundPhase::Frenzy, 150.0f) == TEXT("狂潮 · 剩餘 2:30"));
-			TestTrue(TEXT("subtitle last stand"), AnnouncementSubtitle(ENightmareRoundPhase::LastStand, 240.0f) == TEXT("最後防線 · 剩餘 1:00"));
+			TestTrue(TEXT("subtitle"), AnnouncementSubtitle(ENightmareRoundPhase::Frenzy, 150.0f) == TEXT("狂潮 | 剩餘 2:30"));
+			TestTrue(TEXT("subtitle last stand"), AnnouncementSubtitle(ENightmareRoundPhase::LastStand, 240.0f) == TEXT("最後防線 | 剩餘 1:00"));
 		});
 
 		It("settles failed on depletion and won only at time-up while alive", [this]()

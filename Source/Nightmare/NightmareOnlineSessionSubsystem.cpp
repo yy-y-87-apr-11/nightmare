@@ -102,6 +102,11 @@ bool UNightmareOnlineSessionSubsystem::IsValidRoomCode(const FString& Code)
 	}
 	return true;
 }
+bool UNightmareOnlineSessionSubsystem::RoomCodeMatches(const FString& AdvertisedCode, const FString& WantedCode)
+{
+	return !WantedCode.IsEmpty()
+		&& NormalizeRoomCode(AdvertisedCode) == NormalizeRoomCode(WantedCode);
+}
 void UNightmareOnlineSessionSubsystem::StartJoinTimeout()
 {
 	ClearJoinTimeout();
@@ -124,6 +129,7 @@ void UNightmareOnlineSessionSubsystem::OnJoinTimeout()
 	if (!bBusy) { return; }
 	bBusy = false;
 	PendingJoinCode.Reset();
+	bCodeSearchFallback = false;
 	if (IOnlineSessionPtr Sessions = GetSessionInterface())
 	{
 		Sessions->ClearOnJoinSessionCompleteDelegate_Handle(JoinHandle);
@@ -172,7 +178,10 @@ void UNightmareOnlineSessionSubsystem::HostRoom(const FString& RoomName, const F
 	Settings.NumPublicConnections = PendingMaxPlayers;
 	Settings.NumPrivateConnections = 0;
 	Settings.bShouldAdvertise = true;
-	Settings.bAllowJoinInProgress = false;
+	// ServerTravel below starts the match immediately; with join-in-
+	// progress off the lobby can stop being listed/joinable while the
+	// host sits in the menu lobby. Mid-join is a supported flow.
+	Settings.bAllowJoinInProgress = true;
 	Settings.bIsLANMatch = false;
 	Settings.bUsesPresence = true;
 	Settings.bAllowInvites = true;
@@ -202,10 +211,12 @@ void UNightmareOnlineSessionSubsystem::OnCreateSessionComplete(FName, bool bSucc
 	}
 	if (!bSuccess)
 	{
+		PendingCode.Reset();
 		SetStatus(TEXT("開房失敗：建立 Steam 房間失敗（請確認 Steam 已登入、網路正常）"), true);
 		return;
 	}
-	SetStatus(FString::Printf(TEXT("已開房「%s」，房間代碼 %s（給朋友輸入加入），等待玩家加入後按開始遊戲"), *PendingRoomName, *PendingCode));
+	SetStatus(FString::Printf(TEXT("已開房「%s」，房間代碼 %s，等待玩家加入後按開始遊戲"), *PendingRoomName, *PendingCode));
+	UE_LOG(LogTemp, Display, TEXT("NETDIAG host advertised room=%s keyword=%s code=%s joinInProgress=1"), *PendingRoomName, *PendingKeyword, *PendingCode);
 	OnRoomsUpdated.Broadcast();
 	if (UWorld* World = GetWorld())
 	{
@@ -293,22 +304,42 @@ void UNightmareOnlineSessionSubsystem::OnFindSessionsComplete(bool bSuccess)
 		Info.SearchIndex = i;
 		Rooms.Add(Info);
 	}
+	UE_LOG(LogTemp, Display, TEXT("NETDIAG search raw=%d rooms=%d pendingCode=%s fallback=%d"),
+		SearchSettings->SearchResults.Num(), Rooms.Num(), *PendingJoinCode, bCodeSearchFallback ? 1 : 0);
+	for (const FNightmareRoomInfo& Room : Rooms)
+	{
+		UE_LOG(LogTemp, Display, TEXT("NETDIAG room name=%s host=%s code=%s players=%d/%d"),
+			*Room.RoomName, *Room.HostName, *Room.Code, Room.CurrentPlayers, Room.MaxPlayers);
+	}
 	if (!PendingJoinCode.IsEmpty())
 	{
 		const FString Wanted = PendingJoinCode;
 		PendingJoinCode.Reset();
 		for (const FNightmareRoomInfo& Room : Rooms)
 		{
-			if (NormalizeRoomCode(Room.Code) == Wanted)
+			if (RoomCodeMatches(Room.Code, Wanted))
 			{
+				bCodeSearchFallback = false;
 				SetStatus(FString::Printf(TEXT("代碼 %s 找到房間，加入中…"), *Wanted));
 				OnRoomsUpdated.Broadcast();
 				JoinRoom(Room.SearchIndex);
 				return;
 			}
 		}
+		if (!bCodeSearchFallback)
+		{
+			// Stage 2: server-side code filter found nothing. Retry with
+			// the keyword filter and match the code locally, so a lobby
+			// data key/type mismatch on NIGHTMARE_CODE cannot hide rooms.
+			bCodeSearchFallback = true;
+			PendingJoinCode = Wanted;
+			UE_LOG(LogTemp, Display, TEXT("NETDIAG code search stage2 keyword fallback code=%s"), *Wanted);
+			StartCodeSearch(false);
+			return;
+		}
+		bCodeSearchFallback = false;
 		ClearJoinTimeout();
-		SetStatus(FString::Printf(TEXT("加入失敗：代碼 %s 找不到房間（房主可能未開房或代碼錯誤）"), *Wanted), true);
+		SetStatus(FString::Printf(TEXT("加入失敗：代碼 %s 找不到房間（房主可能未開房、代碼錯誤，或雙方 Steam 區域不同）"), *Wanted), true);
 		OnRoomsUpdated.Broadcast();
 		return;
 	}
@@ -391,22 +422,51 @@ void UNightmareOnlineSessionSubsystem::JoinByCode(const FString& Code)
 	}
 	if (bBusy) { SetStatus(TEXT("處理中，請稍候")); return; }
 	PendingJoinCode = NormalizeRoomCode(Code);
+	if (IsInSession() && RoomCodeMatches(PendingCode, PendingJoinCode))
+	{
+		PendingJoinCode.Reset();
+		SetStatus(TEXT("這是你自己開的房間代碼，請把代碼給朋友輸入加入"), true);
+		return;
+	}
+	bCodeSearchFallback = false;
+	StartJoinTimeout();
+	StartCodeSearch(true);
+}
+void UNightmareOnlineSessionSubsystem::StartCodeSearch(bool bServerCodeFilter)
+{
+	IOnlineSessionPtr Sessions = GetSessionInterface();
+	if (!Sessions.IsValid())
+	{
+		bBusy = false;
+		PendingJoinCode.Reset();
+		bCodeSearchFallback = false;
+		ClearJoinTimeout();
+		SetStatus(TEXT("加入失敗：Steam 線上子系統不可用（請確認 Steam 已啟動並登入）"), true);
+		return;
+	}
 	PendingKeywordFilter.Reset();
 	SearchSettings = MakeShared<FOnlineSessionSearch>();
 	SearchSettings->bIsLanQuery = false;
 	SearchSettings->MaxSearchResults = 100;
 	SearchSettings->QuerySettings.Set(SEARCH_LOBBIES, true, EOnlineComparisonOp::Equals);
-	// Exact server-side code match: one hit, auto-joined on completion.
-	SearchSettings->QuerySettings.Set(CodeKey, PendingJoinCode, EOnlineComparisonOp::Equals);
+	if (bServerCodeFilter)
+	{
+		// Exact server-side code match: one hit, auto-joined on completion.
+		SearchSettings->QuerySettings.Set(CodeKey, PendingJoinCode, EOnlineComparisonOp::Equals);
+	}
+	else
+	{
+		SearchSettings->QuerySettings.Set(KeywordKey, DefaultKeyword, EOnlineComparisonOp::Equals);
+	}
 	bBusy = true;
 	SetStatus(FString::Printf(TEXT("以代碼 %s 尋找房間中…"), *PendingJoinCode));
-	StartJoinTimeout();
 	FindHandle = Sessions->AddOnFindSessionsCompleteDelegate_Handle(
 		FOnFindSessionsCompleteDelegate::CreateUObject(this, &UNightmareOnlineSessionSubsystem::OnFindSessionsComplete));
 	if (!Sessions->FindSessions(0, SearchSettings.ToSharedRef()))
 	{
 		bBusy = false;
 		PendingJoinCode.Reset();
+		bCodeSearchFallback = false;
 		ClearJoinTimeout();
 		Sessions->ClearOnFindSessionsCompleteDelegate_Handle(FindHandle);
 		SetStatus(TEXT("加入失敗：Steam 拒絕搜尋（請確認 Steam 已登入）"), true);
@@ -474,5 +534,6 @@ void UNightmareOnlineSessionSubsystem::OnDestroySessionComplete(FName, bool bSuc
 		HostRoom(PendingRoomName, PendingKeyword, PendingMaxPlayers);
 		return;
 	}
+	if (bSuccess) { PendingCode.Reset(); OnRoomsUpdated.Broadcast(); }
 	SetStatus(bSuccess ? TEXT("已離開房間") : TEXT("離開房間失敗（Steam 未回應）"), !bSuccess);
 }

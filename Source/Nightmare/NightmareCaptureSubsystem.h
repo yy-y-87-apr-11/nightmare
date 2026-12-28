@@ -47,6 +47,7 @@ private:
 	bool bActive = false;
 	bool bPickupRow = false;
 	bool bAnimRow = false;
+	bool bDebuffRow = false;
 	bool bCompanionRow = false;
 	bool bCompanionRowSpawned = false;
 	// NIGHTMARE_CAPTURE_COMPANION_RECOVERY=1: start gameplay, place

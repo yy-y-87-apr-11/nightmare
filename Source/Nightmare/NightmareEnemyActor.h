@@ -18,6 +18,8 @@ class UNightmareEnemyHealthComponent;
 class UNightmareStaminaComponent;
 class ACharacter;
 class UAnimSequence;
+class ANightmarePickupActor;
+struct FNightmareItemDef;
 
 /**
  * Graybox enemy. P5 movement/stats; P6 touch damage + despawn; P7 knockback via shared ApplyHitKnockback.
@@ -147,8 +149,60 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
 	FVector TickMovement(float DeltaSeconds);
 
+	// --- Walk unstuck (2026-12-28 PIE: ground enemies wedge easily) ---
+	// Straight-line steering + wall slide stalls head-on against
+	// furniture/walls/corners (slide projection -> ~0). Detect intended
+	// vs actual displacement; when stuck, sidestep along the obstacle
+	// tangent (alternating side each trigger) for a short burst, then
+	// resume chase/wander/debuff-seek. Walk only; Hover untouched.
+	static constexpr float UnstuckDetectSeconds = 0.6f;
+	static constexpr float UnstuckMoveRatio = 0.25f;
+	static constexpr float UnstuckBurstSeconds = 0.9f;
+	static constexpr float UnstuckCooldownSeconds = 1.5f;
+	/** True when actual XY displacement is a small fraction of intended. */
+	static bool IsStuckSample(float IntendedDist, float ActualDist);
+	/** Tangent sidestep away from obstacle: normal + alternating side. */
+	static FVector ComputeUnstuckDirection(const FVector& ObstacleNormal, float SideSign);
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
 	void RetargetFromRoller(UNightmareEnemyRoller* Roller);
+
+	// --- Debuff-eating stacks (2026-12-27 prototype, user-approved) ---
+	// Walk enemies detour to eat harmful pickups the players left behind.
+	// Cap 5: attack +8/stack, speed x1.025/stack (5 = x1.131, fastest
+	// 520 -> ~588, still under player 600), scale x1.08/stack (5 = 1.47x).
+	// Health does not stack. Stacked hits slow the player (chain).
+	static constexpr int32 MaxDebuffStacks = 5;
+	// Hover cap is lower (2026-12-28): flight already reaches players
+	// ground enemies cannot, so it stacks less.
+	static constexpr int32 MaxHoverDebuffStacks = 3;
+	static int32 MaxDebuffStacksFor(ENightmareEnemyLocomotionType Type)
+	{
+		return Type == ENightmareEnemyLocomotionType::Hover
+			? MaxHoverDebuffStacks : MaxDebuffStacks;
+	}
+	int32 GetMaxDebuffStacks() const { return MaxDebuffStacksFor(LocomotionType); }
+	static constexpr float DebuffAttackPerStack = 8.0f;
+	static constexpr float DebuffSpeedMultPerStack = 1.025f;
+	static constexpr float DebuffScalePerStack = 1.08f;
+	static constexpr float DebuffHitSlowMultiplier = 0.7f;
+	static constexpr float DebuffHitSlowSeconds = 2.0f;
+	/** Harmful per item presentation classification (incl. dead band). */
+	static bool IsDebuffItem(const FNightmareItemDef& Def);
+	static float DebuffSpeedMultiplier(int32 Stacks);
+	static float DebuffScaleMultiplier(int32 Stacks);
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
+	int32 GetDebuffStacks() const { return DebuffStacks; }
+	/** Host/capture/acceptance setter; clamps 0..5, refreshes scale+glow. */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
+	void SetDebuffStacks(int32 Stacks);
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
+	float GetEffectiveAttackPower() const;
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
+	float GetEffectiveMoveSpeedPublic() const { return GetEffectiveMoveSpeed(); }
+	/** Acceptance/capture: force the next seek decision to succeed. */
+	void ForceDebuffSeekDecision() { bForceDebuffSeek = true; DebuffDecisionTimer = 0.0f; }
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
@@ -246,6 +300,28 @@ protected:
 
 	UPROPERTY()
 	float InjectedGroundZ;
+
+	// Replicated stack count: clients re-apply scale + blood glow.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_DebuffStacks, Category = "Nightmare|Enemy")
+	int32 DebuffStacks = 0;
+	TWeakObjectPtr<ANightmarePickupActor> DebuffTargetPickup;
+	float DebuffDecisionTimer = 1.0f;
+	float DebuffSeekCooldown = 0.0f;
+	bool bForceDebuffSeek = false;
+	float LastDeltaSeconds = 1.0f / 60.0f;
+	bool bHoverEasingZ = false;
+
+	// Walk unstuck state (host only, not replicated; movement replicates).
+	float StuckAccumSeconds = 0.0f;
+	float UnstuckBurstRemaining = 0.0f;
+	float UnstuckCooldownRemaining = 0.0f;
+	float UnstuckSideSign = 1.0f;
+	FVector UnstuckDirection = FVector::ZeroVector;
+	FVector LastObstacleNormal = FVector::ZeroVector;
+	void UpdateDebuffSeeking(float DeltaSeconds);
+	void ApplyDebuffStackVisual();
+	UFUNCTION()
+	void OnRep_DebuffStacks();
 
 	UFUNCTION()
 	void OnRep_LocomotionType();

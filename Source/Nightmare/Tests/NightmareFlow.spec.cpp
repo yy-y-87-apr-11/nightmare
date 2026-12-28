@@ -4,6 +4,7 @@
 #include "Misc/AutomationTest.h"
 #include "NightmareFailPopupState.h"
 #include "NightmareFlowPlayerController.h"
+#include "NightmareSpectatorPawn.h"
 #include "UObject/Package.h"
 
 BEGIN_DEFINE_SPEC(FNightmareFlowSpec,
@@ -13,6 +14,24 @@ END_DEFINE_SPEC(FNightmareFlowSpec)
 
 void FNightmareFlowSpec::Define()
 {
+	Describe("ANightmareSpectatorPawn bounds", [this]()
+	{
+		It("clamps XY to play rectangle and Z to floor/ceiling", [this]()
+		{
+			const FVector Out = ANightmareSpectatorPawn::ClampToSpectatorBounds(
+				FVector(4000.0f, -3000.0f, -500.0f));
+			TestTrue(TEXT("x"), Out.X == 2700.0);
+			TestTrue(TEXT("y"), Out.Y == -1900.0);
+			TestTrue(TEXT("floor"), Out.Z == ANightmareSpectatorPawn::MinZ);
+			const FVector High = ANightmareSpectatorPawn::ClampToSpectatorBounds(
+				FVector(0.0f, 4000.0f, 9000.0f));
+			TestTrue(TEXT("y max"), High.Y == 2500.0);
+			TestTrue(TEXT("ceiling"), High.Z == ANightmareSpectatorPawn::MaxZ);
+			const FVector In = ANightmareSpectatorPawn::ClampToSpectatorBounds(
+				FVector(100.0f, 200.0f, 500.0f));
+			TestTrue(TEXT("inside unchanged"), In == FVector(100.0f, 200.0f, 500.0f));
+		});
+	});
 	Describe("UNightmareFailPopupState", [this]()
 	{
 		It("opens with 10 second display countdown", [this]()

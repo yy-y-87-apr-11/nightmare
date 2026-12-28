@@ -31,6 +31,9 @@ public:
 	void RefreshRooms();
 	void SetStatusText(const FString& Text);
 	void JoinSearchIndex(int32 SearchIndex);
+	/** Capture-only: fill the list with labelled fake rows so row
+	 * styling can be judged without a live Steam search. */
+	void InjectFakeRoomsForCapture();
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void NativeConstruct() override;
@@ -41,6 +44,7 @@ protected:
 	UFUNCTION() void HandleStatusChanged(const FString& Text);
 	UFUNCTION() void HandleRoomsUpdated();
 	UFUNCTION() void HandleJoinByCodeClicked();
+	UFUNCTION() void HandleCopyCodeClicked();
 	UFUNCTION() void HandleDevToggleClicked();
 	UFUNCTION() void HandleHostLanClicked();
 	UFUNCTION() void HandleJoinAddressClicked();
@@ -49,6 +53,7 @@ protected:
 	UPROPERTY() TObjectPtr<UEditableTextBox> AddressBox;
 	UPROPERTY() TObjectPtr<UEditableTextBox> CodeBox;
 	UPROPERTY() TObjectPtr<UTextBlock> CodeDisplay;
+	UPROPERTY() TObjectPtr<UButton> CopyCodeBtn;
 	UPROPERTY() TObjectPtr<UScrollBox> RoomList;
 	UPROPERTY() TObjectPtr<UTextBlock> StatusText;
 	UPROPERTY() TArray<TObjectPtr<UWidget>> DevRowWidgets;

@@ -8,12 +8,13 @@
 #include "InputAction.h"
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
+#include "NightmareSceneLayout.h"
 
 ANightmareSpectatorPawn::ANightmareSpectatorPawn()
 {
 	bReplicates = true;
 	SetReplicateMovement(true);
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true; // bounds clamp
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
 	Camera->SetupAttachment(RootComponent);
@@ -30,6 +31,35 @@ ANightmareSpectatorPawn::ANightmareSpectatorPawn()
 	// No collision at all: observers float through the world, cannot block
 	// or be blocked, and enemies/pickups never interact with them.
 	SetActorEnableCollision(false);
+}
+FVector ANightmareSpectatorPawn::ClampToSpectatorBounds(const FVector& Location)
+{
+	namespace Layout = NightmareSceneLayout;
+	return FVector(
+		FMath::Clamp(Location.X, -Layout::PlayHalfExtentX, Layout::PlayHalfExtentX),
+		FMath::Clamp(Location.Y, Layout::PlayMinY, Layout::PlayMaxY),
+		FMath::Clamp(Location.Z, MinZ, MaxZ));
+}
+void ANightmareSpectatorPawn::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	const FVector Loc = GetActorLocation();
+	const FVector Clamped = ClampToSpectatorBounds(Loc);
+	if (Clamped != Loc)
+	{
+		SetActorLocation(Clamped, false, nullptr, ETeleportType::TeleportPhysics);
+		// Kill only the outward velocity component per clamped axis so
+		// sliding along a wall/floor/ceiling stays smooth, no jitter
+		// or sticking; tangential flight is untouched.
+		if (Movement)
+		{
+			FVector V = Movement->Velocity;
+			if (Clamped.X != Loc.X && FMath::Sign(V.X) == FMath::Sign(Loc.X)) { V.X = 0.0f; }
+			if (Clamped.Y != Loc.Y && ((Loc.Y > Clamped.Y && V.Y > 0.0f) || (Loc.Y < Clamped.Y && V.Y < 0.0f))) { V.Y = 0.0f; }
+			if (Clamped.Z != Loc.Z && ((Loc.Z > Clamped.Z && V.Z > 0.0f) || (Loc.Z < Clamped.Z && V.Z < 0.0f))) { V.Z = 0.0f; }
+			Movement->Velocity = V;
+		}
+	}
 }
 void ANightmareSpectatorPawn::EnsureInputAssets()
 {

@@ -47,6 +47,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Pickup")
 	bool IsCollected() const { return bCollected; }
 
+	/** Host only: enemy eats this pickup (frees the spawn slot, does not
+	 *  count as a player pickup for round scoring). */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Pickup")
+	bool TryConsumeByEnemy();
+
 	/** Modal freeze (fail popup): stops rotation and touch overlap until unfrozen. */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Pickup")
 	void SetGameplayFrozen(bool bFrozen);
@@ -61,7 +66,7 @@ public:
 	FNightmareItemDef GetItemDef() const { return ItemDef; }
 
 protected:
-	void MarkCollectedAndHide();
+	void MarkCollectedAndHide(bool bRecordRoundPickup = true);
 	void ApplyCollectedVisual();
 	void ApplyFrozenVisual();
 	void RefreshVisual();

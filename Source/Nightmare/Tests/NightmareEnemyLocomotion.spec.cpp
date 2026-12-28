@@ -199,6 +199,31 @@ void FNightmareEnemyLocomotionSpec::Define()
 				static_cast<uint8>(ENightmareEnemyMoveMode::Chase));
 		});
 	});
+
+	Describe("Walk unstuck helpers", [this]()
+	{
+		It("flags near-zero actual displacement as stuck", [this]()
+		{
+			TestTrue(TEXT("wedged"), ANightmareEnemyActor::IsStuckSample(10.0f, 1.0f));
+			TestFalse(TEXT("sliding ok"), ANightmareEnemyActor::IsStuckSample(10.0f, 6.0f));
+			TestFalse(TEXT("no intent"), ANightmareEnemyActor::IsStuckSample(0.01f, 0.0f));
+			TestTrue(TEXT("small per-frame intent still counts (high FPS)"),
+				ANightmareEnemyActor::IsStuckSample(0.5f, 0.0f));
+		});
+
+		It("sidestep is tangent-biased away and flips with side sign", [this]()
+		{
+			// Wall ahead: normal points back toward -X.
+			const FVector Normal(-1.0f, 0.0f, 0.0f);
+			const FVector Left = ANightmareEnemyActor::ComputeUnstuckDirection(Normal, 1.0f);
+			const FVector Right = ANightmareEnemyActor::ComputeUnstuckDirection(Normal, -1.0f);
+			TestTrue(TEXT("unit"), FMath::IsNearlyEqual(Left.Size(), 1.0f, 0.01f));
+			TestTrue(TEXT("away bias"), Left.X < 0.0f);
+			TestTrue(TEXT("tangent dominant"), FMath::Abs(Left.Y) > FMath::Abs(Left.X));
+			TestTrue(TEXT("side flips"), Left.Y * Right.Y < 0.0f);
+			TestTrue(TEXT("flat"), FMath::IsNearlyZero(Left.Z));
+		});
+	});
 }
 
 #endif

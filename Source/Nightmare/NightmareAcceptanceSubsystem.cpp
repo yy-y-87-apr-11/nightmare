@@ -3,6 +3,9 @@
 #include "NightmareAcceptanceSubsystem.h"
 
 #include "Camera/PlayerCameraManager.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -21,6 +24,8 @@
 #include "NightmareHudLayout.h"
 #include "NightmareFlowPlayerController.h"
 #include "NightmarePickupActor.h"
+#include "NightmarePlayerEffectComponent.h"
+#include "NightmareItemTypes.h"
 #include "NightmareStaminaComponent.h"
 #include "NightmareSpectatorPawn.h"
 #include "NightmareWeaponComponent.h"
@@ -232,7 +237,7 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 					TEXT("HUD countdown starts at 5:00 in exploration phase"));
 			}
 			TakeShot(TEXT("acceptance_02_playing"));
-			Advance(EStep::WaitCompanionItem);
+			Advance(EStep::EnemyDebuff);
 		}
 		else if (bTimedOut)
 		{
@@ -241,6 +246,292 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 		}
 		break;
 
+
+	case EStep::EnemyDebuff:
+	{
+		// Debuff-eating prototype: Walk enemy detours to a harmful
+		// pickup, stacks; at cap 5 it stops; stacked hit slows player.
+		ANightmareDevCharacter* DevChar = FlowPC
+			? Cast<ANightmareDevCharacter>(FlowPC->GetPawn()) : nullptr;
+		UWorld* World = GetWorld();
+		if (!DevChar || !World)
+		{
+			Report(false, TEXT("enemy eats debuff (no player/world)"));
+			Advance(EStep::WaitCompanionItem);
+			break;
+		}
+		EnemyDebuffPhaseTime += DeltaTime;
+		auto SpawnDebuffPickup = [&](const FVector& Loc) -> ANightmarePickupActor*
+		{
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			ANightmarePickupActor* Pickup = World->SpawnActor<ANightmarePickupActor>(
+				ANightmarePickupActor::StaticClass(), Loc, FRotator::ZeroRotator, Params);
+			if (Pickup)
+			{
+				FNightmareItemDef Def;
+				Def.ItemId = TEXT("AcceptanceDebuff");
+				Def.DisplayName = TEXT("Debuff");
+				Def.MaxUses = 1;
+				Def.EffectType = ENightmareItemEffectType::Stamina;
+				Def.InteractMode = ENightmareItemInteractMode::HoldToUse;
+				Def.StaminaDeltaOnUse = -20.0f;
+				Pickup->SetItemDef(Def);
+			}
+			return Pickup;
+		};
+		if (EnemyDebuffPhase == 0)
+		{
+			// Outdoor lot south of spawn, clear of building footprints.
+			const FVector Base(600.0f, -1200.0f, 190.0f);
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			ANightmareEnemyActor* Enemy = World->SpawnActor<ANightmareEnemyActor>(
+				ANightmareEnemyActor::StaticClass(), Base, FRotator::ZeroRotator, Params);
+			if (!Enemy)
+			{
+				Report(false, TEXT("enemy eats debuff (spawn failed)"));
+				Advance(EStep::WaitCompanionItem);
+				break;
+			}
+			FNightmareEnemyStats Stats;
+			Stats.MoveSpeed = 520.0f;
+			Stats.AttackPower = 10.0f;
+			Enemy->ApplyStats(Stats);
+			Enemy->SetLocomotionType(ENightmareEnemyLocomotionType::Walk);
+			Enemy->SetMoveMode(ENightmareEnemyMoveMode::Chase);
+			Enemy->ForceDebuffSeekDecision();
+			DebuffEnemy = Enemy;
+			SpawnDebuffPickup(Base + FVector(500.0f, 0.0f, 0.0f));
+			EnemyDebuffPhase = 1;
+			EnemyDebuffPhaseTime = 0.0f;
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("ENEMY_DEBUFF_ACCEPT setup enemy=(%.0f,%.0f) pickup 500cm east"),
+				Base.X, Base.Y);
+		}
+		else if (EnemyDebuffPhase == 1)
+		{
+			ANightmareEnemyActor* Enemy = DebuffEnemy.Get();
+			if (Enemy && Enemy->GetDebuffStacks() >= 1)
+			{
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("ENEMY_DEBUFF_ACCEPT ate stacks=%d attack=%.1f speed=%.1f scale=%.3f"),
+					Enemy->GetDebuffStacks(), Enemy->GetEffectiveAttackPower(),
+					Enemy->GetEffectiveMoveSpeedPublic(),
+					ANightmareEnemyActor::DebuffScaleMultiplier(Enemy->GetDebuffStacks()));
+				Report(true, TEXT("walk enemy detours and eats debuff pickup"));
+				Enemy->SetDebuffStacks(ANightmareEnemyActor::MaxDebuffStacks);
+				// Keep it from reaching the player (touch despawn)
+				// during the cap wait: slow wander away from pickup2.
+				FNightmareEnemyStats SlowStats;
+				SlowStats.MoveSpeed = 60.0f;
+				SlowStats.AttackPower = 10.0f;
+				Enemy->ApplyStats(SlowStats);
+				Enemy->SetMoveMode(ENightmareEnemyMoveMode::Wander);
+				Enemy->SetWanderDirection(FVector(-1.0f, 0.0f, 0.0f));
+				Enemy->SetTimeUntilRetarget(60.0f);
+				Enemy->ForceDebuffSeekDecision();
+				DebuffPickup2 = SpawnDebuffPickup(
+					Enemy->GetActorLocation() + FVector(400.0f, 0.0f, 0.0f));
+				EnemyDebuffPhase = 2;
+				EnemyDebuffPhaseTime = 0.0f;
+			}
+			else if (EnemyDebuffPhaseTime > 12.0f)
+			{
+				Report(false, TEXT("walk enemy detours and eats debuff pickup (timeout)"));
+				Advance(EStep::WaitCompanionItem);
+			}
+		}
+		else if (EnemyDebuffPhase == 2)
+		{
+			ANightmareEnemyActor* Enemy = DebuffEnemy.Get();
+			ANightmarePickupActor* Pickup2 = DebuffPickup2.Get();
+			if (EnemyDebuffPhaseTime > 3.0f)
+			{
+				const bool bCapped = Enemy
+					&& Enemy->GetDebuffStacks() == ANightmareEnemyActor::MaxDebuffStacks
+					&& Pickup2 && !Pickup2->IsCollected();
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("ENEMY_DEBUFF_ACCEPT cap stacks=%d pickup2Collected=%d"),
+					Enemy ? Enemy->GetDebuffStacks() : -1,
+					(Pickup2 && Pickup2->IsCollected()) ? 1 : 0);
+				Report(bCapped, TEXT("full-stack enemy stops eating debuffs"));
+				// Chain slow: stacked hit on the player.
+				bool bSlowed = false;
+				if (Enemy && DevChar->GetNightmareStamina())
+				{
+					Enemy->SetActorLocation(DevChar->GetActorLocation());
+					Enemy->TryAttackPlayer(DevChar->GetNightmareStamina(), DevChar);
+					if (UNightmarePlayerEffectComponent* Effects = DevChar->GetPlayerEffects())
+					{
+						bSlowed = Effects->HasActiveSpeedEffect();
+					}
+				}
+				Report(bSlowed, TEXT("stacked enemy hit slows player (chain)"));
+				if (Pickup2) { Pickup2->Destroy(); }
+				// Unstuck scenario: Walk enemy wanders head-on into a
+				// spawned wall; tangent sidestep must displace it
+				// sideways (ENEMY_UNSTUCK trigger in log).
+				FActorSpawnParameters WallParams;
+				WallParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+				const FTransform WallTransform(FRotator::ZeroRotator,
+					FVector(900.0f, -1200.0f, 200.0f), FVector(0.5f, 6.0f, 3.0f));
+				AStaticMeshActor* Wall = World->SpawnActor<AStaticMeshActor>(
+					AStaticMeshActor::StaticClass(), WallTransform, WallParams);
+				if (Wall)
+				{
+					UStaticMeshComponent* WallComp = Wall->GetStaticMeshComponent();
+					WallComp->SetMobility(EComponentMobility::Movable);
+					if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+					{
+						WallComp->SetStaticMesh(Cube);
+					}
+					WallComp->SetCollisionProfileName(TEXT("BlockAll"));
+					WallComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+					UnstuckWall = Wall;
+				}
+				ANightmareEnemyActor* Wedged = World->SpawnActor<ANightmareEnemyActor>(
+					ANightmareEnemyActor::StaticClass(), FVector(700.0f, -1200.0f, 190.0f),
+					FRotator::ZeroRotator, WallParams);
+				if (!Wedged || !Wall)
+				{
+					Report(false, TEXT("walk enemy unstucks from wall (spawn failed)"));
+					if (Wall) { Wall->Destroy(); }
+					Advance(EStep::WaitCompanionItem);
+					break;
+				}
+				FNightmareEnemyStats WedgeStats;
+				WedgeStats.MoveSpeed = 300.0f;
+				WedgeStats.AttackPower = 10.0f;
+				Wedged->ApplyStats(WedgeStats);
+				// Full stacks: no debuff detour may steer it diagonally
+				// along the wall; it must wedge head-on and unstuck.
+				Wedged->SetDebuffStacks(ANightmareEnemyActor::MaxDebuffStacks);
+				Wedged->SetLocomotionType(ENightmareEnemyLocomotionType::Walk);
+				Wedged->SetMoveMode(ENightmareEnemyMoveMode::Wander);
+				Wedged->SetWanderDirection(FVector(1.0f, 0.0f, 0.0f));
+				Wedged->SetTimeUntilRetarget(60.0f);
+				UnstuckEnemy = Wedged;
+				UnstuckStartLocation = Wedged->GetActorLocation();
+				EnemyDebuffPhase = 3;
+				EnemyDebuffPhaseTime = 0.0f;
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("ENEMY_UNSTUCK_ACCEPT setup enemy=(%.0f,%.0f) wall x=900"),
+					UnstuckStartLocation.X, UnstuckStartLocation.Y);
+			}
+		}
+		else if (EnemyDebuffPhase == 3)
+		{
+			ANightmareEnemyActor* Wedged = UnstuckEnemy.Get();
+			const float Lateral = Wedged
+				? FMath::Abs(Wedged->GetActorLocation().Y - UnstuckStartLocation.Y) : 0.0f;
+			if (Wedged && Lateral > 150.0f)
+			{
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("ENEMY_UNSTUCK_ACCEPT escaped start=(%.0f,%.0f) end=(%.0f,%.0f) lateral=%.0f"),
+					UnstuckStartLocation.X, UnstuckStartLocation.Y,
+					Wedged->GetActorLocation().X, Wedged->GetActorLocation().Y, Lateral);
+				Report(true, TEXT("walk enemy unstucks from wall (tangent sidestep)"));
+				Wedged->Destroy();
+				if (AActor* Wall = UnstuckWall.Get()) { Wall->Destroy(); }
+				EnemyDebuffPhase = 4;
+				EnemyDebuffPhaseTime = 0.0f;
+			}
+			else if (EnemyDebuffPhaseTime > 10.0f)
+			{
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("ENEMY_UNSTUCK_ACCEPT timeout end=(%.0f,%.0f) lateral=%.0f"),
+					Wedged ? Wedged->GetActorLocation().X : 0.0f,
+					Wedged ? Wedged->GetActorLocation().Y : 0.0f, Lateral);
+				Report(false, TEXT("walk enemy unstucks from wall (timeout)"));
+				if (Wedged) { Wedged->Destroy(); }
+				if (AActor* Wall = UnstuckWall.Get()) { Wall->Destroy(); }
+				EnemyDebuffPhase = 4;
+				EnemyDebuffPhaseTime = 0.0f;
+			}
+		}
+		else if (EnemyDebuffPhase == 4)
+		{
+			// Hover debuff: descends to a ground pickup, eats, cap 3.
+			const FVector Base(600.0f, -1200.0f, 350.0f);
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			ANightmareEnemyActor* Hover = World->SpawnActor<ANightmareEnemyActor>(
+				ANightmareEnemyActor::StaticClass(), Base, FRotator::ZeroRotator, Params);
+			if (!Hover)
+			{
+				Report(false, TEXT("hover enemy eats debuff (spawn failed)"));
+				Advance(EStep::WaitCompanionItem);
+				break;
+			}
+			FNightmareEnemyStats Stats;
+			Stats.MoveSpeed = 520.0f;
+			Stats.AttackPower = 10.0f;
+			Hover->ApplyStats(Stats);
+			Hover->SetLocomotionType(ENightmareEnemyLocomotionType::Hover);
+			Hover->SetMoveMode(ENightmareEnemyMoveMode::Chase);
+			Hover->ForceDebuffSeekDecision();
+			DebuffEnemy = Hover;
+			SpawnDebuffPickup(FVector(1100.0f, -1200.0f, 190.0f));
+			EnemyDebuffPhase = 5;
+			EnemyDebuffPhaseTime = 0.0f;
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("ENEMY_DEBUFF_ACCEPT hover setup enemy=(%.0f,%.0f,%.0f) pickup 500cm east ground"),
+				Base.X, Base.Y, Base.Z);
+		}
+		else if (EnemyDebuffPhase == 5)
+		{
+			ANightmareEnemyActor* Hover = DebuffEnemy.Get();
+			if (Hover && Hover->GetDebuffStacks() >= 1)
+			{
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("ENEMY_DEBUFF_ACCEPT hover ate stacks=%d/%d z=%.0f attack=%.1f scale=%.3f"),
+					Hover->GetDebuffStacks(), Hover->GetMaxDebuffStacks(),
+					Hover->GetActorLocation().Z, Hover->GetEffectiveAttackPower(),
+					ANightmareEnemyActor::DebuffScaleMultiplier(Hover->GetDebuffStacks()));
+				Report(true, TEXT("hover enemy descends and eats debuff pickup"));
+				Hover->SetDebuffStacks(ANightmareEnemyActor::MaxHoverDebuffStacks);
+				FNightmareEnemyStats SlowStats;
+				SlowStats.MoveSpeed = 60.0f;
+				SlowStats.AttackPower = 10.0f;
+				Hover->ApplyStats(SlowStats);
+				Hover->SetMoveMode(ENightmareEnemyMoveMode::Wander);
+				Hover->SetWanderDirection(FVector(-1.0f, 0.0f, 0.0f));
+				Hover->SetTimeUntilRetarget(60.0f);
+				Hover->ForceDebuffSeekDecision();
+				DebuffPickup2 = SpawnDebuffPickup(
+					Hover->GetActorLocation() + FVector(400.0f, 0.0f, -100.0f));
+				EnemyDebuffPhase = 6;
+				EnemyDebuffPhaseTime = 0.0f;
+			}
+			else if (EnemyDebuffPhaseTime > 12.0f)
+			{
+				Report(false, TEXT("hover enemy descends and eats debuff pickup (timeout)"));
+				Advance(EStep::WaitCompanionItem);
+			}
+		}
+		else if (EnemyDebuffPhase == 6)
+		{
+			ANightmareEnemyActor* Hover = DebuffEnemy.Get();
+			ANightmarePickupActor* Pickup2 = DebuffPickup2.Get();
+			if (EnemyDebuffPhaseTime > 3.0f)
+			{
+				const bool bCapped = Hover
+					&& Hover->GetDebuffStacks() == ANightmareEnemyActor::MaxHoverDebuffStacks
+					&& Pickup2 && !Pickup2->IsCollected();
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("ENEMY_DEBUFF_ACCEPT hover cap stacks=%d pickup2Collected=%d z=%.0f"),
+					Hover ? Hover->GetDebuffStacks() : -1,
+					(Pickup2 && Pickup2->IsCollected()) ? 1 : 0,
+					Hover ? Hover->GetActorLocation().Z : 0.0f);
+				Report(bCapped, TEXT("hover full-stack (3) stops eating debuffs"));
+				if (Pickup2) { Pickup2->Destroy(); }
+				if (Hover) { Hover->Destroy(); }
+				Advance(EStep::WaitCompanionItem);
+			}
+		}
+		break;
+	}
 
 	case EStep::WaitCompanionItem:
 	{
@@ -646,11 +937,77 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 				&& FMath::Abs(DotOld) < 0.45f,
 				TEXT("spectator turn+look up then W flies view direction (climbs)"));
 			TakeShot(TEXT("acceptance_02d_spectator_turn"));
-			Advance(EStep::KillCompanionWipe);
+			Advance(EStep::SpectatorBounds);
 		}
 		else if (StepTime > 8.0f)
 		{
 			Report(false, TEXT("spectator turn+W follows new facing (timeout)"));
+			Advance(EStep::KillCompanionWipe);
+		}
+		break;
+	}
+
+	case EStep::SpectatorBounds:
+	{
+		// Spectator volume (user 2026-12-27): drive the real Move
+		// handler out of bounds, into the ceiling and under the
+		// floor; the pawn tick must clamp every axis.
+		TopUpCompanions();
+		ANightmareSpectatorPawn* Spectator = FlowPC
+			? Cast<ANightmareSpectatorPawn>(FlowPC->GetPawn()) : nullptr;
+		if (!Spectator)
+		{
+			Report(false, TEXT("spectator bounds clamp (no pawn)"));
+			Advance(EStep::KillCompanionWipe);
+			break;
+		}
+		if (SpectatorBoundsPhase == 0)
+		{
+			// Near NE corner + high, look up-east: W pushes X/Y/Z out.
+			Spectator->SetActorLocation(FVector(2550.0f, 2350.0f, 1950.0f));
+			FlowPC->SetControlRotation(FRotator(55.0f, 45.0f, 0.0f));
+			SpectatorBoundsPhase = 1;
+			SpectatorBoundsPhaseTime = StepTime;
+			break;
+		}
+		if (SpectatorBoundsPhase == 1)
+		{
+			Spectator->Move(FInputActionValue(FVector2D(0.0f, 1.0f)));
+			if (StepTime - SpectatorBoundsPhaseTime >= 1.5f)
+			{
+				const FVector End = Spectator->GetActorLocation();
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("SPECTATOR_BOUNDS out/ceiling end=(%.0f,%.0f,%.0f)"), End.X, End.Y, End.Z);
+				Report(End.X <= 2700.0f && End.Y <= 2500.0f && End.Z <= 2100.0f
+					&& End.X > 2600.0f && End.Z > 2000.0f,
+					TEXT("spectator clamped inside bounds and under ceiling"));
+				// High overview shot before descending.
+				Spectator->SetActorLocation(FVector(0.0f, -1500.0f, 2050.0f));
+				FlowPC->SetControlRotation(FRotator(-38.0f, 90.0f, 0.0f));
+				TakeShot(TEXT("acceptance_02e_spectator_high"));
+				SpectatorBoundsPhase = 2;
+				SpectatorBoundsPhaseTime = StepTime;
+			}
+			break;
+		}
+		if (SpectatorBoundsPhase == 2)
+		{
+			if (StepTime - SpectatorBoundsPhaseTime < 0.4f) { break; }
+			// Low near south fence, look down-south: W dives under floor/out.
+			Spectator->SetActorLocation(FVector(0.0f, -1750.0f, 320.0f));
+			FlowPC->SetControlRotation(FRotator(-75.0f, -90.0f, 0.0f));
+			SpectatorBoundsPhase = 3;
+			SpectatorBoundsPhaseTime = StepTime;
+			break;
+		}
+		Spectator->Move(FInputActionValue(FVector2D(0.0f, 1.0f)));
+		if (StepTime - SpectatorBoundsPhaseTime >= 1.5f || StepTime > 10.0f)
+		{
+			const FVector End = Spectator->GetActorLocation();
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("SPECTATOR_BOUNDS floor end=(%.0f,%.0f,%.0f)"), End.X, End.Y, End.Z);
+			Report(End.Z >= 150.0f && End.Z < 200.0f && End.Y >= -1900.0f,
+				TEXT("spectator clamped above floor and inside south bound"));
 			Advance(EStep::KillCompanionWipe);
 		}
 		break;

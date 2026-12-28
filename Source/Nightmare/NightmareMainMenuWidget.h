@@ -7,6 +7,7 @@
 #include "NightmareMainMenuWidget.generated.h"
 
 class UButton;
+class UHorizontalBox;
 class UTextBlock;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FNightmareMainMenuStartSignature);
@@ -34,6 +35,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Flow") int32 GetCompanionCount() const { return CompanionCount; }
 	/** Lobby roster line (empty in single player). */
 	void SetLobbyStatusText(const FString& Text);
+	/** Host room code row under the lobby line; empty hides it.
+	 *  Hosting returns to this menu, so copy must live here too. */
+	void SetLobbyRoomCode(const FString& Code);
 
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
@@ -48,11 +52,17 @@ protected:
 	void HandleMultiplayerClicked();
 	UFUNCTION() void HandleCompanionMinusClicked();
 	UFUNCTION() void HandleCompanionPlusClicked();
+	UFUNCTION() void HandleCopyCodeClicked();
 	void RefreshCompanionLabel();
 	int32 CompanionCount = 1;
 	UPROPERTY() TObjectPtr<UTextBlock> CompanionLabel;
 	UPROPERTY() TObjectPtr<UTextBlock> LobbyLabel;
 	FString LobbyStatusText;
+	UPROPERTY() TObjectPtr<UHorizontalBox> LobbyCodeRow;
+	UPROPERTY() TObjectPtr<UTextBlock> LobbyCodeLabel;
+	UPROPERTY() TObjectPtr<UButton> LobbyCopyButton;
+	UPROPERTY() TObjectPtr<UTextBlock> LobbyCopiedLabel;
+	FString LobbyRoomCode;
 
 	UPROPERTY()
 	TObjectPtr<UButton> StartButton;

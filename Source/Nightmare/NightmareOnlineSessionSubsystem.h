@@ -91,6 +91,8 @@ public:
 	static FString GenerateRoomCode();
 	static FString NormalizeRoomCode(const FString& Code);
 	static bool IsValidRoomCode(const FString& Code);
+	/** Local code match used by the fallback search stage. */
+	static bool RoomCodeMatches(const FString& AdvertisedCode, const FString& WantedCode);
 	static const FName RoomNameKey;
 	static const FName KeywordKey;
 	static const FName CodeKey;
@@ -110,6 +112,7 @@ private:
 	void ClearJoinTimeout();
 	void OnJoinTimeout();
 	void OnTravelTimeout();
+	void StartCodeSearch(bool bServerCodeFilter);
 
 	TArray<FNightmareRoomInfo> Rooms;
 	TSharedPtr<class FOnlineSessionSearch> SearchSettings;
@@ -121,6 +124,7 @@ private:
 	FString PendingKeyword;
 	FString PendingCode;
 	FString PendingJoinCode;
+	bool bCodeSearchFallback = false;
 	FTimerHandle JoinTimeoutHandle;
 	FTimerHandle TravelTimeoutHandle;
 	int32 PendingMaxPlayers = 4;

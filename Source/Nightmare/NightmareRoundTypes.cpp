@@ -135,7 +135,7 @@ FString FormatCountdown(float ElapsedSeconds, float DurationSeconds)
 
 FString AnnouncementSubtitle(ENightmareRoundPhase Phase, float ElapsedSeconds)
 {
-	return FString::Printf(TEXT("%s · 剩餘 %s"),
+	return FString::Printf(TEXT("%s | 剩餘 %s"),
 		PhaseDisplayName(Phase), *FormatCountdown(ElapsedSeconds));
 }
 
