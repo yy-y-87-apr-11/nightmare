@@ -169,21 +169,23 @@ public:
 
 	// --- Debuff-eating stacks (2026-12-27 prototype, user-approved) ---
 	// Walk enemies detour to eat harmful pickups the players left behind.
-	// Cap 5: attack +8/stack, speed x1.025/stack (5 = x1.131, fastest
-	// 520 -> ~588, still under player 600), scale x1.08/stack (5 = 1.47x).
+	// Cap 5: attack +10/stack, speed x1.04/stack (5 = x1.217, fastest
+	// 520 -> ~633, just over player 600 by design 2026-12-28 so a
+	// full-stack enemy really catches and hurts the player),
+	// scale x1.08/stack (5 = 1.47x).
 	// Health does not stack. Stacked hits slow the player (chain).
 	static constexpr int32 MaxDebuffStacks = 5;
 	// Hover cap is lower (2026-12-28): flight already reaches players
 	// ground enemies cannot, so it stacks less.
-	static constexpr int32 MaxHoverDebuffStacks = 3;
+	static constexpr int32 MaxHoverDebuffStacks = 4;
 	static int32 MaxDebuffStacksFor(ENightmareEnemyLocomotionType Type)
 	{
 		return Type == ENightmareEnemyLocomotionType::Hover
 			? MaxHoverDebuffStacks : MaxDebuffStacks;
 	}
 	int32 GetMaxDebuffStacks() const { return MaxDebuffStacksFor(LocomotionType); }
-	static constexpr float DebuffAttackPerStack = 8.0f;
-	static constexpr float DebuffSpeedMultPerStack = 1.025f;
+	static constexpr float DebuffAttackPerStack = 10.0f;
+	static constexpr float DebuffSpeedMultPerStack = 1.04f;
 	static constexpr float DebuffScalePerStack = 1.08f;
 	static constexpr float DebuffHitSlowMultiplier = 0.7f;
 	static constexpr float DebuffHitSlowSeconds = 2.0f;
@@ -203,6 +205,20 @@ public:
 	float GetEffectiveMoveSpeedPublic() const { return GetEffectiveMoveSpeed(); }
 	/** Acceptance/capture: force the next seek decision to succeed. */
 	void ForceDebuffSeekDecision() { bForceDebuffSeek = true; DebuffDecisionTimer = 0.0f; }
+
+	// --- Aggro priority + separation (2026-12-28 PIE: cluster under
+	// water tower, attention stolen by corners/wander) ---
+	// Player inside aggro range with line of sight (or point-blank)
+	// overrides debuff detours and wander: chase the player.
+	static constexpr float AggroRange = 1600.0f;
+	static constexpr float AggroPointBlankRange = 800.0f;
+	/** Separation steering from neighbour positions (XY, pure). */
+	static FVector ComputeSeparationDirection(
+		const FVector& SelfLocation, const TArray<FVector>& NeighbourLocations,
+		float Radius);
+	static constexpr float SeparationRadius = 240.0f;
+	static constexpr float SeparationWeight = 1.4f;
+	bool IsAggroLocked() const { return bAggroLocked; }
 
 protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
@@ -319,6 +335,10 @@ protected:
 	FVector UnstuckDirection = FVector::ZeroVector;
 	FVector LastObstacleNormal = FVector::ZeroVector;
 	void UpdateDebuffSeeking(float DeltaSeconds);
+	/** True when a player overrides detour/wander this tick. */
+	bool UpdateAggroPriority();
+	FVector ComputeSeparationSteering() const;
+	bool bAggroLocked = false;
 	void ApplyDebuffStackVisual();
 	UFUNCTION()
 	void OnRep_DebuffStacks();

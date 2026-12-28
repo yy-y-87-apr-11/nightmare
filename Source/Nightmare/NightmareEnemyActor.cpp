@@ -484,10 +484,110 @@ void ANightmareEnemyActor::ApplyDebuffStackVisual()
 	}
 }
 
+FVector ANightmareEnemyActor::ComputeSeparationDirection(
+	const FVector& SelfLocation, const TArray<FVector>& NeighbourLocations,
+	float Radius)
+{
+	FVector Push = FVector::ZeroVector;
+	for (const FVector& Other : NeighbourLocations)
+	{
+		FVector Away = SelfLocation - Other;
+		Away.Z = 0.0f;
+		const float Dist = Away.Size();
+		if (Dist > 1.0f && Dist < Radius)
+		{
+			Push += (Away / Dist) * (1.0f - Dist / Radius);
+		}
+		else if (Dist <= 1.0f)
+		{
+			// Exactly stacked: deterministic split by position hash.
+			const float Angle = FMath::Fmod(
+				FMath::Abs(SelfLocation.X * 0.37f + SelfLocation.Y * 0.73f), 360.0f);
+			Push += FVector(FMath::Cos(FMath::DegreesToRadians(Angle)),
+				FMath::Sin(FMath::DegreesToRadians(Angle)), 0.0f);
+		}
+	}
+	return Push;
+}
+
+FVector ANightmareEnemyActor::ComputeSeparationSteering() const
+{
+	if (!GetWorld())
+	{
+		return FVector::ZeroVector;
+	}
+	TArray<FVector> Neighbours;
+	for (TActorIterator<ANightmareEnemyActor> It(GetWorld()); It; ++It)
+	{
+		const ANightmareEnemyActor* Other = *It;
+		if (!Other || Other == this || Other->bDespawned
+			|| FMath::Abs(Other->GetActorLocation().Z - GetActorLocation().Z) > 250.0f)
+		{
+			continue;
+		}
+		if (FVector::Dist2D(GetActorLocation(), Other->GetActorLocation()) < SeparationRadius)
+		{
+			Neighbours.Add(Other->GetActorLocation());
+		}
+	}
+	return ComputeSeparationDirection(GetActorLocation(), Neighbours, SeparationRadius);
+}
+
+bool ANightmareEnemyActor::UpdateAggroPriority()
+{
+	bAggroLocked = false;
+	if (!GetWorld() || bDespawned || bGameplayFrozen)
+	{
+		return false;
+	}
+	APawn* Best = nullptr;
+	float BestDist = TNumericLimits<float>::Max();
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		APawn* Pawn = It->Get() ? It->Get()->GetPawn() : nullptr;
+		if (!Pawn || !Pawn->IsA<ANightmareDevCharacter>()) { continue; }
+		const float Dist = FVector::Dist2D(GetActorLocation(), Pawn->GetActorLocation());
+		if (Dist < BestDist) { BestDist = Dist; Best = Pawn; }
+	}
+	if (!Best || BestDist > AggroRange)
+	{
+		return false;
+	}
+	bool bSeen = BestDist <= AggroPointBlankRange;
+	if (!bSeen)
+	{
+		const FVector From = GetActorLocation() + FVector(0, 0, 80.0f);
+		const FVector To = Best->GetActorLocation() + FVector(0, 0, 80.0f);
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(NightmareEnemyAggro), false, this);
+		Params.AddIgnoredActor(Best);
+		bSeen = !GetWorld()->LineTraceSingleByChannel(
+			Hit, From, To, ECC_WorldStatic, Params);
+	}
+	if (!bSeen)
+	{
+		return false;
+	}
+	bAggroLocked = true;
+	if (DebuffTargetPickup.IsValid())
+	{
+		UE_LOG(LogTemp, Display,
+			TEXT("ENEMY_AGGRO abandon-detour dist=%.0f loc=(%.0f,%.0f)"),
+			BestDist, GetActorLocation().X, GetActorLocation().Y);
+		DebuffTargetPickup.Reset();
+		bHoverEasingZ = true;
+	}
+	MoveMode = ENightmareEnemyMoveMode::Chase;
+	SetChaseTargetLocation(Best->GetActorLocation());
+	// Wander rolls must not steal attention while the player is seen.
+	TimeUntilRetarget = FMath::Max(TimeUntilRetarget, 1.0f);
+	return true;
+}
+
 void ANightmareEnemyActor::UpdateDebuffSeeking(float DeltaSeconds)
 {
 	// Host only (called from the authority side of Tick). Walk cap 5,
-	// Hover cap 3 (2026-12-28). Full stacks stop seeking entirely.
+	// Hover cap 4 (2026-12-28). Full stacks stop seeking entirely.
 	if (DebuffStacks >= GetMaxDebuffStacks() || bGameplayFrozen || bDespawned)
 	{
 		DebuffTargetPickup.Reset();
@@ -509,6 +609,14 @@ void ANightmareEnemyActor::UpdateDebuffSeeking(float DeltaSeconds)
 				ApplyLocomotionHeight();
 				DebuffSeekCooldown = 4.0f;
 				bHoverEasingZ = true; // ease back up to flight height
+				// Eating must convert into threat: immediately lock
+				// onto the nearest player instead of drifting off.
+				MoveMode = ENightmareEnemyMoveMode::Chase;
+				RefreshChaseTargetFromPlayer();
+				TimeUntilRetarget = FMath::Max(TimeUntilRetarget, 2.0f);
+				UE_LOG(LogTemp, Display,
+					TEXT("ENEMY_AGGRO lock-after-eat stacks=%d target=(%.0f,%.0f)"),
+					DebuffStacks, ChaseTargetLocation.X, ChaseTargetLocation.Y);
 				UE_LOG(LogTemp, Display,
 					TEXT("ENEMY_DEBUFF eat loco=%s stacks=%d/%d attack=%.1f speed=%.1f scale=%.3f"),
 					LocomotionType == ENightmareEnemyLocomotionType::Hover ? TEXT("hover") : TEXT("walk"),
@@ -999,6 +1107,22 @@ FVector ANightmareEnemyActor::TickMovement(float DeltaSeconds)
 		Direction = WanderDirection;
 	}
 
+	// Separation: neighbours push apart so a cluster wedged in a
+	// corner (water tower, 2026-12-28 PIE) spreads instead of
+	// mutually blocking. Blended, chase intent still dominates.
+	{
+		const FVector Separation = ComputeSeparationSteering();
+		if (!Separation.IsNearlyZero() && !Direction.IsNearlyZero())
+		{
+			FVector Blended = Direction + Separation * SeparationWeight;
+			Blended.Z = 0.0f;
+			if (Blended.Normalize())
+			{
+				Direction = Blended;
+			}
+		}
+	}
+
 	// Unstuck burst overrides steering briefly (Walk only). The burst
 	// direction was fixed at trigger time from the obstacle normal.
 	if (bWalk && UnstuckBurstRemaining > 0.0f)
@@ -1100,9 +1224,17 @@ void ANightmareEnemyActor::Tick(float DeltaSeconds)
 		GrayboxMesh->SetRelativeRotation(FRotator(8 + FMath::Sin(Phase * 0.5f) * 10.0f - Recoil * 0.8f, 90, 3 + FMath::Sin(Phase * 0.5f) * 12.0f + Recoil * 0.5f));
 	}
 	if (!HasAuthority()) { return; } // Host simulates AI/movement; clients replicate.
-	UpdateDebuffSeeking(DeltaSeconds);
+	const bool bAggro = UpdateAggroPriority();
+	if (!bAggro)
+	{
+		UpdateDebuffSeeking(DeltaSeconds);
+	}
 	TimeUntilRetarget -= DeltaSeconds;
-	if (TimeUntilRetarget <= 0.0f)
+	if (bAggro)
+	{
+		// Player seen: no wander roll, keep chasing.
+	}
+	else if (TimeUntilRetarget <= 0.0f)
 	{
 		RefreshChaseTargetFromPlayer();
 		if (BehaviorRoller)

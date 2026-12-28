@@ -282,6 +282,13 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 		};
 		if (EnemyDebuffPhase == 0)
 		{
+			// Aggro priority would (correctly) cancel detours with the
+			// player nearby; park the player far away for eat/cap
+			// scenarios, restored in the aggro phase below.
+			if (DevChar)
+			{
+				DevChar->SetActorLocation(FVector(-2400.0f, 2200.0f, 220.0f));
+			}
 			// Outdoor lot south of spawn, clear of building footprints.
 			const FVector Base(600.0f, -1200.0f, 190.0f);
 			FActorSpawnParameters Params;
@@ -452,7 +459,7 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 		}
 		else if (EnemyDebuffPhase == 4)
 		{
-			// Hover debuff: descends to a ground pickup, eats, cap 3.
+			// Hover debuff: descends to a ground pickup, eats, cap 4.
 			const FVector Base(600.0f, -1200.0f, 350.0f);
 			FActorSpawnParameters Params;
 			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -524,9 +531,156 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 					Hover ? Hover->GetDebuffStacks() : -1,
 					(Pickup2 && Pickup2->IsCollected()) ? 1 : 0,
 					Hover ? Hover->GetActorLocation().Z : 0.0f);
-				Report(bCapped, TEXT("hover full-stack (3) stops eating debuffs"));
+				Report(bCapped, TEXT("hover full-stack (4) stops eating debuffs"));
 				if (Pickup2) { Pickup2->Destroy(); }
 				if (Hover) { Hover->Destroy(); }
+				EnemyDebuffPhase = 7;
+				EnemyDebuffPhaseTime = 0.0f;
+			}
+		}
+		else if (EnemyDebuffPhase == 7)
+		{
+			// Aggro priority: enemy detouring to a debuff east, then
+			// the player appears west within point-blank range; it
+			// must abandon the pickup and chase the player.
+			const FVector Base(600.0f, -1200.0f, 190.0f);
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			ANightmareEnemyActor* Enemy = World->SpawnActor<ANightmareEnemyActor>(
+				ANightmareEnemyActor::StaticClass(), Base, FRotator::ZeroRotator, Params);
+			if (!Enemy || !DevChar)
+			{
+				Report(false, TEXT("aggro overrides debuff detour (spawn failed)"));
+				Advance(EStep::WaitCompanionItem);
+				break;
+			}
+			FNightmareEnemyStats Stats;
+			Stats.MoveSpeed = 300.0f;
+			Stats.AttackPower = 10.0f;
+			Enemy->ApplyStats(Stats);
+			Enemy->SetLocomotionType(ENightmareEnemyLocomotionType::Walk);
+			Enemy->SetMoveMode(ENightmareEnemyMoveMode::Wander);
+			Enemy->SetWanderDirection(FVector(1.0f, 0.0f, 0.0f));
+			Enemy->ForceDebuffSeekDecision();
+			DebuffEnemy = Enemy;
+			DebuffPickup2 = SpawnDebuffPickup(Base + FVector(600.0f, 0.0f, 0.0f));
+			EnemyDebuffPhase = 8;
+			EnemyDebuffPhaseTime = 0.0f;
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("ENEMY_AGGRO_ACCEPT setup enemy=(%.0f,%.0f) pickup east, player far"),
+				Base.X, Base.Y);
+		}
+		else if (EnemyDebuffPhase == 8)
+		{
+			ANightmareEnemyActor* Enemy = DebuffEnemy.Get();
+			if (EnemyDebuffPhaseTime > 1.0f && EnemyDebuffPhaseTime < 1.5f && DevChar)
+			{
+				// Player appears 700cm west (point-blank aggro).
+				DevChar->SetActorLocation(FVector(-100.0f, -1200.0f, 220.0f));
+			}
+			if (EnemyDebuffPhaseTime > 3.0f)
+			{
+				ANightmarePickupActor* Pickup2 = DebuffPickup2.Get();
+				const bool bAbandoned = Enemy && Enemy->IsAggroLocked()
+					&& Pickup2 && !Pickup2->IsCollected()
+					&& Enemy->GetDebuffStacks() == 0;
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("ENEMY_AGGRO_ACCEPT locked=%d pickupCollected=%d stacks=%d enemy=(%.0f,%.0f)"),
+					(Enemy && Enemy->IsAggroLocked()) ? 1 : 0,
+					(Pickup2 && Pickup2->IsCollected()) ? 1 : 0,
+					Enemy ? Enemy->GetDebuffStacks() : -1,
+					Enemy ? Enemy->GetActorLocation().X : 0.0f,
+					Enemy ? Enemy->GetActorLocation().Y : 0.0f);
+				Report(bAbandoned, TEXT("aggro overrides debuff detour"));
+				if (Pickup2) { Pickup2->Destroy(); }
+				if (Enemy) { Enemy->Destroy(); }
+				if (DevChar)
+				{
+					DevChar->SetActorLocation(FVector(-2400.0f, 2200.0f, 220.0f));
+				}
+				EnemyDebuffPhase = 9;
+				EnemyDebuffPhaseTime = 0.0f;
+			}
+		}
+		else if (EnemyDebuffPhase == 9)
+		{
+			// Separation: 5 walk enemies clustered tight, same wander
+			// heading; spread (max pair distance) must grow.
+			ClusterEnemies.Reset();
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			for (int32 i = 0; i < 5; ++i)
+			{
+				ANightmareEnemyActor* Enemy = World->SpawnActor<ANightmareEnemyActor>(
+					ANightmareEnemyActor::StaticClass(),
+					FVector(600.0f + (i % 3) * 70.0f, -1200.0f + (i / 3) * 70.0f, 190.0f),
+					FRotator::ZeroRotator, Params);
+				if (!Enemy) { continue; }
+				FNightmareEnemyStats Stats;
+				Stats.MoveSpeed = 250.0f;
+				Stats.AttackPower = 10.0f;
+				Enemy->ApplyStats(Stats);
+				Enemy->SetLocomotionType(ENightmareEnemyLocomotionType::Walk);
+				Enemy->SetDebuffStacks(ANightmareEnemyActor::MaxDebuffStacks);
+				Enemy->SetMoveMode(ENightmareEnemyMoveMode::Wander);
+				Enemy->SetWanderDirection(FVector(1.0f, 0.0f, 0.0f));
+				Enemy->SetTimeUntilRetarget(60.0f);
+				ClusterEnemies.Add(Enemy);
+			}
+			ClusterStartSpread = 0.0f;
+			for (int32 i = 0; i < ClusterEnemies.Num(); ++i)
+			{
+				for (int32 j = i + 1; j < ClusterEnemies.Num(); ++j)
+				{
+					if (ClusterEnemies[i].IsValid() && ClusterEnemies[j].IsValid())
+					{
+						ClusterStartSpread = FMath::Max(ClusterStartSpread,
+							static_cast<float>(FVector::Dist2D(
+								ClusterEnemies[i]->GetActorLocation(),
+								ClusterEnemies[j]->GetActorLocation())));
+					}
+				}
+			}
+			EnemyDebuffPhase = 10;
+			EnemyDebuffPhaseTime = 0.0f;
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("ENEMY_SEPARATION_ACCEPT setup count=%d startSpread=%.0f"),
+				ClusterEnemies.Num(), ClusterStartSpread);
+		}
+		else if (EnemyDebuffPhase == 10)
+		{
+			if (EnemyDebuffPhaseTime > 4.0f)
+			{
+				float Spread = 0.0f;
+				float MinPair = TNumericLimits<float>::Max();
+				for (int32 i = 0; i < ClusterEnemies.Num(); ++i)
+				{
+					for (int32 j = i + 1; j < ClusterEnemies.Num(); ++j)
+					{
+						if (ClusterEnemies[i].IsValid() && ClusterEnemies[j].IsValid())
+						{
+							const float D = FVector::Dist2D(
+								ClusterEnemies[i]->GetActorLocation(),
+								ClusterEnemies[j]->GetActorLocation());
+							Spread = FMath::Max(Spread, D);
+							MinPair = FMath::Min(MinPair, D);
+						}
+					}
+				}
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("ENEMY_SEPARATION_ACCEPT startSpread=%.0f endSpread=%.0f minPair=%.0f"),
+					ClusterStartSpread, Spread, MinPair);
+				Report(Spread > ClusterStartSpread + 150.0f,
+					TEXT("clustered enemies separate"));
+				for (auto& Weak : ClusterEnemies)
+				{
+					if (Weak.IsValid()) { Weak->Destroy(); }
+				}
+				ClusterEnemies.Reset();
+				if (DevChar)
+				{
+					DevChar->SetActorLocation(FVector(0.0f, -950.0f, 220.0f));
+				}
 				Advance(EStep::WaitCompanionItem);
 			}
 		}

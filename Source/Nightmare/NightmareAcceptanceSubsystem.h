@@ -115,6 +115,8 @@ private:
 	TWeakObjectPtr<ANightmareEnemyActor> DebuffEnemy;
 	TWeakObjectPtr<ANightmarePickupActor> DebuffPickup2;
 	TWeakObjectPtr<ANightmareEnemyActor> UnstuckEnemy;
+	TArray<TWeakObjectPtr<ANightmareEnemyActor>> ClusterEnemies;
+	float ClusterStartSpread = 0.0f;
 	TWeakObjectPtr<AActor> UnstuckWall;
 	FVector UnstuckStartLocation = FVector::ZeroVector;
 };

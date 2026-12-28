@@ -129,7 +129,7 @@ void FNightmareEnemyAttackSpec::Define()
 			TestTrue(TEXT("jump debuff"), ANightmareEnemyActor::IsDebuffItem(Def));
 		});
 
-		It("caps at 5 stacks: attack +40, speed x1.131, scale 1.47", [this]()
+		It("caps at 5 stacks: attack +50, speed x1.217 just over player, scale 1.47", [this]()
 		{
 			ANightmareEnemyActor* Enemy = NewObject<ANightmareEnemyActor>(GetTransientPackage());
 			FNightmareEnemyStats Stats;
@@ -139,28 +139,45 @@ void FNightmareEnemyAttackSpec::Define()
 			Enemy->SetLocomotionType(ENightmareEnemyLocomotionType::Walk);
 			Enemy->SetDebuffStacks(99);
 			TestEqual(TEXT("clamped stacks"), Enemy->GetDebuffStacks(), 5);
-			TestEqual(TEXT("attack"), Enemy->GetEffectiveAttackPower(), 52.5f);
-			// Fastest enemy at full stacks still cannot catch player 600.
-			TestTrue(TEXT("speed under player"),
-				Enemy->GetEffectiveMoveSpeedPublic() < 600.0f);
+			TestEqual(TEXT("attack"), Enemy->GetEffectiveAttackPower(), 62.5f);
+			// Fastest enemy at full stacks is just over player 600
+			// (2026-12-28 design: growth must really threaten).
+			TestTrue(TEXT("speed just over player"),
+				Enemy->GetEffectiveMoveSpeedPublic() > 600.0f
+				&& Enemy->GetEffectiveMoveSpeedPublic() < 660.0f);
 			TestTrue(TEXT("speed value"),
-				FMath::IsNearlyEqual(Enemy->GetEffectiveMoveSpeedPublic(), 588.3f, 1.0f));
+				FMath::IsNearlyEqual(Enemy->GetEffectiveMoveSpeedPublic(), 632.8f, 1.0f));
 			TestTrue(TEXT("scale value"),
 				FMath::IsNearlyEqual(
 					ANightmareEnemyActor::DebuffScaleMultiplier(5), 1.469f, 0.01f));
 		});
 
-		It("hover caps at 3 stacks, walk at 5", [this]()
+		It("hover caps at 4 stacks, walk at 5", [this]()
 		{
 			ANightmareEnemyActor* Hover = NewObject<ANightmareEnemyActor>(GetTransientPackage());
 			Hover->SetLocomotionType(ENightmareEnemyLocomotionType::Hover);
 			Hover->SetDebuffStacks(99);
-			TestEqual(TEXT("hover clamped"), Hover->GetDebuffStacks(), 3);
-			TestEqual(TEXT("hover cap"), Hover->GetMaxDebuffStacks(), 3);
+			TestEqual(TEXT("hover clamped"), Hover->GetDebuffStacks(), 4);
+			TestEqual(TEXT("hover cap"), Hover->GetMaxDebuffStacks(), 4);
 			ANightmareEnemyActor* Walk = NewObject<ANightmareEnemyActor>(GetTransientPackage());
 			Walk->SetLocomotionType(ENightmareEnemyLocomotionType::Walk);
 			Walk->SetDebuffStacks(99);
 			TestEqual(TEXT("walk clamped"), Walk->GetDebuffStacks(), 5);
+		});
+
+		It("separation pushes clustered enemies apart", [this]()
+		{
+			TArray<FVector> Neighbours;
+			Neighbours.Add(FVector(60.0f, 0.0f, 0.0f));
+			Neighbours.Add(FVector(0.0f, 60.0f, 0.0f));
+			const FVector Push = ANightmareEnemyActor::ComputeSeparationDirection(
+				FVector::ZeroVector, Neighbours, 240.0f);
+			TestTrue(TEXT("push away from neighbours"), Push.X < 0.0f && Push.Y < 0.0f);
+			TArray<FVector> Far;
+			Far.Add(FVector(1000.0f, 0.0f, 0.0f));
+			TestTrue(TEXT("no push when far"),
+				ANightmareEnemyActor::ComputeSeparationDirection(
+					FVector::ZeroVector, Far, 240.0f).IsNearlyZero());
 		});
 
 		It("stacked attack deducts boosted power", [this]()
@@ -174,7 +191,7 @@ void FNightmareEnemyAttackSpec::Define()
 			Enemy->ApplyStats(Stats);
 			Enemy->SetDebuffStacks(3);
 			TestTrue(TEXT("attack"), Enemy->TryAttackPlayer(Stamina, nullptr));
-			TestEqual(TEXT("stamina"), Stamina->GetCurrentStamina(), 166.0f);
+			TestEqual(TEXT("stamina"), Stamina->GetCurrentStamina(), 160.0f);
 		});
 	});
 }
