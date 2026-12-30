@@ -10,6 +10,8 @@ class ANightmareFlowGameMode;
 class ANightmareFlowPlayerController;
 class ANightmareEnemyActor;
 class ANightmarePickupActor;
+class ANightmareCompanionActor;
+class ANightmareDestructibleCrate;
 
 /**
  * Headless acceptance harness (route 1): drives the U1-U8 flow without a
@@ -43,6 +45,8 @@ private:
 		WaitSpectator,
 		SpectatorTurnMove,
 		SpectatorBounds,
+		SpectatorPauseMenu,
+		SpectatorObserver,
 		KillCompanionWipe,
 		DrainToFail1,
 		WaitPopup1,
@@ -109,6 +113,23 @@ private:
 	float SpectatorTurnedYaw = 0.0f;
 	int32 SpectatorBoundsPhase = 0;
 	float SpectatorBoundsPhaseTime = 0.0f;
+	int32 ObserverPhase = 0;
+	float ObserverPhaseTime = 0.0f;
+	TWeakObjectPtr<ANightmareEnemyActor> ObserverEnemy;
+	TWeakObjectPtr<ANightmareCompanionActor> ObserverCompanion;
+	float ObserverCompanionStaminaBaseline = 0.0f;
+	int32 ObserverCompanionCollectedBaseline = 0;
+	FVector ObserverPossessedStartLoc = FVector::ZeroVector;
+	bool bObserverDriftRecorded = false;
+	bool bObserverHudReported = false;
+	bool bObserverFlightStarted = false;
+	bool bObserverHudRestoreReported = false;
+	TWeakObjectPtr<ANightmareEnemyActor> ObserverKillEnemy;
+	bool bObserverKillShot = false;
+	TWeakObjectPtr<ANightmareDestructibleCrate> ObserverCoffin;
+	FVector ObserverCoffinStartLoc = FVector::ZeroVector;
+	int32 CoffinCountBeforeBreak = -1;
+	bool bCoffinNoRespawnChecked = false;
 	float RollStartStepTime = -1.0f;
 	int32 EnemyDebuffPhase = 0;
 	float EnemyDebuffPhaseTime = 0.0f;

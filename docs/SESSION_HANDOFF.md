@@ -1,4 +1,6 @@
-# Nightmare — 新 Session 精簡交接（2026-12-20）
+# Nightmare — 新 Session 精簡交接（2026-12-20，進度更新至 2026-12-23）
+
+> **現行進度與待辦總覽見 `docs/PROGRESS_AND_BACKLOG.md`（2026-12-23 盤點）**：Hotel 1.0＋擴場後院、面對滑鼠、結算精緻化、物品加倍、換彈模組、docs 盤點。本檔以下為歷史交接紀錄，場景／HUD／物品數量等已被取代處以總覽檔為準。
 
 > 開新 chat 時把本檔貼給 Agent，或說「依 docs/SESSION_HANDOFF.md 繼續」。
 
@@ -51,3 +53,31 @@
 2. 飛行（Hover）敵人上不了二樓（高度跟隨地面，未追玩家樓層）。
 
 修法：觸碰加 Z 距離 gate（中心差 >180 不算命中）；Hover 追擊時 desired Z 取 max(地面+160, 玩家 Z+70)，可升到二樓。Walk 爬樓梯/找路未做，之後再決定。
+
+## Milestone：濃霧月光靜態場景+寫實角色（2026-12-20，分支 `art/static-scene`）
+
+- 濃霧月光：修改現有 ExponentialHeightFog（勿生成第二個，會衝突），density 0.50、start 0、height falloff 0.001、冷灰 inscattering、FogCutoffDistance 0、volumetric extinction 4.0；方向光改月光 1.2 冷藍。能見度約半個建物，使用者 PIE 確認「非常好」。
+- 碰撞：灰模隱藏但保留碰撞，只關破窗入口（GS_StoreWall_S_R、GS_StoreWindow*）；南牆右段無碰撞為取捨。
+- 店內：中空內部、玻璃牆、破窗入口、店門貼框向內打開、貨架 CC0 材質；圍籬移店後。
+- 角色：Mint CC0 寫實倖存者/感染者靜態模型，程序式浮動搖晃；無骨骼動畫為已知限制。
+- 驗證：build 成功、Automation Tests 106 全過、headless acceptance 13/13。
+- 下一 part：可互動撿取物品物件/材質（L4D2 寫實風）+ 角色動畫。
+- 注意：snapshot 只推文字檔，CC0 二進位與 Content/Art uasset 未進 GitHub，靠 build/import 腳本重生。
+
+## Milestone：NPC隊友+多人找房+HUD標籤（2026-12-21，分支 `art/static-scene`）
+
+- 撿取物品：醫療箱/鏽罐/噴霧罐 CC0 模型、增益綠減益紅標籤、物品欄圖示名稱、撿取/使用 toast。
+- 角色：MakeHuman CC0 寫實骨骼倖存者 Idle/Walk/Run（CMU mocap），Hover 俯身 Drag 游泳姿態 vs Walk 直立 Shamble。
+- NPC隊友：預設1（首頁0-3、隊伍上限4含真人），生存型優先序撿用>逃離>攻擊，障礙/定期跳躍，頭頂標籤+HUD toast。
+- 多人：首頁找房介面、Steam測試AppId480+Relay、host權威、沒血變觀察者飄浮無能力、全滅才popup。雙機Steam實測未做，需standalone。
+- 碰撞恢復、出生安全點、首頁版面修正。
+- 驗證：build成功、Automation Tests 141全過、acceptance 17/17，使用者PIE確認動作/撿物。
+- 注意：snapshot只推文字檔，二進位靠import腳本重生；Fab/Mixamo素材不可commit公開repo。
+
+## Route 66 小店場景批（2026-12-22 夜間，未 push，待使用者 PIE）
+
+- WesternDesertTown（Fab）以 `Scripts/migrate_western_town.py` 精選 41 套件 Migrate 相依到 agent clone `Content/WesterTown/`（430 檔、約 1.23GB），只留本地；`.gitignore` 已忽略 `Content/WesterTown/`、`Content/StonePineForest/`、`Content/Advanced_AI_SpawnSystem/`、`Content/sA_Megapack_v1/`，Fab 素材不可 commit 公開 repo。程式碼以路徑載入、缺素材時 log `ROUTE66 MISSING` 並跳過，新 clone 可降級運作（未實測）。
+- 設計取捨：保留既有可進店面/雨棚/出生/破窗路線不動，`BP_B_GeneralStore` 為東側核心鄰店，Hotel/CommonHouse1/Storage/Windmill/水塔為背景建築；南側柏油路（黃虛線/邊線/碎石路肩）、沙漠地面、仙人掌/枯樹/岩石、霓虹招牌改 `ROUTE 66 / GENERAL STORE / OPEN`（粉/青/暖）加霓虹光池、木棧道連到 GeneralStore。不是把原店整棟換掉。
+- 第一遍校稿抓到：DistRockSet/PillarRock/CliffRock 原始 bounds 巨大（Dist extent 約 28m、scale 2.4 變 136m 寬遮滿畫面），已縮小並外移；MediumRock/Cactus2/DeadTree2 同步縮小。抓圖 NoFog 需連 volumetric fog 一起關，否則 36m 外全黑。
+- 已知風險：美術 pass 載入 Western 建築/貼圖約 40–67 秒實時間，PIE 開局可能長卡頓，未最佳化；GeneralStore 內部可否進入、建築碰撞手感、效能、cook 大小、多人同步 runtime 場景皆未驗證。濃霧下實際可見度與霓虹讀感待 PIE。
+- 驗證（2026-12-22 02:15–02:26）：build 成功；Automation Tests 163 全過（LOGIC GATE SUCCEEDED）。Acceptance 跑兩次分別 22/24、23/24，失敗項輪替（companion 撿用 timeout／roll 位移 164cm），兩項在另一輪皆通過，研判美術載入卡頓造成 timing flake，非場景邏輯破壞；但載入卡頓本身是真問題，PIE 需確認。抓圖 `captures/route66_final2_road.png`（NoFog 佈局）、`route66_final_fog.png`（濃霧氛圍）已親眼判讀：霓虹字在招牌板上可讀、柏油路虛線、Hotel/GeneralStore 兩側、岩石已埋地。未 push。

@@ -51,7 +51,16 @@ public:
 	static float ComputeImpactDamage(float ImpactSpeed);
 
 	float GetHealth() const { return Health; }
+	float GetMaxHealth() const { return MaxHealth; }
 	float GetMassKg() const { return MassKg; }
+	/** Debris planks spawned by the break (0 until broken). */
+	int32 GetLastDebrisCount() const { return LastDebrisCount; }
+	/** Debris sizing by prop class: plank length scale from the
+	 * prop's longest dimension (crate ~90cm -> ~0.9, coffin
+	 * 217cm -> capped 1.7) and per-plank mass from prop mass
+	 * (crate 6kg -> 2kg floor, coffin 80kg -> ~11kg). */
+	static float ComputeDebrisLengthScale(float LongestDimCm);
+	static float ComputeDebrisMassKg(float PropMassKg);
 	/** Player shove: mass-scaled delta-v so empty crates move
 	 * easily, coffins/chests moderately, the cart slowly but
 	 * controllably (PIE 2026-12-26: CMC push alone moved none
@@ -72,8 +81,12 @@ protected:
 		const FHitResult& Hit);
 
 private:
+	/** Static-until-shove props (upright coffins) have Simulate
+	 * Physics off; enable + wake before AddImpulse or UE warns
+	 * and drops the impulse. */
+	bool EnsureSimulatingPhysics();
 	void BreakCrate(const FVector& Impulse);
-	void SpawnDebris(const FVector& Impulse);
+	int32 SpawnDebris(const FVector& Impulse);
 	void ApplyCrateInit();
 	void ApplyExtraMesh();
 	bool IsClientLocalDuplicate() const;
@@ -103,5 +116,6 @@ private:
 	UPROPERTY(Replicated)
 	float MaxHealth = 100.0f;
 	bool bBroken = false;
+	int32 LastDebrisCount = 0;
 	bool bExtraApplied = false;
 };

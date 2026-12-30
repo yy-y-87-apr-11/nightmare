@@ -11,6 +11,8 @@
 
 class ANightmareFlowPlayerController;
 class ANightmareCompanionActor;
+class ANightmareDevCharacter;
+class ANightmareSpectatorPawn;
 class AExponentialHeightFog;
 class APostProcessVolume;
 class ADirectionalLight;
@@ -31,11 +33,32 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 	/** Host authority: eliminate one player into floating spectator (M1). */
 	void EliminatePlayer(APlayerController* PlayerController);
+	/** Observer possession of an NPC companion (user 2026-12-29):
+	 * fully equivalent to another player. A fresh player body
+	 * (complete HUD/jump/collect/use/fire/roll, round-start setup)
+	 * spawns at the companion, inheriting its current stamina and
+	 * inventory -- never reset. The companion actor is consumed;
+	 * the spectator pawn is parked. Body death returns the player
+	 * to observer (TickPossessedBodies). Authority only. */
+	bool PossessCompanionAsPlayer(APlayerController* PC,
+		ANightmareCompanionActor* Companion, ANightmareSpectatorPawn* Spectator);
+	bool IsPossessingCompanionBody(const APlayerController* PC) const;
 	int32 GetHumanPlayerCount() const;
 	/** Team cap 4: players + NPC companions <= 4 (humans count too). */
 	static int32 EffectiveCompanionCount(int32 Requested, int32 HumanCount)
 	{
 		return FMath::Clamp(FMath::Min(Requested, 4 - HumanCount), 0, 3);
+	}
+
+	/** NPC refill on departure (user 2026-12-28): only a player who
+	 *  leaves alive (ESC leave or disconnect) is replaced by an NPC.
+	 *  A dead spectator leaving gets no refill -- death stays death.
+	 *  Pure decision so the rule is spec-testable without a session. */
+	static bool ShouldRefillCompanionOnLogout(bool bPlaying, bool bExitingEliminated,
+		int32 HumansAfter, int32 CompanionTotal)
+	{
+		return bPlaying && !bExitingEliminated && HumansAfter >= 1
+			&& HumansAfter + CompanionTotal < 4;
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
@@ -75,6 +98,10 @@ public:
 	void DebugSetRoundElapsedSeconds(float NewElapsedSeconds);
 	/** Capture/debug only: set clock and immediately apply round visuals. */
 	void DebugSetRoundElapsedAndApplyVisuals(float NewElapsedSeconds);
+	/** Acceptance only: register one extra living companion so a
+	 * possessed-body death returns to observer instead of settling
+	 * as a team wipe (default acceptance team has one companion). */
+	bool DebugSpawnExtraCompanion(APawn* LeaderPawn);
 
 	/** L4D2 team: slot 0 local player, slots 1..3 AI companions. */
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Companion")
@@ -117,6 +144,14 @@ protected:
 	int32 CountAliveTeammates() const;
 	int32 CountTotalTeammates() const;
 	void CheckEliminationAndWin();
+	void TickPossessedBodies();
+	struct FPossessedBody
+	{
+		TWeakObjectPtr<APlayerController> PC;
+		TWeakObjectPtr<ANightmareDevCharacter> Body;
+		TWeakObjectPtr<ANightmareSpectatorPawn> Spectator;
+	};
+	TArray<FPossessedBody> PossessedBodies;
 	void SetSpawnersActive(bool bActive);
 	void ResetSpawnerSessions();
 	void SpawnInitialSessionActors();

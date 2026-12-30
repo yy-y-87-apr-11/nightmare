@@ -122,15 +122,75 @@ void ANightmarePickupActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>
 	DOREPLIFETIME(ANightmarePickupActor, ItemDef);
 	DOREPLIFETIME(ANightmarePickupActor, bCollected);
 	DOREPLIFETIME(ANightmarePickupActor, bGameplayFrozen);
+	DOREPLIFETIME(ANightmarePickupActor, ObserverPunchHits);
 }
 
 void ANightmarePickupActor::OnRep_ItemDef() { RefreshVisual(); }
 void ANightmarePickupActor::OnRep_Collected() { if (bCollected) { ApplyCollectedVisual(); } }
 void ANightmarePickupActor::OnRep_GameplayFrozen() { ApplyFrozenVisual(); }
+void ANightmarePickupActor::OnRep_ObserverPunchHits() { ApplyPunchFeedback(); }
+
+void ANightmarePickupActor::ApplyPunchFeedback()
+{
+	if (ObserverPunchHits <= 0 || !GetWorld()) { return; }
+	PunchFeedbackUntil = GetWorld()->GetTimeSeconds() + 0.45f;
+	if (GrayboxMesh) { BaseMeshScale = GrayboxMesh->GetRelativeScale3D(); }
+	if (EffectLabel && !bCollected)
+	{
+		EffectLabel->SetText(FText::FromString(FString::Printf(
+			TEXT("%s\nPUNCH %d/3"), *BaseLabelText, ObserverPunchHits)));
+		EffectLabel->SetTextRenderColor(FColor(255, 220, 120));
+		EffectLabel->SetVisibility(true);
+	}
+	if (EffectGlow)
+	{
+		EffectGlow->SetLightColor(FLinearColor(1.0f, 0.85f, 0.45f));
+		EffectGlow->SetIntensity(4200.0f);
+	}
+	UE_LOG(LogTemp, Log, TEXT("OBSERVER_PUNCH_FEEDBACK hits=%d/3 shake=1 flash=1"),
+		ObserverPunchHits);
+}
 
 void ANightmarePickupActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	// Punch shake/flash: decaying jitter + scale pulse + glow flash,
+	// restored when the window ends (label keeps the hit count).
+	if (PunchFeedbackUntil > 0.0f && GetWorld())
+	{
+		const float Now = GetWorld()->GetTimeSeconds();
+		const float Remain = PunchFeedbackUntil - Now;
+		if (Remain <= 0.0f)
+		{
+			PunchFeedbackUntil = -1.0f;
+			if (GrayboxMesh)
+			{
+				GrayboxMesh->SetRelativeLocation(FVector::ZeroVector);
+				GrayboxMesh->SetRelativeScale3D(BaseMeshScale);
+			}
+			if (EffectGlow && !bCollected)
+			{
+				EffectGlow->SetLightColor(SignalColor);
+				EffectGlow->SetIntensity(800.0f);
+			}
+			if (RingMid) { RingMid->SetScalarParameterValue(TEXT("OpacityScale"), 0.44f); }
+		}
+		else if (!bCollected)
+		{
+			const float K = Remain / 0.45f;
+			if (GrayboxMesh)
+			{
+				GrayboxMesh->SetRelativeLocation(FVector(
+					FMath::Sin(Now * 71.0f) * 7.0f * K,
+					FMath::Cos(Now * 83.0f) * 7.0f * K,
+					FMath::Abs(FMath::Sin(Now * 59.0f)) * 6.0f * K));
+				GrayboxMesh->SetRelativeScale3D(BaseMeshScale * (1.0f + 0.22f * K));
+			}
+			if (EffectGlow) { EffectGlow->SetIntensity(800.0f + 3400.0f * K); }
+			if (RingMid) { RingMid->SetScalarParameterValue(TEXT("OpacityScale"), 0.44f + 0.8f * K); }
+		}
+	}
 
 	if (!bCollected && !bGameplayFrozen && YawRotateSpeedDegrees > 0.0f && GrayboxMesh)
 	{
@@ -225,11 +285,13 @@ void ANightmarePickupActor::SetItemDef(const FNightmareItemDef& InDef)
 void ANightmarePickupActor::RefreshVisual()
 {
 	const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(ItemDef);
+	BaseLabelText = FString::Printf(TEXT("%s\n%s"),
+		*NightmareItemPresentation::WorldItemNameFor(ItemDef.EffectType), *Pres.Label);
 	if (EffectLabel)
 	{
-		EffectLabel->SetText(FText::FromString(
-			FString::Printf(TEXT("%s\n%s"),
-				*NightmareItemPresentation::WorldItemNameFor(ItemDef.EffectType), *Pres.Label)));
+		EffectLabel->SetText(FText::FromString(ObserverPunchHits > 0
+			? FString::Printf(TEXT("%s\nPUNCH %d/3"), *BaseLabelText, ObserverPunchHits)
+			: BaseLabelText));
 		// Saturated FColor: linear->sRGB conversion washed out under
 		// capture exposure.
 		// Batch 1: muted parchment-signal colours, not neon debug
@@ -246,6 +308,7 @@ void ANightmarePickupActor::RefreshVisual()
 		? FLinearColor(0.32f, 0.82f, 0.40f)
 		: Pres.bHarmful ? FLinearColor(1.0f, 0.36f, 0.26f)
 		: FLinearColor(0.85f, 0.77f, 0.60f);
+	SignalColor = Signal;
 	if (EffectGlow)
 	{
 		EffectGlow->SetLightColor(Signal);
@@ -393,6 +456,24 @@ bool ANightmarePickupActor::TryConsumeByEnemy()
 		return false;
 	}
 	MarkCollectedAndHide(false);
+	return true;
+}
+
+bool ANightmarePickupActor::TryDestroyByObserverPunch()
+{
+	if (!HasAuthority() || bCollected)
+	{
+		return false;
+	}
+	++ObserverPunchHits;
+	ApplyPunchFeedback();
+	if (ObserverPunchHits < 3)
+	{
+		UE_LOG(LogTemp, Log, TEXT("OBSERVER_PUNCH pickup hits=%d/3"), ObserverPunchHits);
+		return false;
+	}
+	MarkCollectedAndHide(false);
+	UE_LOG(LogTemp, Log, TEXT("OBSERVER_PUNCH pickup destroyed"));
 	return true;
 }
 

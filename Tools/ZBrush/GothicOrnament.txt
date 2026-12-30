@@ -1,0 +1,374 @@
+// =====================================================================
+// Nightmare - Gothic Ornament ZScript (ZBrush 2022, Windows)
+// Original procedural relief bases: pointed arch / rose window /
+// thorn vine / blood drop. Atmosphere only; no copied game assets.
+//
+// STATUS: prepared offline, NOT yet run in ZBrush. First run is a
+// verification run - see README.md in this folder for checkpoints.
+//
+// Load via ZScript palette > Load. Buttons appear under
+// ZPlugin > Nightmare Gothic. Do NOT copy this file into the ZBrush
+// installation folder; load it from the agent clone so the compiled
+// .zsc is written next to this .txt, inside the agent folder.
+//
+// Output folder (must exist before export, see README):
+//   D:/DDD/agent/nightmare/ThirdParty/ZBrushGothic/Exports/
+// =====================================================================
+
+// ---- Global variables (VarDef is top level only) --------------------
+[VarDef, gOutDir, "D:/DDD/agent/nightmare/ThirdParty/ZBrushGothic/Exports/"]
+[VarDef, gMotifIndex, 1]
+[VarDef, gMotifName, "PointedArch"]
+[VarDef, gConfirm, 0]
+[VarDef, gSeedOK, 0]
+[VarDef, gTmpPath, ""]
+[VarDef, gTmpName, ""]
+
+// ---- Small guarded helpers ------------------------------------------
+// Press a switch ON only if it exists and is currently off.
+// (IPress on a switch toggles, so never press blindly.)
+[RoutineDef, SetSwitchOn,
+	[If, [IExists, sOnPath],
+		[If, [IGet, sOnPath] == 0, [IPress, sOnPath]]
+	]
+, sOnPath]
+
+[RoutineDef, SetSwitchOff,
+	[If, [IExists, sOffPath],
+		[If, [IGet, sOffPath] == 1, [IUnPress, sOffPath]]
+	]
+, sOffPath]
+
+[RoutineDef, GuardSet,
+	[If, [IExists, gSetPath], [ISet, gSetPath, gSetValue]]
+, gSetPath, gSetValue]
+
+[RoutineDef, GuardPress,
+	[If, [IExists, gPressPath], [IPress, gPressPath]]
+, gPressPath]
+
+// ---- Transform the active subtool -----------------------------------
+// Sizes/positions are absolute Geometry slider values (ZBrush units).
+// Rotation uses Deformation > Rotate; modifier 1=X, 2=Y, 4=Z.
+// The slider is reset to 0 first so repeated parts do not inherit a
+// stale slider value. Verify sign/axis on the first part (README).
+[RoutineDef, PlaceActive,
+	[ISet, Tool:Geometry:X Size, pSizeX]
+	[ISet, Tool:Geometry:Y Size, pSizeY]
+	[ISet, Tool:Geometry:Z Size, pSizeZ]
+	[If, pRotDeg != 0,
+		[IModSet, Tool:Deformation:Rotate, pRotAxis]
+		[ISet, Tool:Deformation:Rotate, 0]
+		[ISet, Tool:Deformation:Rotate, pRotDeg]
+	]
+	[ISet, Tool:Geometry:X Position, pPosX]
+	[ISet, Tool:Geometry:Y Position, pPosY]
+	[ISet, Tool:Geometry:Z Position, pPosZ]
+, pPosX, pPosY, pPosZ, pSizeX, pSizeY, pSizeZ, pRotAxis, pRotDeg]
+
+// ---- Append a primitive and place it --------------------------------
+// Append opens a popup; the primitive is picked by name (PopUp:<name>).
+// If the popup stays open on first run, click the named primitive by
+// hand and note its exact popup name for the README fix list.
+[RoutineDef, AppendPlace,
+	[IPress, Tool:SubTool:Append]
+	[IPress, [StrMerge, "PopUp:", aPrimName]]
+	[SubToolSelect, [SubToolGetCount] - 1]
+	[RoutineCall, PlaceActive, aPosX, aPosY, aPosZ, aSizeX, aSizeY, aSizeZ, aRotAxis, aRotDeg]
+, aPrimName, aPosX, aPosY, aPosZ, aSizeX, aSizeY, aSizeZ, aRotAxis, aRotDeg]
+
+// ---- Seed check: fresh 1-subtool tool, Edit mode on -----------------
+[RoutineDef, CheckSeed,
+	[VarSet, gSeedOK, 0]
+	[VarSet, gConfirm, [MessageOKCancel, "Build into the current tool? It must be a fresh tool with ONE subtool (the seed cube becomes the backplate), drawn on canvas with Edit mode ON. Cancel if unsure.", "Nightmare Gothic"]]
+	[If, gConfirm == 1,
+		[If, [IGet, Transform:Edit] == 0,
+			[Note, "Edit mode is OFF. Draw the seed cube, press T for Edit, then run again. Nothing was changed."]
+		,
+			[If, [SubToolGetCount] != 1,
+				[Note, "Current tool does not have exactly 1 subtool. Start from a fresh seed tool. Nothing was changed."]
+			,
+				[VarSet, gSeedOK, 1]
+			]
+		]
+	]
+]
+
+// ---- Motif name from slider index -----------------------------------
+[RoutineDef, ResolveMotifName,
+	[VarSet, gMotifIndex, [IGet, "ZPlugin:Nightmare Gothic:Motif Index"]]
+	[If, gMotifIndex == 1, [VarSet, gMotifName, "PointedArch"]]
+	[If, gMotifIndex == 2, [VarSet, gMotifName, "RoseWindow"]]
+	[If, gMotifIndex == 3, [VarSet, gMotifName, "ThornVine"]]
+	[If, gMotifIndex == 4, [VarSet, gMotifName, "BloodDrop"]]
+	[If, gMotifIndex == 5, [VarSet, gMotifName, "HudCorner"]]
+]
+
+// =====================================================================
+// Interface
+// =====================================================================
+[ISubPalette, "ZPlugin:Nightmare Gothic"]
+
+[ISlider, "ZPlugin:Nightmare Gothic:Motif Index", 1, 1, 1, 5,
+	"Export naming: 1=PointedArch 2=RoseWindow 3=ThornVine 4=BloodDrop 5=HudCorner",
+	[VarSet, gMotifIndex, [IGet, "ZPlugin:Nightmare Gothic:Motif Index"]]
+]
+
+// ---- 00: environment check ------------------------------------------
+[IButton, "ZPlugin:Nightmare Gothic:00 Check Setup",
+	"Shows ZBrush version and the export folder this script writes to. Changes nothing.",
+	[Note, [StrMerge, "ZBrush version: ", [ZBrushInfo, 0], "  Export folder: ", gOutDir, "  Create that folder first if it does not exist (see README). This script never writes into the ZBrush installation folder."]]
+]
+
+// ---- 01: pointed arch frame -----------------------------------------
+[IButton, "ZPlugin:Nightmare Gothic:01 Build Pointed Arch",
+	"Batch-builds a pointed-arch relief base from primitives. Sculpt detail afterwards.",
+	[RoutineCall, CheckSeed]
+	[If, gSeedOK == 1,
+		[SubToolSelect, 0]
+		[RoutineCall, PlaceActive, 0, 0, 0, 1.6, 2.4, 0.12, 4, 0]
+		// pillars
+		[RoutineCall, AppendPlace, "Cube3D", -0.62, -0.25, 0.12, 0.18, 1.7, 0.18, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", 0.62, -0.25, 0.12, 0.18, 1.7, 0.18, 4, 0]
+		// slanted arch bars meeting at the apex
+		[RoutineCall, AppendPlace, "Cube3D", -0.33, 0.78, 0.12, 0.18, 1.15, 0.18, 4, -38]
+		[RoutineCall, AppendPlace, "Cube3D", 0.33, 0.78, 0.12, 0.18, 1.15, 0.18, 4, 38]
+		// inner trim (thinner, raised)
+		[RoutineCall, AppendPlace, "Cube3D", -0.45, -0.3, 0.2, 0.09, 1.5, 0.1, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", 0.45, -0.3, 0.2, 0.09, 1.5, 0.1, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", -0.24, 0.66, 0.2, 0.09, 0.95, 0.1, 4, -38]
+		[RoutineCall, AppendPlace, "Cube3D", 0.24, 0.66, 0.2, 0.09, 0.95, 0.1, 4, 38]
+		// sill, keystone diamond, finial spike
+		[RoutineCall, AppendPlace, "Cube3D", 0, -1.12, 0.12, 1.5, 0.16, 0.2, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", 0, 1.14, 0.14, 0.26, 0.26, 0.22, 4, 45]
+		[RoutineCall, AppendPlace, "Cone3D", 0, 1.42, 0.12, 0.18, 0.42, 0.18, 4, 0]
+		[Note, "Pointed arch base built. Check: apex at top, finial pointing up, parts raised toward viewer (+Z). If Y is flipped on your setup, note it before sculpting (README checkpoint A)."]
+	]
+]
+
+// ---- 02: rose window -------------------------------------------------
+[IButton, "ZPlugin:Nightmare Gothic:02 Build Rose Window",
+	"Batch-builds a rose-window relief base: rings, hub, 8 spokes, 8 bosses.",
+	[RoutineCall, CheckSeed]
+	[If, gSeedOK == 1,
+		[SubToolSelect, 0]
+		[RoutineCall, PlaceActive, 0, 0, 0, 2.2, 2.2, 0.12, 4, 0]
+		// outer + inner rings (torus facing viewer)
+		// hub: cylinder axis Y, rotate X 90 so the cap faces viewer
+		[RoutineCall, AppendPlace, "Cylinder3D", 0, 0, 0.16, 0.45, 0.22, 0.45, 1, 90]
+		// 8 spokes, hardcoded polar positions (no trig in ZScript)
+		[RoutineCall, AppendPlace, "Cube3D", 0, 0.42, 0.14, 0.09, 0.78, 0.14, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", 0.3, 0.3, 0.14, 0.09, 0.78, 0.14, 4, -45]
+		[RoutineCall, AppendPlace, "Cube3D", 0.42, 0, 0.14, 0.09, 0.78, 0.14, 4, -90]
+		[RoutineCall, AppendPlace, "Cube3D", 0.3, -0.3, 0.14, 0.09, 0.78, 0.14, 4, -135]
+		[RoutineCall, AppendPlace, "Cube3D", 0, -0.42, 0.14, 0.09, 0.78, 0.14, 4, 180]
+		[RoutineCall, AppendPlace, "Cube3D", -0.3, -0.3, 0.14, 0.09, 0.78, 0.14, 4, 135]
+		[RoutineCall, AppendPlace, "Cube3D", -0.42, 0, 0.14, 0.09, 0.78, 0.14, 4, 90]
+		[RoutineCall, AppendPlace, "Cube3D", -0.3, 0.3, 0.14, 0.09, 0.78, 0.14, 4, 45]
+		// 8 petal bosses on the outer ring
+		[RoutineCall, AppendPlace, "Sphere3D", 0, 0.72, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.51, 0.51, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.72, 0, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.51, -0.51, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0, -0.72, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", -0.51, -0.51, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", -0.72, 0, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", -0.51, 0.51, 0.2, 0.17, 0.17, 0.17, 4, 0]
+		[Note, "Rose window base built. Check: rings face the viewer (not edge-on) and hub cap faces viewer. If the torus is edge-on, its default axis differs - note it (README checkpoint A)."]
+	]
+]
+
+// ---- 03: thorn vine divider ------------------------------------------
+[IButton, "ZPlugin:Nightmare Gothic:03 Build Thorn Vine",
+	"Batch-builds a horizontal thorn-vine divider base: S-curve stem, thorns, leaves, berries.",
+	[RoutineCall, CheckSeed]
+	[If, gSeedOK == 1,
+		[SubToolSelect, 0]
+		[RoutineCall, PlaceActive, 0, 0, 0, 2.4, 1.2, 0.12, 4, 0]
+		// stem segments along a shallow S-curve (cylinder axis Y, rotated)
+		[RoutineCall, AppendPlace, "Cylinder3D", -0.95, -0.12, 0.14, 0.1, 0.55, 0.1, 4, 65]
+		[RoutineCall, AppendPlace, "Cylinder3D", -0.62, 0.05, 0.14, 0.1, 0.55, 0.1, 4, 80]
+		[RoutineCall, AppendPlace, "Cylinder3D", -0.28, 0.14, 0.14, 0.1, 0.55, 0.1, 4, 95]
+		[RoutineCall, AppendPlace, "Cylinder3D", 0.06, 0.08, 0.14, 0.1, 0.55, 0.1, 4, 105]
+		[RoutineCall, AppendPlace, "Cylinder3D", 0.4, -0.04, 0.14, 0.1, 0.55, 0.1, 4, 95]
+		[RoutineCall, AppendPlace, "Cylinder3D", 0.74, -0.12, 0.14, 0.1, 0.55, 0.1, 4, 80]
+		[RoutineCall, AppendPlace, "Cylinder3D", 1.02, -0.05, 0.14, 0.1, 0.45, 0.1, 4, 60]
+		// thorns alternating up/down
+		[RoutineCall, AppendPlace, "Cone3D", -0.78, 0.12, 0.18, 0.12, 0.32, 0.12, 4, -35]
+		[RoutineCall, AppendPlace, "Cone3D", -0.45, -0.1, 0.18, 0.12, 0.32, 0.12, 4, 145]
+		[RoutineCall, AppendPlace, "Cone3D", -0.1, 0.3, 0.18, 0.12, 0.34, 0.12, 4, -20]
+		[RoutineCall, AppendPlace, "Cone3D", 0.24, -0.16, 0.18, 0.12, 0.32, 0.12, 4, 160]
+		[RoutineCall, AppendPlace, "Cone3D", 0.58, 0.1, 0.18, 0.12, 0.32, 0.12, 4, -40]
+		[RoutineCall, AppendPlace, "Cone3D", 0.9, -0.24, 0.18, 0.12, 0.3, 0.12, 4, 150]
+		// leaves (flattened spheres)
+		[RoutineCall, AppendPlace, "Sphere3D", -0.6, 0.3, 0.16, 0.34, 0.15, 0.09, 4, 35]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.05, -0.3, 0.16, 0.34, 0.15, 0.09, 4, -30]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.72, 0.28, 0.16, 0.3, 0.14, 0.09, 4, 40]
+		// berry cluster
+		[RoutineCall, AppendPlace, "Sphere3D", -0.18, -0.28, 0.2, 0.13, 0.13, 0.13, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", -0.05, -0.36, 0.2, 0.11, 0.11, 0.11, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.88, 0.18, 0.2, 0.12, 0.12, 0.12, 4, 0]
+		[Note, "Thorn vine base built. Check: stem reads as one S-curve, thorns point outward. No symmetry for this motif when sculpting."]
+	]
+]
+
+// ---- 04: blood drop relief -------------------------------------------
+[IButton, "ZPlugin:Nightmare Gothic:04 Build Blood Drop",
+	"Batch-builds a blood-drop relief base: halo ring, main drop, drips, splatter.",
+	[RoutineCall, CheckSeed]
+	[If, gSeedOK == 1,
+		[SubToolSelect, 0]
+		[RoutineCall, PlaceActive, 0, 0, 0, 1.4, 2.0, 0.12, 4, 0]
+		// halo ring behind the drop
+		// main drop: sphere body + cone tip (fused later by DynaMesh)
+		[RoutineCall, AppendPlace, "Sphere3D", 0, -0.28, 0.16, 0.64, 0.86, 0.32, 4, 0]
+		[RoutineCall, AppendPlace, "Cone3D", 0, 0.42, 0.16, 0.5, 0.85, 0.28, 4, 180]
+		// raised inner drop (highlight mass, sculpt into a sheen ridge)
+		[RoutineCall, AppendPlace, "Sphere3D", -0.13, -0.3, 0.3, 0.3, 0.5, 0.16, 4, 0]
+		// side drips
+		[RoutineCall, AppendPlace, "Sphere3D", -0.48, -0.55, 0.14, 0.2, 0.34, 0.16, 4, 0]
+		[RoutineCall, AppendPlace, "Cone3D", -0.48, -0.28, 0.14, 0.16, 0.34, 0.14, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.48, -0.68, 0.14, 0.18, 0.3, 0.16, 4, 0]
+		[RoutineCall, AppendPlace, "Cone3D", 0.48, -0.44, 0.14, 0.14, 0.3, 0.14, 4, 0]
+		// splatter at the base (flattened spheres)
+		[RoutineCall, AppendPlace, "Sphere3D", -0.3, -0.88, 0.12, 0.22, 0.1, 0.1, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.05, -0.92, 0.12, 0.3, 0.12, 0.1, 4, 0]
+		[RoutineCall, AppendPlace, "Sphere3D", 0.38, -0.86, 0.12, 0.18, 0.09, 0.1, 4, 0]
+		[Note, "Blood drop base built. Check: cone tip points UP. If it points down, Cone3D apex is -Y on this setup - note it before sculpting (README checkpoint A)."]
+	]
+]
+
+// ---- 05: merge + DynaMesh sculpt prep (destructive, staged) ----------
+[IButton, "ZPlugin:Nightmare Gothic:05 Merge and DynaMesh",
+	"Merges visible subtools into a new tool, fuses with DynaMesh, subdivides for sculpting. Save a copy first.",
+	[VarSet, gConfirm, [MessageOKCancel, "Save a copy of the project first (Ctrl+S). This merges VISIBLE subtools into a NEW tool and DynaMesh-fuses it. The original tool stays in the palette. Continue?", "Nightmare Gothic"]]
+	[If, gConfirm == 1,
+		[IPress, Tool:SubTool:MergeVisible]
+		[ToolSelect, [ToolGetCount] - 1]
+		[VarSet, gConfirm, [MessageOKCancel, "Merged tool should now be active (single subtool). OK = DynaMesh fuse it. Cancel = stop here and inspect.", "Nightmare Gothic"]]
+		[If, gConfirm == 1,
+			[RoutineCall, GuardSet, "Tool:Geometry:Resolution", 256]
+			[RoutineCall, SetSwitchOn, "Tool:Geometry:DynaMesh"]
+			[RoutineCall, SetSwitchOff, "Tool:Geometry:DynaMesh"]
+			[IPress, Tool:Geometry:Divide]
+			[IPress, Tool:Geometry:Divide]
+			[Note, "Fused and subdivided x2. Sculpt now (README brush list). Keep the backplate back flat; do not sculpt through the plaque."]
+		]
+	]
+]
+
+// ---- 06: bake prep (duplicate, ZRemesher low, UV, project) -----------
+[IButton, "ZPlugin:Nightmare Gothic:06 Bake Prep LowPoly UV",
+	"Duplicates the sculpt, ZRemeshes the copy to a lowpoly, UV-unwraps it, subdivides and projects detail back.",
+	[VarSet, gConfirm, [MessageOKCancel, "Active subtool must be the finished highpoly sculpt, and the ONLY subtool. This duplicates it; the copy becomes the bake lowpoly. Continue?", "Nightmare Gothic"]]
+	[If, gConfirm == 1,
+		[IPress, Tool:SubTool:Duplicate]
+		[VarSet, gConfirm, [MessageOKCancel, "The duplicate copy should now be the ACTIVE subtool. OK = ZRemesh the active copy. Cancel if the original is active (do not destroy the highpoly).", "Nightmare Gothic"]]
+		[If, gConfirm == 1,
+			[RoutineCall, GuardSet, "Tool:Geometry:Target Polygons Count", 6]
+			[RoutineCall, GuardPress, "Tool:Geometry:ZRemesher"]
+			[VarSet, gConfirm, [MessageOKCancel, "Lowpoly copy should look like a coarse version of the relief. OK = UV unwrap (UV Master), subdivide x3, project detail from the visible highpoly. Cancel to inspect.", "Nightmare Gothic"]]
+			[If, gConfirm == 1,
+				[RoutineCall, GuardPress, "ZPlugin:UV Master:Unwrap"]
+				[IPress, Tool:Geometry:Divide]
+				[IPress, Tool:Geometry:Divide]
+				[IPress, Tool:Geometry:Divide]
+				[IPress, Tool:SubTool:ProjectAll]
+				[RoutineCall, GuardSet, "Tool:Geometry:SDiv", 1]
+				[Note, "Bake prep done. Hide the highpoly backup (eye icon), keep the lowpoly active, set Motif Index, then run 07 Export. Check UVs: Tool > UV Map > Morph UV should show one island layout, no overlaps."]
+			]
+		]
+	]
+]
+
+// ---- 07: export OBJ + normal + height --------------------------------
+[IButton, "ZPlugin:Nightmare Gothic:07 Export OBJ Normal Height",
+	"Exports active lowpoly OBJ plus tangent normal map (UE DirectX green) and height map to the Exports folder.",
+	[RoutineCall, ResolveMotifName]
+	[VarSet, gConfirm, [MessageOKCancel, [StrMerge, "Export ", gMotifName, " from the ACTIVE subtool? It must be the bake lowpoly with UVs and subdivision levels. Files go to ", gOutDir], "Nightmare Gothic"]]
+	[If, gConfirm == 1,
+		[RoutineCall, GuardSet, "Tool:Geometry:SDiv", 1]
+		// OBJ (lowpoly, SDiv 1)
+		[RoutineCall, SetSwitchOff, "Tool:Export:Grp"]
+		[FileNameSetNext, [StrMerge, gOutDir, gMotifName, "_Low.obj"]]
+		[IPress, Tool:Export]
+		// map size
+		[RoutineCall, GuardSet, "Tool:UV Map:UV Map Size", 2048]
+		// normal map: tangent space, adaptive, smooth UV, FlipG for UE
+		[RoutineCall, SetSwitchOn, "Tool:Normal Map:Tangent"]
+		[RoutineCall, SetSwitchOn, "Tool:Normal Map:Adaptive"]
+		[RoutineCall, SetSwitchOn, "Tool:Normal Map:SmoothUV"]
+		[RoutineCall, SetSwitchOn, "Tool:Normal Map:FlipG"]
+		[IPress, Tool:Normal Map:Create NormalMap]
+		[IPress, Tool:Normal Map:Clone NM]
+		[RoutineCall, GuardPress, "Texture:Flip V"]
+		[FileNameSetNext, [StrMerge, gOutDir, "T_Gothic_", gMotifName, "_Normal.png"]]
+		[RoutineCall, GuardPress, "Texture:Export"]
+		// height map from displacement bake
+		[RoutineCall, SetSwitchOn, "Tool:Displacement Map:Adaptive"]
+		[RoutineCall, SetSwitchOn, "Tool:Displacement Map:SmoothUV"]
+		[IPress, Tool:Displacement Map:Create DispMap]
+		[IPress, Tool:Displacement Map:Clone Disp]
+		[RoutineCall, GuardPress, "Alpha:Flip V"]
+		[FileNameSetNext, [StrMerge, gOutDir, "T_Gothic_", gMotifName, "_Height.png"]]
+		[RoutineCall, GuardPress, "Alpha:Export"]
+		[Note, [StrMerge, "Export attempted for ", gMotifName, ": _Low.obj, T_Gothic_", gMotifName, "_Normal.png, _Height.png in ", gOutDir, " Verify the three files exist and open the PNGs before UE import (README checkpoint D). If a save dialog appeared, PNG may be unsupported there - save as TIF with the same base name."]]
+	]
+]
+
+// ---- 08: export highpoly OBJ -----------------------------------------
+[IButton, "ZPlugin:Nightmare Gothic:08 Export High OBJ",
+	"Exports the active subtool at its current subdivision level as <Motif>_High.obj. Select the highpoly first.",
+	[RoutineCall, ResolveMotifName]
+	[VarSet, gConfirm, [MessageOKCancel, [StrMerge, "Export ACTIVE subtool at current SDiv as ", gMotifName, "_High.obj? Select the highpoly backup and raise SDiv first if needed."], "Nightmare Gothic"]]
+	[If, gConfirm == 1,
+		[RoutineCall, SetSwitchOff, "Tool:Export:Grp"]
+		[FileNameSetNext, [StrMerge, gOutDir, gMotifName, "_High.obj"]]
+		[IPress, Tool:Export]
+		[Note, [StrMerge, "High OBJ export attempted: ", gOutDir, gMotifName, "_High.obj - verify the file exists and is not tiny."]]
+	]
+]
+
+
+// ---- 09: HUD corner bracket ------------------------------------------
+// L-shaped corner ornament for HUD frame corners (mirror in UE material
+// UVs for the other three corners; sculpt one, reuse four times).
+[IButton, "ZPlugin:Nightmare Gothic:09 Build HUD Corner",
+	"Batch-builds an L-shaped HUD corner bracket: arms, rose boss, thorns, blood drop.",
+	[RoutineCall, CheckSeed]
+	[If, gSeedOK == 1,
+		[SubToolSelect, 0]
+		[RoutineCall, PlaceActive, 0, 0, 0, 1.8, 1.8, 0.12, 4, 0]
+		// horizontal + vertical arms meeting at top-left corner boss
+		[RoutineCall, AppendPlace, "Cube3D", 0.18, 0.72, 0.12, 1.55, 0.17, 0.18, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", -0.72, -0.18, 0.12, 0.17, 1.55, 0.18, 4, 0]
+		// inner trim arms (thinner, raised)
+		[RoutineCall, AppendPlace, "Cube3D", 0.22, 0.52, 0.2, 1.35, 0.08, 0.1, 4, 0]
+		[RoutineCall, AppendPlace, "Cube3D", -0.52, -0.22, 0.2, 0.08, 1.35, 0.1, 4, 0]
+		// corner rose boss: ring + hub
+		[RoutineCall, AppendPlace, "Sphere3D", -0.72, 0.72, 0.24, 0.24, 0.24, 0.18, 4, 0]
+		// thorns along both arms pointing inward
+		[RoutineCall, AppendPlace, "Cone3D", -0.25, 0.5, 0.18, 0.11, 0.3, 0.11, 4, 160]
+		[RoutineCall, AppendPlace, "Cone3D", 0.35, 0.5, 0.18, 0.11, 0.3, 0.11, 4, 170]
+		[RoutineCall, AppendPlace, "Cone3D", -0.5, 0.1, 0.18, 0.11, 0.3, 0.11, 4, -70]
+		[RoutineCall, AppendPlace, "Cone3D", -0.5, -0.5, 0.18, 0.11, 0.3, 0.11, 4, -80]
+		// arm end finials + hanging blood drop at corner
+		[RoutineCall, AppendPlace, "Cone3D", 1.02, 0.72, 0.14, 0.16, 0.36, 0.16, 4, -90]
+		[RoutineCall, AppendPlace, "Cone3D", -0.72, -1.02, 0.14, 0.16, 0.36, 0.16, 4, 180]
+		[RoutineCall, AppendPlace, "Sphere3D", -0.72, 0.28, 0.2, 0.2, 0.3, 0.16, 4, 0]
+		[RoutineCall, AppendPlace, "Cone3D", -0.72, 0.52, 0.2, 0.15, 0.3, 0.14, 4, 0]
+		[Note, "HUD corner base built. Check: arms form an L, boss at the corner, finials point outward along each arm. No symmetry for this motif; mirror in UE for other corners."]
+	]
+]
+
+// Keep buttons enabled when other plugins load.
+[IEnable, "ZPlugin:Nightmare Gothic:00 Check Setup"]
+[IEnable, "ZPlugin:Nightmare Gothic:01 Build Pointed Arch"]
+[IEnable, "ZPlugin:Nightmare Gothic:02 Build Rose Window"]
+[IEnable, "ZPlugin:Nightmare Gothic:03 Build Thorn Vine"]
+[IEnable, "ZPlugin:Nightmare Gothic:04 Build Blood Drop"]
+[IEnable, "ZPlugin:Nightmare Gothic:05 Merge and DynaMesh"]
+[IEnable, "ZPlugin:Nightmare Gothic:06 Bake Prep LowPoly UV"]
+[IEnable, "ZPlugin:Nightmare Gothic:07 Export OBJ Normal Height"]
+[IEnable, "ZPlugin:Nightmare Gothic:08 Export High OBJ"]
+[IEnable, "ZPlugin:Nightmare Gothic:09 Build HUD Corner"]

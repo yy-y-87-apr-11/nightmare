@@ -41,7 +41,18 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 	virtual void PawnClientRestart() override;
+	virtual void UnPossessed() override;
+	bool IsInputMappingActive() const;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	/** Observer possession body (user 2026-12-29): possessing an NPC
+	 * companion swaps in a full player body -- complete HUD, jump,
+	 * collect/use, fire, roll, exactly as at round start. Stamina
+	 * and inventory carry over from the NPC, never reset. The red
+	 * vein screen edge marks that this is not your own body. */
+	void SetPossessedBody(bool bIn) { bPossessedBody = bIn; }
+	bool IsPossessedBody() const { return bPossessedBody; }
+	bool IsPossessionVeinsVisible() const;
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void TryCollectNearbyPickups();
@@ -49,6 +60,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void TryUseInventorySlot(int32 SlotIndex);
 	void TryUseSelectedInventorySlot();
+	// Public so acceptance drives the real input handlers.
+	void Move(const FInputActionValue& Value);
+	void Look(const FInputActionValue& Value);
 
 	/** HUD toast for pickup/use feedback (local player only). */
 	void ShowHudToast(const FString& Text, const FLinearColor& Color);
@@ -292,8 +306,9 @@ protected:
 
 	void EnsureInputAssets();
 	void AddMappingContext();
-	void Move(const FInputActionValue& Value);
-	void Look(const FInputActionValue& Value);
+	void RemoveMappingContext(APlayerController* PC);
+	void StruggleStarted();
+	UFUNCTION(Server, Reliable) void ServerStruggle();
 	void StartJump();
 	void StopJump();
 	void UseSlot0();
@@ -352,6 +367,7 @@ protected:
 
 	UPROPERTY()
 	TObjectPtr<UNightmareHudWidget> StatusHudWidget;
+	UPROPERTY(Replicated) bool bPossessedBody = false;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Projectile")
 	TSubclassOf<ANightmareProjectileActor> ProjectileClass;

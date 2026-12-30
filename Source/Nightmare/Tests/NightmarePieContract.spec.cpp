@@ -24,16 +24,17 @@ void FNightmarePieContractSpec::Define()
 {
 	Describe("Opening spawns (PIE step 10 / U9.5)", [this]()
 	{
-		It("enemy spawner opens with two enemies configured", [this]()
+		It("enemy spawner opens with three enemies configured", [this]()
 		{
 			ANightmareEnemySpawner* Spawner = NewObject<ANightmareEnemySpawner>(GetTransientPackage());
-			TestEqual(TEXT("initial enemies"), Spawner->GetInitialSpawnCount(), 2);
+			TestEqual(TEXT("initial enemies"), Spawner->GetInitialSpawnCount(), 3);
 		});
 
 		It("item spawner opens with pickups configured", [this]()
 		{
 			ANightmareItemSpawner* Spawner = NewObject<ANightmareItemSpawner>(GetTransientPackage());
-			TestEqual(TEXT("initial pickups"), Spawner->GetInitialSpawnCount(), 3);
+			TestEqual(TEXT("initial pickups"), Spawner->GetInitialSpawnCount(), 12); // doubled twice 2026-12-23
+			TestEqual(TEXT("alive pickup cap"), Spawner->GetMaxAlivePickups(), 40);
 		});
 	});
 

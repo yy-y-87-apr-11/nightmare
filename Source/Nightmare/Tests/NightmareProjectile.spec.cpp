@@ -6,6 +6,7 @@
 #include "Misc/AutomationTest.h"
 #include "NightmareProjectileActor.h"
 #include "NightmareProjectileTypes.h"
+#include "NightmareWeaponComponent.h"
 #include "UObject/Package.h"
 
 BEGIN_DEFINE_SPEC(FNightmareProjectileSpec,
@@ -49,6 +50,84 @@ void FNightmareProjectileSpec::Define()
 				static_cast<uint8>(ENightmareProjectileTrajectory::StraightLine));
 			TestEqual(TEXT("extents"), Projectile->GetHalfExtents(), Extents);
 			TestEqual(TEXT("dir y"), static_cast<float>(Projectile->GetFlightDirection().Y), 1.0f);
+		});
+	});
+
+	Describe("crosshair convergence", [this]()
+	{
+		It("converges the muzzle ray onto the crosshair aim point", [this]()
+		{
+			// Third-person geometry: muzzle ~16cm right of the pawn,
+			// crosshair ray ~70cm right. A parallel shot stays 54cm
+			// left of the aim point — outside capsule r=40 + half-width
+			// 8 — so centred shots used to miss Hover enemies.
+			const FVector Spawn(0.0f, 16.0f, 42.0f);
+			const FVector AimPoint(900.0f, 70.0f, 55.0f);
+			const FVector Dir = ANightmareProjectileActor::ComputeConvergedAimDirection(
+				Spawn, FVector(1.0f, 0.0f, 0.0f), AimPoint, true);
+			TestTrue(TEXT("bends toward crosshair side"), Dir.Y > 0.0f);
+			const float T = static_cast<float>((AimPoint.X - Spawn.X) / Dir.X);
+			const FVector AtAimPlane = Spawn + Dir * T;
+			TestTrue(TEXT("passes through aim point Y"),
+				FMath::IsNearlyEqual(static_cast<float>(AtAimPlane.Y), 70.0f, 0.5f));
+			TestTrue(TEXT("passes through aim point Z"),
+				FMath::IsNearlyEqual(static_cast<float>(AtAimPlane.Z), 55.0f, 0.5f));
+		});
+
+		It("converges at up/down angles onto the crosshair point", [this]()
+		{
+			// Angled shots: camera pitched +-30deg, muzzle offset
+			// right/down from the camera ray. The converged ray must
+			// still pass through the aim point on the crosshair ray.
+			for (const float PitchDeg : {30.0f, -30.0f})
+			{
+				const FVector CamDir = FRotator(PitchDeg, 0.0f, 0.0f).Vector();
+				const FVector CameraLoc(0.0f, 70.0f, 55.0f);
+				const FVector Spawn(60.0f, 16.0f, 42.0f);
+				const FVector AimPoint = CameraLoc + CamDir * 1500.0f;
+				const FVector Dir = ANightmareProjectileActor::ComputeConvergedAimDirection(
+					Spawn, CamDir, AimPoint, true);
+				const FVector ToAim = (AimPoint - Spawn).GetSafeNormal();
+				TestTrue(TEXT("angled dir equals spawn->aimpoint"),
+					FVector::DotProduct(Dir, ToAim) > 0.9999f);
+			}
+		});
+
+		It("barrel pitch follows aim pitch, clamped", [this]()
+		{
+			TestEqual(TEXT("level"), UNightmareWeaponComponent::ComputeBarrelPitch(0.0f), 0.0f);
+			TestEqual(TEXT("up 30"), UNightmareWeaponComponent::ComputeBarrelPitch(30.0f), 30.0f);
+			TestEqual(TEXT("down 30"), UNightmareWeaponComponent::ComputeBarrelPitch(-30.0f), -30.0f);
+			TestEqual(TEXT("clamp up"), UNightmareWeaponComponent::ComputeBarrelPitch(80.0f), 38.0f);
+			TestEqual(TEXT("clamp down"), UNightmareWeaponComponent::ComputeBarrelPitch(-80.0f), -38.0f);
+		});
+
+		It("falls back to camera direction without a usable aim point", [this]()
+		{
+			const FVector Spawn(0.0f, 16.0f, 42.0f);
+			const FVector CamDir(1.0f, 0.0f, 0.0f);
+			TestEqual(TEXT("no aim point"),
+				ANightmareProjectileActor::ComputeConvergedAimDirection(
+					Spawn, CamDir, FVector(900.0f, 70.0f, 55.0f), false),
+				CamDir);
+			TestEqual(TEXT("point blank"),
+				ANightmareProjectileActor::ComputeConvergedAimDirection(
+					Spawn, CamDir, Spawn + FVector(30.0f, 20.0f, 0.0f), true),
+				CamDir);
+			TestEqual(TEXT("aim point behind muzzle plane"),
+				ANightmareProjectileActor::ComputeConvergedAimDirection(
+					Spawn, CamDir, Spawn + FVector(-100.0f, 300.0f, 0.0f), true),
+				CamDir);
+		});
+
+		It("sweep radius is twice the half-width, clamped", [this]()
+		{
+			TestEqual(TEXT("default extents"),
+				ANightmareProjectileActor::ComputeSweepRadius(FVector(40.0f, 8.0f, 8.0f)), 16.0f);
+			TestEqual(TEXT("thin projectile floor"),
+				ANightmareProjectileActor::ComputeSweepRadius(FVector(40.0f, 4.0f, 4.0f)), 14.0f);
+			TestEqual(TEXT("fat projectile ceiling"),
+				ANightmareProjectileActor::ComputeSweepRadius(FVector(40.0f, 30.0f, 30.0f)), 24.0f);
 		});
 	});
 

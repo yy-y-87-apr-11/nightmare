@@ -104,6 +104,15 @@ void FNightmareCompanionSpec::Define()
 				ANightmareCompanionActor::DecideBehavior(0.8f, NoEnemy, 3000.0f, 300.0f)
 					== ENightmareCompanionBehavior::SeekPickup);
 		});
+		It("leash beats seeking unless stamina critical (PIE 2026-12-29)", [this, NoEnemy]()
+		{
+			TestTrue(TEXT("far from leader returns instead of seeking"),
+				ANightmareCompanionActor::DecideBehavior(0.8f, NoEnemy, 900.0f, 2500.0f)
+					== ENightmareCompanionBehavior::ReturnToLeader);
+			TestTrue(TEXT("critical stamina may still seek far heal"),
+				ANightmareCompanionActor::DecideBehavior(0.2f, NoEnemy, 900.0f, 2500.0f)
+					== ENightmareCompanionBehavior::SeekPickup);
+		});
 		It("contact enemy forces flee even over seeking (survival)", [this]()
 		{
 			TestTrue(TEXT("contact flee overrides seek"),
@@ -201,6 +210,18 @@ void FNightmareCompanionSpec::Define()
 				FVector(100.0f, -950.0f, 190.0f), 120.0f);
 			TestTrue(TEXT("inside unchanged"),
 				Inside.Equals(FVector(100.0f, -950.0f, 190.0f)));
+		});
+	});
+
+	Describe("stuck escalation recovery", [this]()
+	{
+		It("recovers on repeated stuck or roof stuck, not ordinary pins", [this]()
+		{
+			TestFalse(TEXT("one pin detours"), ANightmareCompanionActor::ShouldStuckRecover(1, 90.0f));
+			TestFalse(TEXT("three pins still detour"), ANightmareCompanionActor::ShouldStuckRecover(3, 90.0f));
+			TestTrue(TEXT("four repeated recovers"), ANightmareCompanionActor::ShouldStuckRecover(4, 90.0f));
+			TestTrue(TEXT("roof stuck twice recovers"), ANightmareCompanionActor::ShouldStuckRecover(2, 485.0f));
+			TestFalse(TEXT("roof once detours"), ANightmareCompanionActor::ShouldStuckRecover(1, 485.0f));
 		});
 	});
 

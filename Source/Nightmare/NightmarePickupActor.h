@@ -52,6 +52,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Pickup")
 	bool TryConsumeByEnemy();
 
+	/** Host only: observer punch. 3 hits destroy the pickup regardless
+	 *  of color (frees the spawn slot, no round pickup credit).
+	 *  Returns true only on the destroying hit. */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Pickup")
+	bool TryDestroyByObserverPunch();
+	int32 GetObserverPunchHits() const { return ObserverPunchHits; }
+
 	/** Modal freeze (fail popup): stops rotation and touch overlap until unfrozen. */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Pickup")
 	void SetGameplayFrozen(bool bFrozen);
@@ -74,6 +81,8 @@ protected:
 	UFUNCTION() void OnRep_ItemDef();
 	UFUNCTION() void OnRep_Collected();
 	UFUNCTION() void OnRep_GameplayFrozen();
+	UFUNCTION() void OnRep_ObserverPunchHits();
+	void ApplyPunchFeedback();
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<USceneComponent> SceneRoot;
@@ -119,6 +128,14 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_GameplayFrozen, Category = "Nightmare|Pickup")
 	bool bGameplayFrozen;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_ObserverPunchHits, Category = "Nightmare|Pickup")
+	int32 ObserverPunchHits = 0;
+	// Punch feedback (2026-12-30): shake/flash/count so a hit reads.
+	float PunchFeedbackUntil = -1.0f;
+	FString BaseLabelText;
+	FLinearColor SignalColor = FLinearColor::White;
+	FVector BaseMeshScale = FVector(0.6f);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Graybox", meta = (ClampMin = "0.0"))
 	float YawRotateSpeedDegrees;

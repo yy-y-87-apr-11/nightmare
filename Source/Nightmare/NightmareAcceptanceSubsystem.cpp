@@ -16,6 +16,7 @@
 #include "NightmareAmmoComponent.h"
 #include "NightmareDevCharacter.h"
 #include "NightmareCompanionActor.h"
+#include "NightmareDestructibleCrate.h"
 #include "NightmareEnemyActor.h"
 #include "NightmareEnemyHealthComponent.h"
 #include "NightmareEnemyTypes.h"
@@ -28,6 +29,7 @@
 #include "NightmareItemTypes.h"
 #include "NightmareStaminaComponent.h"
 #include "NightmareSpectatorPawn.h"
+#include "NightmareInventoryComponent.h"
 #include "NightmareWeaponComponent.h"
 #include "NightmareProjectileActor.h"
 
@@ -159,6 +161,15 @@ void UNightmareAcceptanceSubsystem::KillAllCompanions()
 			if (UNightmareStaminaComponent* Stamina = It->GetStamina())
 			{
 				Stamina->ApplyDelta(-10000.0f);
+			}
+		}
+		// Possessed companion bodies are living teammates too:
+		// draining one returns its observer and lets the wipe settle.
+		for (TActorIterator<ANightmareDevCharacter> It(World); It; ++It)
+		{
+			if (It->IsPossessedBody() && It->GetNightmareStamina())
+			{
+				It->GetNightmareStamina()->ApplyDelta(-10000.0f);
 			}
 		}
 	}
@@ -1022,6 +1033,17 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 				TEXT("spectator HUD banner visible"));
 			Report(FlowPC->IsSpectatorStatusHudVisible(),
 				TEXT("spectator status HUD visible (teammate bars/clock/toast)"));
+			Report(FlowPC->TestObserverSignStates(),
+				TEXT("observer three signs dim/lit/active (GRAB/POSSESS/BREAK)"));
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("HUD_STATE death_to_observer title=%s status=%s signs=%d possession=%d"),
+				*FlowPC->GetSpectatorTitleForHud(), *FlowPC->GetSpectatorStatusForHud(),
+				FlowPC->AreObserverSignsVisible() ? 1 : 0,
+				FlowPC->IsPossessionHudShown() ? 1 : 0);
+			Report(FlowPC->AreObserverSignsVisible()
+				&& FlowPC->GetSpectatorTitleForHud() == TEXT("觀察者模式")
+				&& !FlowPC->IsPossessionHudShown(),
+				TEXT("death -> observer signs + title (no stale possession)"));
 			TakeShot(TEXT("acceptance_02c_spectator"));
 			Advance(EStep::SpectatorTurnMove);
 		}
@@ -1050,6 +1072,8 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 		}
 		if (!bSpectatorTurnSetup)
 		{
+			Report(FlowPC->GetSpectatorMarkerCount() > 0,
+				TEXT("spectator ally markers visible (through-wall + distance)"));
 			// AddControllerYawInput accumulates and applies on the
 			// controller tick, so look once (36 * InputYawScale 2.5 = 90)
 			// and measure on a later frame; looping here would spin.
@@ -1112,7 +1136,7 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 		if (!Spectator)
 		{
 			Report(false, TEXT("spectator bounds clamp (no pawn)"));
-			Advance(EStep::KillCompanionWipe);
+			Advance(EStep::SpectatorPauseMenu);
 			break;
 		}
 		if (SpectatorBoundsPhase == 0)
@@ -1162,7 +1186,754 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 				TEXT("SPECTATOR_BOUNDS floor end=(%.0f,%.0f,%.0f)"), End.X, End.Y, End.Z);
 			Report(End.Z >= 150.0f && End.Z < 200.0f && End.Y >= -1900.0f,
 				TEXT("spectator clamped above floor and inside south bound"));
+			Advance(EStep::SpectatorPauseMenu);
+		}
+		break;
+	}
+
+	case EStep::SpectatorPauseMenu:
+	{
+		// ESC menu while spectating (2026-12-28): dead players can
+		// open continue/leave/quit. Open+close in one tick because
+		// standalone pause would freeze this harness; the visual is
+		// verified by the pause-menu capture instead.
+		TopUpCompanions();
+		if (FlowPC)
+		{
+			FlowPC->OpenPauseMenu();
+			Report(FlowPC->IsPauseMenuVisible(),
+				TEXT("ESC pause menu opens while spectating"));
+			FlowPC->ClosePauseMenu();
+			Report(!FlowPC->IsPauseMenuVisible(),
+				TEXT("ESC pause menu closes (continue)"));
+		}
+		else
+		{
+			Report(false, TEXT("ESC pause menu opens while spectating (no PC)"));
+		}
+		Advance(EStep::SpectatorObserver);
+		break;
+	}
+
+	case EStep::SpectatorObserver:
+	{
+		// Observer intervention (PIE 2026-12-29 fixes): possess an
+		// enemy and ram an NPC companion (damage + enemy despawns +
+		// back to observer), then possess the NPC companion itself
+		// (struggle no longer breaks the 3s channel). Deterministic:
+		// bystanders frozen/teleported away, targets pinned.
+		ANightmareSpectatorPawn* Spectator = FlowPC
+			? Cast<ANightmareSpectatorPawn>(FlowPC->GetPawn()) : nullptr;
+		// Phase 3+: NPC possession swapped the pawn to a full player
+		// body; the spectator pawn is parked, not possessed.
+		const bool bInPossessedBody = FlowPC
+			&& Cast<ANightmareDevCharacter>(FlowPC->GetPawn())
+			&& Cast<ANightmareDevCharacter>(FlowPC->GetPawn())->IsPossessedBody();
+		if ((!Spectator && !bInPossessedBody) || !GetWorld())
+		{
+			Report(false, TEXT("observer possession (no spectator pawn)"));
 			Advance(EStep::KillCompanionWipe);
+			break;
+		}
+		if (ObserverPhase == 0)
+		{
+			TopUpCompanions();
+			for (TActorIterator<ANightmareCompanionActor> It(GetWorld()); It; ++It)
+			{
+				if (!ObserverCompanion.IsValid()) { ObserverCompanion = *It; }
+				else
+				{
+					It->SetGameplayFrozen(true);
+					FVector L = It->GetActorLocation();
+					It->SetActorLocation(FVector(2500.0f, -1700.0f, L.Z));
+				}
+			}
+			for (TActorIterator<ANightmareEnemyActor> It(GetWorld()); It; ++It)
+			{
+				if (It->IsDespawned()) { continue; }
+				if (!ObserverEnemy.IsValid()) { ObserverEnemy = *It; }
+				else
+				{
+					It->SetGameplayFrozen(true);
+					FVector L = It->GetActorLocation();
+					It->SetActorLocation(FVector(-2500.0f, -1700.0f, L.Z));
+				}
+			}
+			if (!ObserverCompanion.IsValid() || !ObserverEnemy.IsValid())
+			{
+				Report(false, TEXT("observer possession (missing companion/enemy)"));
+				Advance(EStep::KillCompanionWipe);
+				break;
+			}
+			// Pin companion beside the enemy; freeze it so it cannot
+			// shoot the possessed body or wander off mid-channel.
+			ANightmareCompanionActor* Companion = ObserverCompanion.Get();
+			ANightmareEnemyActor* Enemy = ObserverEnemy.Get();
+			Companion->SetGameplayFrozen(true);
+			FVector CL = Companion->GetActorLocation();
+			Companion->SetActorLocation(FVector(-480.0f, -1000.0f, CL.Z));
+			// Hover body so vertical drive is exercised (PIE
+			// 2026-12-30: flying enemy could not change height).
+			Enemy->SetLocomotionType(ENightmareEnemyLocomotionType::Hover);
+			FVector EL = Enemy->GetActorLocation();
+			Enemy->SetActorLocation(FVector(120.0f, -1000.0f, EL.Z + 250.0f));
+			EL = Enemy->GetActorLocation();
+			// Coffin impulse (UE warning 2026-12-29): static-until-
+			// shove prop must enable Simulate Physics before
+			// AddImpulse, no warning, velocity actually changes.
+			for (TActorIterator<ANightmareDestructibleCrate> It(GetWorld()); It; ++It)
+			{
+				if (!It->ActorHasTag(TEXT("CoffinProp"))) { continue; }
+				ObserverCoffin = *It;
+				ObserverCoffinStartLoc = It->GetActorLocation();
+				It->SetStartStaticUntilShove();
+				It->ApplyCrateDamage(1.0f, FVector(120.0f, 0.0f, 30.0f));
+				UStaticMeshComponent* CM = It->GetMeshComponent();
+				const float Vel = CM ? CM->GetPhysicsLinearVelocity().Size() : 0.0f;
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("CRATE_ACCEPT coffin simulating=%d vel=%.1f"),
+					(CM && CM->IsSimulatingPhysics()) ? 1 : 0, Vel);
+				// Velocity reads 0 same-tick (impulse integrates
+				// next physics step); displacement checked later.
+				Report(CM && CM->IsSimulatingPhysics(),
+					TEXT("static coffin enables physics on impulse (no AddImpulse warning)"));
+				break;
+			}
+			// Debris impulse: break a pilot crate, debris planks
+			// simulate + toss (CRATEDEBRIS log velocities).
+			for (TActorIterator<ANightmareDestructibleCrate> It(GetWorld()); It; ++It)
+			{
+				if (!It->ActorHasTag(TEXT("PilotCrate"))) { continue; }
+				const bool bBroke = It->ApplyCrateDamage(999.0f, FVector(420.0f, 0.0f, 80.0f));
+				Report(bBroke, TEXT("pilot crate breaks into debris"));
+				break;
+			}
+			// Coffin destructible (2026-12-30 sleep batch): a
+			// second, untouched coffin is 100hp/80kg, breaks on
+			// the second default projectile hit (50dmg), spawns
+			// ~7 debris planks and does not respawn (count
+			// re-checked in ObserverPhase 2, >6.5s later).
+			{
+				auto CountTagged = [this](const FName& Tag) {
+					int32 N = 0;
+					for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+					{
+						if (It->ActorHasTag(Tag)) { ++N; }
+					}
+					return N;
+				};
+				CoffinCountBeforeBreak = CountTagged(TEXT("CoffinProp"));
+				const int32 DebrisBefore = CountTagged(TEXT("CrateDebris"));
+				ANightmareDestructibleCrate* Coffin = nullptr;
+				for (TActorIterator<ANightmareDestructibleCrate> It(GetWorld()); It; ++It)
+				{
+					if (!It->ActorHasTag(TEXT("CoffinProp"))) { continue; }
+					if (ObserverCoffin.IsValid() && *It == ObserverCoffin.Get()) { continue; }
+					Coffin = *It;
+					break;
+				}
+				if (!Coffin)
+				{
+					Report(false, TEXT("coffin destructible (no second coffin found)"));
+				}
+				else
+				{
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("COFFIN_ACCEPT before count=%d hp=%.0f/%.0f mass=%.0f at %s"),
+						CoffinCountBeforeBreak, Coffin->GetHealth(),
+						Coffin->GetMaxHealth(), Coffin->GetMassKg(),
+						*Coffin->GetActorLocation().ToCompactString());
+					Report(FMath::IsNearlyEqual(Coffin->GetMaxHealth(), 100.0f)
+						&& FMath::IsNearlyEqual(Coffin->GetMassKg(), 80.0f),
+						TEXT("coffin is 100hp / 80kg medium prop"));
+					const bool bFirstBroke = Coffin->ApplyCrateDamage(
+						50.0f, FVector(420.0f, 0.0f, 60.0f));
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("COFFIN_ACCEPT hit1 broke=%d hp=%.0f"),
+						bFirstBroke ? 1 : 0, Coffin->GetHealth());
+					Report(!bFirstBroke
+						&& FMath::IsNearlyEqual(Coffin->GetHealth(), 50.0f),
+						TEXT("coffin survives first projectile hit at 50hp"));
+					const bool bSecondBroke = Coffin->ApplyCrateDamage(
+						50.0f, FVector(420.0f, 0.0f, 60.0f));
+					const int32 DebrisAfter = CountTagged(TEXT("CrateDebris"));
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("COFFIN_ACCEPT hit2 broke=%d debris %d->%d coffins %d->%d"),
+						bSecondBroke ? 1 : 0, DebrisBefore, DebrisAfter,
+						CoffinCountBeforeBreak, CountTagged(TEXT("CoffinProp")));
+					Report(bSecondBroke,
+						TEXT("coffin breaks on second projectile hit"));
+					Report(DebrisAfter - DebrisBefore >= 5
+						&& DebrisAfter - DebrisBefore <= 9,
+						TEXT("coffin spawns about 7 debris planks"));
+				}
+			}
+			// Destructible furniture (2026-12-30 branch):
+			// chest 150hp breaks on 3rd hit and drops loot,
+			// chair 50hp breaks on 1st, tiers for the rest.
+			{
+				auto FindTagged = [this](const FName& Tag) -> ANightmareDestructibleCrate* {
+					for (TActorIterator<ANightmareDestructibleCrate> It(GetWorld()); It; ++It)
+					{
+						if (It->ActorHasTag(Tag)) { return *It; }
+					}
+					return nullptr;
+				};
+				auto CountPickups = [this]() {
+					int32 N = 0;
+					for (TActorIterator<ANightmarePickupActor> It(GetWorld()); It; ++It) { ++N; }
+					return N;
+				};
+				struct FTier { const TCHAR* Tag; float Hp; float Mass; };
+				for (const FTier& T : { FTier{TEXT("ChestProp"),150.f,30.f},
+					FTier{TEXT("ChairProp"),50.f,12.f}, FTier{TEXT("ArmchairProp"),100.f,35.f},
+					FTier{TEXT("PokerTableProp"),150.f,60.f}, FTier{TEXT("TableProp"),100.f,40.f},
+					FTier{TEXT("BenchProp"),100.f,25.f} })
+				{
+					ANightmareDestructibleCrate* Prop = FindTagged(FName(T.Tag));
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("FURNITURE_ACCEPT %s found=%d hp=%.0f mass=%.0f at %s"), T.Tag,
+						Prop?1:0, Prop?Prop->GetMaxHealth():0.f, Prop?Prop->GetMassKg():0.f,
+						Prop?*Prop->GetActorLocation().ToCompactString():TEXT("-"));
+					Report(Prop && FMath::IsNearlyEqual(Prop->GetMaxHealth(), T.Hp)
+						&& FMath::IsNearlyEqual(Prop->GetMassKg(), T.Mass),
+						*FString::Printf(TEXT("destructible tier %s"), T.Tag));
+				}
+				if (ANightmareDestructibleCrate* Chest = FindTagged(TEXT("ChestProp")))
+				{
+					const int32 PickupsBefore = CountPickups();
+					const bool b1 = Chest->ApplyCrateDamage(50.f, FVector(300.f,0.f,60.f));
+					const bool b2 = Chest->ApplyCrateDamage(50.f, FVector(300.f,0.f,60.f));
+					const bool b3 = Chest->ApplyCrateDamage(50.f, FVector(300.f,0.f,60.f));
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("FURNITURE_ACCEPT chest broke %d/%d/%d pickups %d->%d"),
+						b1?1:0,b2?1:0,b3?1:0,PickupsBefore,CountPickups());
+					Report(!b1 && !b2 && b3, TEXT("chest breaks on third hit"));
+					Report(CountPickups() == PickupsBefore + 1, TEXT("chest drops one loot pickup"));
+				}
+				if (ANightmareDestructibleCrate* Chair = FindTagged(TEXT("ChairProp")))
+				{
+					Report(Chair->ApplyCrateDamage(50.f, FVector(300.f,0.f,60.f)),
+						TEXT("chair breaks on first hit"));
+				}
+			}
+			ObserverCompanionStaminaBaseline = Companion->GetStamina()
+				? Companion->GetStamina()->GetCurrentStamina() : 0.0f;
+			// Grab from 450cm out: beyond the old 300cm range.
+			Spectator->SetActorLocation(FVector(570.0f, -1000.0f, EL.Z + 200.0f));
+			FlowPC->SetControlRotation(FRotator(0.0f, 180.0f, 0.0f));
+			Spectator->ServerSetGrabHeld(true);
+			Spectator->ServerSetPossessHeld(true);
+			ObserverPhase = 1;
+			ObserverPhaseTime = StepTime;
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("OBSERVER_ACCEPT grab enemy from 450cm, companion stamina=%.1f"),
+				ObserverCompanionStaminaBaseline);
+			break;
+		}
+		if (ObserverPhase == 1)
+		{
+			// No-input drift (PIE 2026-12-29): possessed body must
+			// not advance on its own. Record at possession start,
+			// wait 1.2s with zero move axis, then bring companion
+			// into contact range for the ram check below.
+			if (Spectator->IsPossessing() && ObserverEnemy.IsValid())
+			{
+				if (!bObserverDriftRecorded)
+				{
+					bObserverDriftRecorded = true;
+					ObserverPossessedStartLoc = ObserverEnemy->GetActorLocation();
+					ObserverPhaseTime = StepTime;
+					// Possessed pickup + HUD + anim-drive proof
+					// (PIE 2026-12-29): red item 150cm from the
+					// possessed enemy must be eaten by touch.
+					FActorSpawnParameters Params;
+					Params.SpawnCollisionHandlingOverride =
+						ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+					FVector PL = ObserverEnemy->GetActorLocation();
+					if (ANightmarePickupActor* Pickup = GetWorld()->SpawnActor<ANightmarePickupActor>(
+						ANightmarePickupActor::StaticClass(),
+						FVector(PL.X + 150.0f, PL.Y, PL.Z), FRotator::ZeroRotator, Params))
+					{
+						FNightmareItemDef Def;
+						Def.ItemId = TEXT("AcceptancePossessDebuff");
+						Def.DisplayName = TEXT("Debuff");
+						Def.MaxUses = 1;
+						Def.EffectType = ENightmareItemEffectType::Stamina;
+						Def.InteractMode = ENightmareItemInteractMode::HoldToUse;
+						Def.StaminaDeltaOnUse = -20.0f;
+						Pickup->SetItemDef(Def);
+					}
+				}
+				else if (StepTime - ObserverPhaseTime < 1.2f)
+				{
+					// HUD refresh runs on the PC tick; checking on the
+					// possession-start frame races it (possess_hud=0
+					// false fail 2026-12-29). Check after 0.5s.
+					if (!bObserverHudReported
+						&& StepTime - ObserverPhaseTime >= 0.5f)
+					{
+						bObserverHudReported = true;
+						UE_LOG(LogNightmareAcceptance, Display,
+							TEXT("OBSERVER_ACCEPT possess_hud=%d anim_drive=%d"),
+							(FlowPC && FlowPC->IsPossessionHudShown()) ? 1 : 0,
+							ObserverEnemy->IsPossessedDrive() ? 1 : 0);
+						Report(FlowPC && FlowPC->IsPossessionHudShown(),
+							TEXT("possession HUD replaces observer HUD"));
+						UE_LOG(LogNightmareAcceptance, Display,
+							TEXT("HUD_STATE possess_enemy title=%s status=%s signs=%d markers=%d"),
+							FlowPC ? *FlowPC->GetSpectatorTitleForHud() : TEXT("-"),
+							FlowPC ? *FlowPC->GetSpectatorStatusForHud() : TEXT("-"),
+							(FlowPC && FlowPC->AreObserverSignsVisible()) ? 1 : 0,
+							FlowPC ? FlowPC->GetSpectatorMarkerCount() : 0);
+						Report(FlowPC && FlowPC->GetSpectatorMarkerCount() > 0,
+							TEXT("possessed enemy shows survivor markers (find the players)"));
+						Report(FlowPC && FlowPC->GetSpectatorTitleForHud() == TEXT("控制中")
+							&& FlowPC->GetSpectatorStatusForHud().Contains(TEXT("敵人"))
+							&& !FlowPC->GetSpectatorStatusForHud().Contains(TEXT("WASD"))
+							&& !FlowPC->GetSpectatorStatusForHud().Contains(TEXT("觸碰物品"))
+							&& !FlowPC->AreObserverSignsVisible(),
+							TEXT("possess enemy: title/detail shown, signs hidden"));
+						TakeShot(TEXT("acceptance_02f_possess_enemy"));
+						UE_LOG(LogNightmareAcceptance, Display,
+							TEXT("OBSERVER_ACCEPT possessed_enemy_veins=%d"),
+							(FlowPC && FlowPC->IsPossessionVeinsVisible()) ? 1 : 0);
+						Report(FlowPC && FlowPC->IsPossessionVeinsVisible(),
+							TEXT("possessed enemy shows blood veins"));
+						// Mouse-direction flight: look straight up
+						// + W must climb (pitch in the drive), with
+						// ~zero horizontal drift.
+						if (FlowPC) { FlowPC->SetControlRotation(FRotator(90.0f, 180.0f, 0.0f)); }
+						Spectator->ServerSetMoveAxis(FVector2D(0.0f, 1.0f));
+						bObserverFlightStarted = true;
+						Report(ObserverEnemy->IsPossessedDrive(),
+							TEXT("possessed enemy animation drive on (AI frozen)"));
+						// NPC must attack possessed enemy: no invincibility.
+						if (ObserverCompanion.IsValid())
+						{
+							ANightmareEnemyActor* Target = ObserverCompanion->FindNearestEnemy(3000.0f);
+							const int32 ShotsBefore = ObserverCompanion->GetShotsFired();
+							if (Target == ObserverEnemy.Get()) { ObserverCompanion->TryShootAt(Target); }
+							UE_LOG(LogNightmareAcceptance, Display,
+								TEXT("OBSERVER_ACCEPT npc_vs_possessed targetIsPossessed=%d shots %d->%d"),
+								(Target == ObserverEnemy.Get()) ? 1 : 0, ShotsBefore, ObserverCompanion->GetShotsFired());
+							Report(Target == ObserverEnemy.Get() && ObserverCompanion->GetShotsFired() > ShotsBefore,
+								TEXT("NPC companion targets and fires at possessed enemy"));
+						}
+					}
+					break;
+				}
+				else if (ObserverCompanion.IsValid()
+					&& FVector::Dist(ObserverCompanion->GetActorLocation(),
+						ObserverEnemy->GetActorLocation()) > 250.0f)
+				{
+					const float Drift = FVector::Dist2D(
+						ObserverEnemy->GetActorLocation(), ObserverPossessedStartLoc);
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("OBSERVER_ACCEPT possessed_enemy_no_input_drift=%.1fcm"), Drift);
+					Report(Drift < 5.0f,
+						TEXT("possessed enemy does not move without input"));
+					const float Rise = ObserverEnemy->GetActorLocation().Z
+						- ObserverPossessedStartLoc.Z;
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("OBSERVER_ACCEPT possessed_hover_rise=%.1fcm flight=%d"),
+						Rise, bObserverFlightStarted ? 1 : 0);
+					Report(bObserverFlightStarted && Rise > 50.0f,
+						TEXT("possessed hover enemy climbs toward mouse (pitch+W)"));
+					Spectator->ServerSetMoveAxis(FVector2D::ZeroVector);
+					if (FlowPC) { FlowPC->SetControlRotation(FRotator(0.0f, 180.0f, 0.0f)); }
+					ObserverEnemy->SetActorLocation(ObserverPossessedStartLoc);
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("OBSERVER_ACCEPT possessed_eat_stacks=%d"),
+						ObserverEnemy->GetDebuffStacks());
+					Report(ObserverEnemy->GetDebuffStacks() >= 1,
+						TEXT("possessed enemy eats red pickup by touch"));
+					if (ObserverCoffin.IsValid())
+					{
+						const float CoffinMoved = FVector::Dist(
+							ObserverCoffin->GetActorLocation(), ObserverCoffinStartLoc);
+						UE_LOG(LogNightmareAcceptance, Display,
+							TEXT("CRATE_ACCEPT coffin moved=%.1fcm after impulse"), CoffinMoved);
+						Report(CoffinMoved > 5.0f,
+							TEXT("coffin impulse actually moves the prop"));
+					}
+					// Same height as the Hover body so contact range
+					// (200cm 3D) can actually land the ram.
+					ObserverCompanion->SetActorLocation(FVector(0.0f, -1000.0f,
+						ObserverEnemy->GetActorLocation().Z));
+					ObserverPhaseTime = StepTime;
+				}
+			}
+			// Possession begins after the 3s channel; contact with the
+			// pinned companion (120cm) must then damage her, despawn
+			// the enemy and return the player to observer.
+			ANightmareCompanionActor* Companion = ObserverCompanion.Get();
+			ANightmareEnemyActor* Enemy = ObserverEnemy.Get();
+			const float StaminaNow = (Companion && Companion->GetStamina())
+				? Companion->GetStamina()->GetCurrentStamina() : -1.0f;
+			// Despawn() destroys the actor, so a dead weak pointer is
+			// itself the despawn evidence (with the stamina drop).
+			const bool bDone = (!Enemy || Enemy->IsDespawned())
+				&& !Spectator->IsPossessing()
+				&& StaminaNow >= 0.0f
+				&& StaminaNow < ObserverCompanionStaminaBaseline - 1.0f;
+			if (bDone || StepTime - ObserverPhaseTime > 10.0f)
+			{
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("OBSERVER_ACCEPT contact stamina %.1f->%.1f enemyDespawned=%d possessing=%d"),
+					ObserverCompanionStaminaBaseline, StaminaNow,
+					(!Enemy || Enemy->IsDespawned()) ? 1 : 0,
+					Spectator->IsPossessing() ? 1 : 0);
+				Report(bDone,
+					TEXT("possessed enemy contact damages companion, despawns, back to observer"));
+				Spectator->ServerSetGrabHeld(false);
+				Spectator->ServerSetPossessHeld(false);
+				ObserverPhase = 2;
+				ObserverPhaseTime = StepTime;
+			}
+			break;
+		}
+		if (ObserverPhase == 2)
+		{
+			if (!bObserverHudRestoreReported)
+			{
+				bObserverHudRestoreReported = true;
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("OBSERVER_ACCEPT hud_restored spectator=%d possession=%d veins=%d"),
+					(FlowPC && FlowPC->IsSpectatorHudVisible()) ? 1 : 0,
+					(FlowPC && FlowPC->IsPossessionHudShown()) ? 1 : 0,
+					(FlowPC && FlowPC->IsPossessionVeinsVisible()) ? 1 : 0);
+				Report(FlowPC && FlowPC->IsSpectatorHudVisible()
+					&& !FlowPC->IsPossessionHudShown()
+					&& !FlowPC->IsPossessionVeinsVisible(),
+					TEXT("observer HUD restored after enemy possession"));
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("HUD_STATE enemy_death_to_observer title=%s status=%s signs=%d"),
+					FlowPC ? *FlowPC->GetSpectatorTitleForHud() : TEXT("-"),
+					FlowPC ? *FlowPC->GetSpectatorStatusForHud() : TEXT("-"),
+					(FlowPC && FlowPC->AreObserverSignsVisible()) ? 1 : 0);
+				Report(FlowPC && FlowPC->AreObserverSignsVisible()
+					&& FlowPC->GetSpectatorTitleForHud() == TEXT("觀察者模式")
+					&& !FlowPC->GetSpectatorStatusForHud().Contains(TEXT("敵人")),
+					TEXT("enemy possession death -> signs + title restored"));
+				TakeShot(TEXT("acceptance_02g_observer_after_enemy"));
+			}
+			// Enemy-grab cooldown is 6s; wait it out topped up, then
+			// grab the NPC companion from 450cm and channel possess.
+			TopUpCompanions();
+			if (StepTime - ObserverPhaseTime < 6.5f) { break; }
+			if (!bCoffinNoRespawnChecked && CoffinCountBeforeBreak >= 0)
+			{
+				bCoffinNoRespawnChecked = true;
+				int32 CoffinsNow = 0;
+				for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+				{
+					if (It->ActorHasTag(TEXT("CoffinProp"))) { ++CoffinsNow; }
+				}
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("COFFIN_ACCEPT no-respawn coffins %d->%d after >6.5s"),
+					CoffinCountBeforeBreak, CoffinsNow);
+				Report(CoffinsNow == CoffinCountBeforeBreak - 1,
+					TEXT("broken coffin does not respawn"));
+			}
+			// Possessed enemy shot dead by someone else (PIE
+			// 2026-12-30): Despawn() destroys the actor, the weak
+			// target goes invalid and possession must still end --
+			// title/detail cleared, three signs back. The ram path
+			// above masked this by ending possession explicitly.
+			// Park the companion far away so the grab finds the
+			// enemy, not her.
+			if (ANightmareCompanionActor* Companion = ObserverCompanion.Get())
+			{
+				Companion->SetGameplayFrozen(true);
+				FVector CL = Companion->GetActorLocation();
+				Companion->SetActorLocation(FVector(2500.0f, -1700.0f, CL.Z));
+			}
+			ObserverKillEnemy.Reset();
+			for (TActorIterator<ANightmareEnemyActor> It(GetWorld()); It; ++It)
+			{
+				if (It->IsDespawned()) { continue; }
+				ObserverKillEnemy = *It;
+				break;
+			}
+			if (!ObserverKillEnemy.IsValid())
+			{
+				Report(false, TEXT("possessed enemy shot dead (no second enemy)"));
+				Advance(EStep::KillCompanionWipe);
+				break;
+			}
+			ANightmareEnemyActor* KillEnemy = ObserverKillEnemy.Get();
+			KillEnemy->SetGameplayFrozen(true);
+			KillEnemy->SetDebuffStacks(2); // stale x2 must clear too
+			FVector KL = KillEnemy->GetActorLocation();
+			KillEnemy->SetActorLocation(FVector(120.0f, -1000.0f, KL.Z));
+			KL = KillEnemy->GetActorLocation();
+			Spectator->SetActorLocation(FVector(570.0f, -1000.0f, KL.Z + 200.0f));
+			FlowPC->SetControlRotation(FRotator(0.0f, 180.0f, 0.0f));
+			Spectator->ServerSetGrabHeld(true);
+			Spectator->ServerSetPossessHeld(true);
+			bObserverKillShot = false;
+			ObserverPhase = 21;
+			ObserverPhaseTime = StepTime;
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("OBSERVER_ACCEPT grab second enemy to shoot while possessed"));
+			break;
+		}
+		if (ObserverPhase == 21)
+		{
+			if (!bObserverKillShot && Spectator->IsPossessing()
+				&& ObserverKillEnemy.IsValid()
+				&& Spectator->GetPossessedStacksForHud() == 2
+				&& Spectator->GetPossessedHealthForHud() > 0.0f)
+			{
+				bObserverKillShot = true;
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("HUD_STATE kill_path_before title=%s status=%s stacks=%d health=%.0f"),
+					FlowPC ? *FlowPC->GetSpectatorTitleForHud() : TEXT("-"),
+					FlowPC ? *FlowPC->GetSpectatorStatusForHud() : TEXT("-"),
+					Spectator->GetPossessedStacksForHud(),
+					Spectator->GetPossessedHealthForHud());
+				// External kill: same TryTakeProjectileHit a
+				// teammate's bullet lands. Despawn destroys it.
+				ObserverKillEnemy->TryTakeProjectileHit(99999.0f);
+				Spectator->ServerSetGrabHeld(false);
+				Spectator->ServerSetPossessHeld(false);
+				ObserverPhase = 22;
+				ObserverPhaseTime = StepTime;
+			}
+			else if (StepTime - ObserverPhaseTime > 12.0f)
+			{
+				Report(false, TEXT("possessed enemy shot dead (possession never began)"));
+				Advance(EStep::KillCompanionWipe);
+			}
+			break;
+		}
+		if (ObserverPhase == 22)
+		{
+			TopUpCompanions();
+			if (StepTime - ObserverPhaseTime < 0.5f) { break; }
+			if (!bObserverKillShot) { break; }
+			bObserverKillShot = false;
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("HUD_STATE enemy_shot_dead title=%s status=%s signs=%d possessing=%d health=%.0f/%.0f stacks=%d veins=%d"),
+				FlowPC ? *FlowPC->GetSpectatorTitleForHud() : TEXT("-"),
+				FlowPC ? *FlowPC->GetSpectatorStatusForHud() : TEXT("-"),
+				(FlowPC && FlowPC->AreObserverSignsVisible()) ? 1 : 0,
+				Spectator->IsPossessing() ? 1 : 0,
+				Spectator->GetPossessedHealthForHud(),
+				Spectator->GetPossessedMaxHealthForHud(),
+				Spectator->GetPossessedStacksForHud(),
+				(FlowPC && FlowPC->IsPossessionVeinsVisible()) ? 1 : 0);
+			Report(!Spectator->IsPossessing()
+				&& Spectator->GetPossessedHealthForHud() == 0.0f
+				&& Spectator->GetPossessedMaxHealthForHud() == 0.0f
+				&& Spectator->GetPossessedStacksForHud() == 0,
+				TEXT("possessed enemy shot dead: possession + health/stacks cleared"));
+			Report(FlowPC && FlowPC->AreObserverSignsVisible()
+				&& FlowPC->GetSpectatorTitleForHud() == TEXT("觀察者模式")
+				&& !FlowPC->GetSpectatorStatusForHud().Contains(TEXT("敵人"))
+				&& !FlowPC->IsPossessionHudShown()
+				&& !FlowPC->IsPossessionVeinsVisible(),
+				TEXT("possessed enemy shot dead: signs + title restored, detail cleared"));
+			TakeShot(TEXT("acceptance_02h_observer_after_enemy_shot"));
+			ObserverPhase = 23;
+			ObserverPhaseTime = StepTime;
+			break;
+		}
+		if (ObserverPhase == 23)
+		{
+			// Enemy-grab cooldown again, then the NPC companion.
+			TopUpCompanions();
+			if (StepTime - ObserverPhaseTime < 6.5f) { break; }
+			ANightmareCompanionActor* Companion = ObserverCompanion.Get();
+			if (!Companion)
+			{
+				Report(false, TEXT("observer possesses NPC companion (companion gone)"));
+				Advance(EStep::KillCompanionWipe);
+				break;
+			}
+			Companion->SetGameplayFrozen(true);
+			FVector CL = Companion->GetActorLocation();
+			Companion->SetActorLocation(FVector(0.0f, -1000.0f, CL.Z));
+			Spectator->SetActorLocation(FVector(450.0f, -1000.0f, CL.Z + 200.0f));
+			FlowPC->SetControlRotation(FRotator(0.0f, 180.0f, 0.0f));
+			Spectator->ServerSetGrabHeld(true);
+			Spectator->ServerSetPossessHeld(true);
+			ObserverPhase = 3;
+			ObserverPhaseTime = StepTime;
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("OBSERVER_ACCEPT grab NPC companion from 450cm"));
+			break;
+		}
+		// Phase 3: NPC possession swaps in a full player body
+		// (user 2026-12-29): complete HUD, jump, collect -- stamina
+		// inherited from the NPC, red veins on the HUD.
+		if (ObserverPhase == 3)
+		{
+			ANightmareDevCharacter* Body = FlowPC
+				? Cast<ANightmareDevCharacter>(FlowPC->GetPawn()) : nullptr;
+			if (Body && Body->IsPossessedBody())
+			{
+				ObserverPhase = 4;
+				ObserverPhaseTime = StepTime;
+				ObserverPossessedStartLoc = Body->GetActorLocation();
+				ObserverCompanionCollectedBaseline = Body->GetInventory()
+					? Body->GetInventory()->CountOccupied() : 0;
+				const float BodyStamina = Body->GetNightmareStamina()
+					? Body->GetNightmareStamina()->GetCurrentStamina() : -1.0f;
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("OBSERVER_ACCEPT possess_body stamina=%.1f items=%d"),
+					BodyStamina, ObserverCompanionCollectedBaseline);
+				Report(BodyStamina > 0.0f && BodyStamina <= 200.0f,
+					TEXT("possessed NPC body inherits NPC stamina (not reset)"));
+				// Inherited inventory may be full (3/3): free a slot
+				// so collect proof is not blocked by capacity.
+				if (Body->GetInventory() && Body->GetInventory()->CountOccupied() >= 3)
+				{
+					Body->GetInventory()->ClearSlot(0);
+					ObserverCompanionCollectedBaseline = Body->GetInventory()->CountOccupied();
+				}
+				// Beneficial item at the body's feet: full-player
+				// collect path must pick it up.
+				FActorSpawnParameters Params;
+				Params.SpawnCollisionHandlingOverride =
+					ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+				if (ANightmarePickupActor* Pickup = GetWorld()->SpawnActor<ANightmarePickupActor>(
+					ANightmarePickupActor::StaticClass(),
+					Body->GetActorLocation(), FRotator::ZeroRotator, Params))
+				{
+					FNightmareItemDef Def;
+					Def.ItemId = TEXT("AcceptancePossessStamina");
+					Def.DisplayName = TEXT("Stamina");
+					Def.MaxUses = 1;
+					Def.EffectType = ENightmareItemEffectType::Stamina;
+					Def.InteractMode = ENightmareItemInteractMode::HoldToUse;
+					Def.StaminaDeltaOnUse = 60.0f;
+					Pickup->SetItemDef(Def);
+				}
+				Body->TryCollectNearbyPickups();
+				Body->Jump();
+				// Input regression (PIE 2026-12-29): spectator
+				// priority-1 mapping context survived possession
+				// and ate WASD/mouse/LMB/RMB. Body context must
+				// be active, spectator context gone, and the
+				// real Move/Fire handlers must work.
+				const bool bBodyMapping = Body->IsInputMappingActive();
+				const bool bSpectatorMapping = Spectator
+					&& Spectator->IsInputMappingActive(FlowPC);
+				const int32 AmmoBefore = Body->GetAmmo()
+					? Body->GetAmmo()->GetAmmoInMagazine() : -1;
+				Body->Move(FInputActionValue(FVector2D(0.0f, 1.0f)));
+				Body->Look(FInputActionValue(FVector2D(5.0f, 0.0f)));
+				Body->TryFireProjectile();
+				const int32 AmmoAfter = Body->GetAmmo()
+					? Body->GetAmmo()->GetAmmoInMagazine() : -1;
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("OBSERVER_ACCEPT possess_body_input bodyMapping=%d spectatorMapping=%d ammo %d->%d"),
+					bBodyMapping ? 1 : 0, bSpectatorMapping ? 1 : 0,
+					AmmoBefore, AmmoAfter);
+				Report(bBodyMapping && !bSpectatorMapping,
+					TEXT("possessed body input mapping active, spectator mapping removed"));
+				Report(AmmoBefore > 0 && AmmoAfter == AmmoBefore - 1,
+					TEXT("possessed body fires (attack input works)"));
+			}
+			else if (StepTime - ObserverPhaseTime > 8.0f)
+			{
+				Report(false, TEXT("observer possesses NPC companion as full player (timeout)"));
+				if (Spectator) { Spectator->ServerSetGrabHeld(false); Spectator->ServerSetPossessHeld(false); }
+				Advance(EStep::KillCompanionWipe);
+			}
+			break;
+		}
+		if (ObserverPhase == 4 && StepTime - ObserverPhaseTime < 1.2f)
+		{
+			break; // let jump/collect/HUD settle
+		}
+		if (ObserverPhase == 4)
+		{
+			ANightmareDevCharacter* Body = FlowPC
+				? Cast<ANightmareDevCharacter>(FlowPC->GetPawn()) : nullptr;
+			const int32 ItemsNow = (Body && Body->GetInventory())
+				? Body->GetInventory()->CountOccupied() : -1;
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("OBSERVER_ACCEPT possess_body items %d->%d veins=%d airborne=%d"),
+				ObserverCompanionCollectedBaseline, ItemsNow,
+				(Body && Body->IsPossessionVeinsVisible()) ? 1 : 0,
+				(Body && Body->GetCharacterMovement()
+					&& Body->GetCharacterMovement()->IsFalling()) ? 1 : 0);
+			Report(Body && Body->IsPossessedBody(),
+				TEXT("observer possesses NPC companion as full player body"));
+			Report(ItemsNow > ObserverCompanionCollectedBaseline,
+				TEXT("possessed body collects pickup (full player)"));
+			Report(Body && Body->IsPossessionVeinsVisible(),
+				TEXT("possession red-vein HUD edge visible"));
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("HUD_STATE possess_body observerHud=%d statusHud=%d title=%s signs=%d"),
+				(FlowPC && FlowPC->IsSpectatorHudVisible()) ? 1 : 0,
+				(FlowPC && FlowPC->IsSpectatorStatusHudVisible()) ? 1 : 0,
+				FlowPC ? *FlowPC->GetSpectatorTitleForHud() : TEXT("-"),
+				(FlowPC && FlowPC->AreObserverSignsVisible()) ? 1 : 0);
+			Report(FlowPC && FlowPC->IsSpectatorHudVisible()
+				&& !FlowPC->IsSpectatorStatusHudVisible()
+				&& !FlowPC->AreObserverSignsVisible()
+				&& FlowPC->GetSpectatorTitleForHud() == TEXT("控制中")
+				&& FlowPC->GetSpectatorStatusForHud().IsEmpty(),
+				TEXT("possess companion: 控制中 banner over full body HUD, signs hidden"));
+			TakeShot(TEXT("acceptance_02h_possess_body"));
+			// Borrowed body dies -> observer menu must come back
+			// (PIE 2026-12-30: signs/title stayed stale). Default
+			// team has one companion (the consumed one), so add a
+			// living teammate first or the death correctly settles
+			// as a wipe and hides the observer HUD.
+			if (FlowGM && Body) { FlowGM->DebugSpawnExtraCompanion(Body); }
+			TopUpCompanions();
+			if (Body && Body->GetNightmareStamina())
+			{
+				Body->GetNightmareStamina()->ApplyDelta(-9999.0f);
+			}
+			ObserverPhase = 5;
+			ObserverPhaseTime = StepTime;
+		}
+		if (ObserverPhase == 5)
+		{
+			TopUpCompanions();
+			ANightmareSpectatorPawn* Back = FlowPC
+				? Cast<ANightmareSpectatorPawn>(FlowPC->GetPawn()) : nullptr;
+			if (Back && StepTime - ObserverPhaseTime >= 0.5f)
+			{
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("HUD_STATE body_death_to_observer title=%s status=%s signs=%d spectator=%d statusHud=%d veins=%d possession=%d"),
+					FlowPC ? *FlowPC->GetSpectatorTitleForHud() : TEXT("-"),
+					FlowPC ? *FlowPC->GetSpectatorStatusForHud() : TEXT("-"),
+					(FlowPC && FlowPC->AreObserverSignsVisible()) ? 1 : 0,
+					(FlowPC && FlowPC->IsSpectatorHudVisible()) ? 1 : 0,
+					(FlowPC && FlowPC->IsSpectatorStatusHudVisible()) ? 1 : 0,
+					(FlowPC && FlowPC->IsPossessionVeinsVisible()) ? 1 : 0,
+					(FlowPC && FlowPC->IsPossessionHudShown()) ? 1 : 0);
+				Report(FlowPC && FlowPC->IsSpectatorHudVisible()
+					&& FlowPC->IsSpectatorStatusHudVisible()
+					&& FlowPC->AreObserverSignsVisible()
+					&& FlowPC->GetSpectatorTitleForHud() == TEXT("觀察者模式")
+					&& !FlowPC->GetSpectatorStatusForHud().Contains(TEXT("敵人"))
+					&& !FlowPC->IsPossessionHudShown()
+					&& !FlowPC->IsPossessionVeinsVisible(),
+					TEXT("possessed body death -> observer signs/title/status restored"));
+				TakeShot(TEXT("acceptance_02i_observer_after_body"));
+				for (TActorIterator<ANightmareEnemyActor> It(GetWorld()); It; ++It)
+				{
+					if (!It->IsDespawned()) { It->SetGameplayFrozen(false); }
+				}
+				for (TActorIterator<ANightmareCompanionActor> It(GetWorld()); It; ++It)
+				{
+					It->SetGameplayFrozen(false);
+				}
+				Advance(EStep::KillCompanionWipe);
+			}
+			else if (StepTime - ObserverPhaseTime > 8.0f)
+			{
+				Report(false, TEXT("possessed body death -> observer (timeout)"));
+				Advance(EStep::KillCompanionWipe);
+			}
 		}
 		break;
 	}

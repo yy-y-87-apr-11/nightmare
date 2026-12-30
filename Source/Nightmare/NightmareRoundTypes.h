@@ -106,6 +106,12 @@ struct FNightmareRoundStats
 
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|Round")
 	bool bWon = false;
+
+	/** Observer intervention points (hold seconds, pickups destroyed,
+	 *  possessions, possessed kills/assists). Settlement bonus capped
+	 *  at +15 in ScoreForStats so death stays a cost. */
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|Round")
+	float ObserverScore = 0.0f;
 };
 
 /** One scheduled horde surge: an instant burst spawn at TimeSeconds. */

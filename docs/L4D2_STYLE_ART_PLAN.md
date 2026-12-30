@@ -4,6 +4,14 @@
 > 對象關卡：`L_Dev` 美式加油站灰盒（`docs/GAMEPLAY_SLICE.md` §7.1.1，G1）  
 > 前置條件：U9 HUD／流程／敵人 PIE 驗收仍待勾（`docs/SESSION_HANDOFF.md`）；美術換皮不得掩蓋或改變既有玩法契約。
 
+> **2026-12-22 場景重建更新**：加油站舞台已退場。`NightmareArtSubsystem`
+> 於世界啟動時隱藏舊站灰盒並移除其碰撞，改建緊湊西部小鎮：北側兩棟可進入
+> 木造建築（大 GeneralStore／小 CommonHouse，Fab 本地素材、缺素材用程序
+> 木造 fallback）、泥土主街與木棧道、密集石頭草木、圍籬＋隱形邊界牆
+> （X ±2000、Y -1500..1500），出生點在兩建築前空地 `(0,-700,220)`。
+> 佈局常數以 `Source/Nightmare/NightmareSceneLayout.h` 為準；本文件以下
+> 加油站盤點僅作歷史紀錄。
+
 ---
 
 ## 0. IP 邊界（先講清楚）

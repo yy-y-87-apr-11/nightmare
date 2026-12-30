@@ -600,7 +600,8 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	// nothing) with effectively infinite health, so these props
 	// shove/topple but do not break. Loc.Z is the resting surface.
 	auto SpawnPhysicsModel = [&](const TCHAR* MeshPath, const FVector& Loc,
-		float Yaw, float MassKg, const FName& Tag = TEXT("MovableProp")) -> bool
+		float Yaw, float MassKg, const FName& Tag = TEXT("MovableProp"),
+		float Health = 100000.0f) -> bool
 	{
 		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
 		if (!Mesh)
@@ -621,7 +622,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		{
 			return false;
 		}
-		Prop->InitCrate(Mesh, 1.0f, 100000.0f, MassKg, Tag);
+		Prop->InitCrate(Mesh, 1.0f, Health, MassKg, Tag);
 		UE_LOG(LogNightmareArt, Display,
 			TEXT("PROPLOC movable-physics %s at (%.0f,%.0f,%.0f) mass=%.0f size=(%.0fx%.0fx%.0f) origin=(%.0f,%.0f,%.0f)"),
 			MeshPath, Loc.X, Loc.Y, Loc.Z, MassKg,
@@ -657,12 +658,15 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		ANightmareDestructibleCrate* Prop =
 			World->SpawnActor<ANightmareDestructibleCrate>(BodyPivot, Rot, P);
 		if (!Prop) return false;
-		// Pushable physics compound (PIE 2026-12-26: static
-		// upright coffins could not be interacted with).
-		Prop->InitCrate(Body, 1.0f, 100000.0f, 80.0f, TEXT("CoffinProp"));
+		// Pushable + destructible physics compound (PIE
+		// 2026-12-26: static upright coffins could not be
+		// interacted with; 2026-12-30 sleep batch: 100hp =
+		// two default projectile hits, same as crates/barrels,
+		// 80kg medium-prop mass, ~7 debris planks, no respawn).
+		Prop->InitCrate(Body, 1.0f, 100.0f, 80.0f, TEXT("CoffinProp"));
 		Prop->AttachExtraMesh(Lid, FVector(0.0f, 0.0f, Depth));
 		Prop->SetStartStaticUntilShove();
-		UE_LOG(LogNightmareArt, Display, TEXT("PROPLOC upright coffin pushable mass=80 ground=(%.0f,%.0f,%.0f) yaw=%.0f lean=%.0f"),
+		UE_LOG(LogNightmareArt, Display, TEXT("PROPLOC upright coffin destructible hp=100 mass=80 ground=(%.0f,%.0f,%.0f) yaw=%.0f lean=%.0f"),
 			Loc.X, Loc.Y, Loc.Z, Yaw, LeanDeg);
 		return true;
 	};
@@ -674,8 +678,9 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	// back face (Z 0..51), so identity rotation rests the back
 	// on the floor and the lid sits on top at +51 Z. The old
 	// pitch -90 turned the width vertical (sunk 38cm, opening
-	// sideways) and read as a trough. Pushable physics compound
-	// (body simulates, lid attached visual), 80kg.
+	// sideways) and read as a trough. Pushable + destructible
+	// physics compound (body simulates, lid attached visual),
+	// 80kg, 100hp = two default projectile hits (2026-12-30).
 	auto SpawnLyingCoffin = [&](const FVector& Loc, float Yaw) -> bool
 	{
 		UStaticMesh* Body = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/OldWest/VOL2/Meshes/SM_Coffin_01b.SM_Coffin_01b"));
@@ -690,10 +695,10 @@ void UNightmareArtSubsystem::ApplyArtPass()
 				FVector(Loc.X, Loc.Y, Loc.Z + 2.0f),
 				FRotator(0.0f, Yaw, 0.0f), P);
 		if (!Prop) return false;
-		Prop->InitCrate(Body, 1.0f, 100000.0f, 80.0f, TEXT("CoffinProp"));
+		Prop->InitCrate(Body, 1.0f, 100.0f, 80.0f, TEXT("CoffinProp"));
 		Prop->AttachExtraMesh(Lid, FVector(0.0f, 0.0f, Depth));
 		UE_LOG(LogNightmareArt, Display,
-			TEXT("PROPLOC lying coffin pushable mass=80 at=(%.0f,%.0f,%.0f) size=(%.0fx%.0fx%.0f) lidZ=+%.0f"),
+			TEXT("PROPLOC lying coffin destructible hp=100 mass=80 at=(%.0f,%.0f,%.0f) size=(%.0fx%.0fx%.0f) lidZ=+%.0f"),
 			Loc.X, Loc.Y, Loc.Z, B.BoxExtent.X * 2.0f,
 			B.BoxExtent.Y * 2.0f, Depth, Depth);
 		return true;
@@ -2628,7 +2633,11 @@ void UNightmareArtSubsystem::ApplyArtPass()
 				FCString::Strstr(Path, TEXT("Bench")) ? 25.0f
 				: FCString::Strstr(Path, TEXT("Barrels")) ? 25.0f
 				: FCString::Strstr(Path, TEXT("Crate")) ? 18.0f
-				: 10.0f)) { ++DekogonPlaced; }
+				: 10.0f,
+				FCString::Strstr(Path, TEXT("Bench")) ? FName(TEXT("BenchProp")) : FName(TEXT("MovableProp")),
+				// Backyard bench destructible 100hp (2026-12-30
+				// destructible-objects branch); others stay props.
+				FCString::Strstr(Path, TEXT("Bench")) ? 100.0f : 100000.0f)) { ++DekogonPlaced; }
 		};
 		TryProp(TEXT("/Game/OldWest/VOL5/Meshes/SM_Outhouse_01a.SM_Outhouse_01a"),
 			FVector(-1780.0f, 2280.0f, GroundZ), 180.0f, true);
@@ -2669,7 +2678,22 @@ void UNightmareArtSubsystem::ApplyArtPass()
 				: FCString::Strstr(Path, TEXT("Candles")) ? 3.0f
 				: FCString::Strstr(Path, TEXT("Piano_01b")) ? 20.0f
 				: 25.0f,
-				FCString::Strstr(Path, TEXT("Chest")) ? FName(TEXT("ChestProp")) : FName(TEXT("MovableProp")))) { ++SetPlaced; }
+				FCString::Strstr(Path, TEXT("Chest")) ? FName(TEXT("ChestProp"))
+				: FCString::Strstr(Path, TEXT("Armchair")) ? FName(TEXT("ArmchairProp"))
+				: FCString::Strstr(Path, TEXT("Pokertable")) ? FName(TEXT("PokerTableProp"))
+				: FCString::Strstr(Path, TEXT("Table")) ? FName(TEXT("TableProp"))
+				: FCString::Strstr(Path, TEXT("Chair")) ? FName(TEXT("ChairProp"))
+				: FName(TEXT("MovableProp")),
+				// Destructible furniture tiers (2026-12-30):
+				// chest 150hp/3 hits + loot, chair 50hp/1 hit,
+				// armchair 100, poker table 150, table 100.
+				// Piano bench (Piano_01b) excluded on purpose.
+				FCString::Strstr(Path, TEXT("Chest")) ? 150.0f
+				: FCString::Strstr(Path, TEXT("Pokertable")) ? 150.0f
+				: FCString::Strstr(Path, TEXT("Armchair")) ? 100.0f
+				: FCString::Strstr(Path, TEXT("Table")) ? 100.0f
+				: FCString::Strstr(Path, TEXT("Chair")) ? 50.0f
+				: 100000.0f)) { ++SetPlaced; }
 		};
 		// Hotel interior: poker table + 4 chairs set, piano, armchair, rug.
 		TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Rug_01a.SM_Rug_01a"),
@@ -2800,8 +2824,10 @@ void UNightmareArtSubsystem::ApplyArtPass()
 		}
 		// VOL2 real assets (user added 2026-12-25): cart front
 		// yard, coffin backyard. Heavy movable physics props.
+		// Cart 450kg (2026-12-30 PIE: 180kg pushed too light);
+		// heavy tier friction/damping in DestructibleCrate.
 		if (SpawnPhysicsModel(TEXT("/Game/OldWest/VOL2/Meshes/SM_Cart_01a.SM_Cart_01a"),
-			FVector(700.0f, -550.0f, GroundZ), 25.0f, 180.0f, TEXT("CartProp"))) { ++SetPlaced; }
+			FVector(700.0f, -550.0f, GroundZ), 25.0f, 450.0f, TEXT("CartProp"))) { ++SetPlaced; }
 		// Cart_Add omitted: overlapping physics boxes explode.
 		// Coffin leaning back against the water tower's east
 		// cross-braces (tower centre -2150,2075, east legs/brace

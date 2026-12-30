@@ -106,6 +106,10 @@ ANightmareCompanionActor::ANightmareCompanionActor()
 			BodyMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -88.0f));
 			BodyMesh->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
 			BodyMesh->SetRelativeScale3D(FVector(0.93f));
+			// Generous bounds: single-node anim bounds can lag the
+			// capsule and frustum-cull a logically alive companion
+			// (PIE 2026-12-29: picking/using items but invisible).
+			BodyMesh->BoundsScale = 3.0f;
 			for (auto [Follower, Asset] : {TPair<USkeletalMeshComponent*, USkeletalMesh*>{ClothingMesh, ClothingAsset},
 										   TPair<USkeletalMeshComponent*, USkeletalMesh*>{ShoesMesh, ShoesAsset}})
 			{
@@ -114,6 +118,7 @@ ANightmareCompanionActor::ANightmareCompanionActor()
 				Follower->SetRelativeRotation(BodyMesh->GetRelativeRotation());
 				Follower->SetRelativeScale3D(BodyMesh->GetRelativeScale3D());
 				Follower->SetLeaderPoseComponent(BodyMesh);
+				Follower->BoundsScale = 3.0f;
 				Follower->SetVisibility(true);
 			}
 			ApplySlotTint();
@@ -166,6 +171,24 @@ void ANightmareCompanionActor::BeginPlay()
 		SlotIndex, *GetActorLocation().ToCompactString(), HasAuthority() ? 1 : 0,
 		Stamina ? Stamina->GetCurrentStamina() : 0.0f,
 		Stamina ? Stamina->GetMaxStamina() : 0.0f);
+}
+
+void ANightmareCompanionActor::SetGameplayFrozen(bool bFrozen)
+{
+	bGameplayFrozen = bFrozen;
+	if (bFrozen)
+	{
+		// Flag alone left CharacterMovement coasting on its last
+		// AI velocity/input: a grabbed/possessed NPC kept advancing
+		// (PIE 2026-12-29). Kill horizontal velocity + pending
+		// input; keep Z so gravity still settles the capsule.
+		ConsumeMovementInputVector();
+		if (UCharacterMovementComponent* Move = GetCharacterMovement())
+		{
+			FVector V = Move->Velocity; V.X = 0.0f; V.Y = 0.0f;
+			Move->Velocity = V;
+		}
+	}
 }
 
 void ANightmareCompanionActor::SetSlotIndex(int32 InSlot)
@@ -547,7 +570,10 @@ ANightmareEnemyActor* ANightmareCompanionActor::FindNearestEnemy(float MaxRange)
 	float BestDistSq = MaxRange * MaxRange;
 	for (TActorIterator<ANightmareEnemyActor> It(World); It; ++It)
 	{
-		if (It->IsDespawned() || It->IsGameplayFrozen())
+		// Possessed enemy stays a valid target: observer
+		// possession must not grant invincibility (2026-12-29).
+		if (It->IsDespawned()
+			|| (It->IsGameplayFrozen() && !It->IsPossessedDrive()))
 		{
 			continue;
 		}
@@ -610,7 +636,7 @@ void ANightmareCompanionActor::UpdateSkeletalAnimation()
 	{
 		return;
 	}
-	const float Speed = GetVelocity().Size2D();
+	const float Speed = FMath::Max(GetVelocity().Size2D(), PossessedDriveSpeed);
 	UAnimSequence* Clip = AnimAim ? AnimAim : AnimIdle;
 	float PlayRate = 1.0f;
 	if (Speed >= 20.0f)
@@ -664,6 +690,79 @@ const TCHAR* ANightmareCompanionActor::BehaviorName(ENightmareCompanionBehavior 
 	return TEXT("Unknown");
 }
 
+bool ANightmareCompanionActor::ShouldStuckRecover(int32 ConsecutiveStuck, float HeightAboveGround)
+{
+	// Detour/jump handles ordinary furniture pins. Escalate when
+	// stuck repeats (wall/building interior) or the companion is
+	// stuck high above ground (roof), where detours never escape
+	// and the observer cannot find it (PIE 2026-12-29, several runs).
+	if (HeightAboveGround > 350.0f && ConsecutiveStuck >= 2)
+	{
+		return true;
+	}
+	return ConsecutiveStuck >= 4;
+}
+
+void ANightmareCompanionActor::RecoverToTeam(const TCHAR* Reason)
+{
+	namespace Layout = NightmareSceneLayout;
+	const FVector From = GetActorLocation();
+	FVector Destination = Layout::PlayerSpawn;
+	if (APawn* LeaderPawn = ResolveLeader();
+		LeaderPawn && !IsOutsidePlayBounds(LeaderPawn->GetActorLocation()))
+	{
+		Destination = LeaderPawn->GetActorLocation()
+			+ FRotator(0.0f, LeaderPawn->GetActorRotation().Yaw, 0.0f)
+				.RotateVector(FormationOffsetForSlot(SlotIndex));
+	}
+	else if (GetWorld())
+	{
+		// No living leader (observer phase): regroup on another
+		// companion so the team stays findable together.
+		for (TActorIterator<ANightmareCompanionActor> It(GetWorld()); It; ++It)
+		{
+			if (*It != this && !It->IsGameplayFrozen()
+				&& It->GetActorLocation().Z < Layout::GroundZ + 350.0f)
+			{
+				Destination = It->GetActorLocation()
+					+ FormationOffsetForSlot(SlotIndex);
+				break;
+			}
+		}
+	}
+	Destination = ClampToPlayBounds(Destination, 180.0f);
+	if (UWorld* World = GetWorld())
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(NightmareCompanionStuckRecovery), false, this);
+		if (World->LineTraceSingleByChannel(Hit,
+			Destination + FVector(0, 0, 600.0f),
+			Destination - FVector(0, 0, 1200.0f), ECC_WorldStatic, Params))
+		{
+			const float HalfHeight = GetCapsuleComponent()
+				? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
+			Destination.Z = Hit.ImpactPoint.Z + HalfHeight + 2.0f;
+		}
+		else
+		{
+			Destination.Z = Layout::GroundZ + 90.0f;
+		}
+	}
+	if (UCharacterMovementComponent* Move = GetCharacterMovement())
+	{
+		Move->StopMovementImmediately();
+		Move->SetMovementMode(MOVE_Walking);
+	}
+	SetActorLocation(Destination, false, nullptr, ETeleportType::TeleportPhysics);
+	DetourTimeRemaining = 0.0f;
+	ConsecutiveStuckCount = 0;
+	SeekStuckCount = 0;
+	bHasWanderTarget = false;
+	UE_LOG(LogTemp, Warning,
+		TEXT("COMPANION_RECOVERY slot=%d stuck-escalation reason=%s from=%s to=%s"),
+		SlotIndex, Reason, *From.ToCompactString(), *Destination.ToCompactString());
+}
+
 ENightmareCompanionBehavior ANightmareCompanionActor::DecideBehavior(
 	float StaminaFraction,
 	float NearestEnemyDist,
@@ -671,11 +770,18 @@ ENightmareCompanionBehavior ANightmareCompanionActor::DecideBehavior(
 	float LeaderDist,
 	float ShootRange)
 {
-	(void)StaminaFraction; // seek scoring already weights low stamina
 	// Survival supreme: contact-range enemy overrides even item seeking.
 	if (NearestEnemyDist < ContactEnemyDist)
 	{
 		return ENightmareCompanionBehavior::Flee;
+	}
+	// Team leash before seeking (PIE 2026-12-29): seek priority over
+	// the leash sent companions across the lot one by one until the
+	// observer could not find them. Critical stamina may still dive
+	// for a heal; otherwise return first, seek near the team.
+	if (LeaderDist > LeaderLeashDist && StaminaFraction >= 0.35f)
+	{
+		return ENightmareCompanionBehavior::ReturnToLeader;
 	}
 	// 1) Collect/use items first.
 	if (SeekPickupDist < SeekPickupMaxDist)
@@ -872,7 +978,13 @@ ANightmarePickupActor* ANightmareCompanionActor::FindSeekPickup(
 			continue; // proved unreachable (stuck twice); try another
 		}
 		const float Dist = FVector::Dist2D(GetActorLocation(), Pickup->GetActorLocation());
-		if (Dist > SeekPickupMaxDist)
+		// No living leader (observer phase): no leader penalty applied
+		// and companions roamed the whole lot seeking, ending stuck
+		// on roofs/in buildings, invisible to the observer (PIE
+		// 2026-12-29). Cap the trip unless stamina is critical.
+		const float SeekCap = (!LeaderPawn && StaminaFraction >= 0.35f)
+			? LeaderLeashDist : SeekPickupMaxDist;
+		if (Dist > SeekCap)
 		{
 			continue;
 		}
@@ -994,6 +1106,23 @@ void ANightmareCompanionActor::TryUseItemByCondition(
 	}
 }
 
+void ANightmareCompanionActor::TickPossessedPickup(float DeltaSeconds)
+{
+	if (!HasAuthority()) { return; }
+	ItemUseCooldown = FMath::Max(0.0f, ItemUseCooldown - DeltaSeconds);
+	const int32 CollectedBefore = ItemsCollected;
+	TryCollectNearbyPickups();
+	// Same condition-use as the AI (heal when hurt etc.); no
+	// enemy/seek context while possessed.
+	TryUseItemByCondition(1.0e9f, false, 1.0e9f);
+	if (ItemsCollected > CollectedBefore)
+	{
+		UE_LOG(LogTemp, Display,
+			TEXT("OBSERVER_POSSESS_PICKUP slot=%d collected=%d used=%d"),
+			SlotIndex, ItemsCollected, ItemsUsed);
+	}
+}
+
 void ANightmareCompanionActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -1003,6 +1132,17 @@ void ANightmareCompanionActor::Tick(float DeltaSeconds)
 
 	if (bGameplayFrozen || bHumanControlled || !HasAuthority())
 	{
+		if (bGameplayFrozen)
+		{
+			// Re-assert every tick: possessed drive is by actor
+			// offset from the spectator, never CMC velocity.
+			ConsumeMovementInputVector();
+			if (UCharacterMovementComponent* Move = GetCharacterMovement())
+			{
+				FVector V = Move->Velocity; V.X = 0.0f; V.Y = 0.0f;
+				Move->Velocity = V;
+			}
+		}
 		if (!bLoggedInactive)
 		{
 			bLoggedInactive = true;
@@ -1164,6 +1304,10 @@ void ANightmareCompanionActor::Tick(float DeltaSeconds)
 	if (StuckCheckTime >= 0.75f)
 	{
 		const float Moved = FVector::Dist2D(GetActorLocation(), StuckCheckLocation);
+		if (Moved >= 120.0f)
+		{
+			ConsecutiveStuckCount = 0; // genuinely travelling again
+		}
 		if (DistToTarget > 160.0f && Moved < 30.0f && DetourTimeRemaining <= 0.0f)
 		{
 			// Pinned against a floor edge / low obstacle: jump up/over
@@ -1186,6 +1330,19 @@ void ANightmareCompanionActor::Tick(float DeltaSeconds)
 				TEXT("COMPANION_AI slot=%d STUCK behavior=%s moved=%.0f targetDist=%.0f detour=%s"),
 				SlotIndex, BehaviorName(Behavior), Moved, DistToTarget,
 				*DetourTarget.ToCompactString());
+			{
+				const float NowSec = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
+				ConsecutiveStuckCount = (NowSec - LastStuckTime <= 12.0f)
+					? ConsecutiveStuckCount + 1 : 1;
+				LastStuckTime = NowSec;
+				const float HeightAbove = GetActorLocation().Z
+					- NightmareSceneLayout::GroundZ;
+				if (ShouldStuckRecover(ConsecutiveStuckCount, HeightAbove))
+				{
+					RecoverToTeam(HeightAbove > 350.0f ? TEXT("roof") : TEXT("repeated"));
+					return;
+				}
+			}
 			if (Behavior == ENightmareCompanionBehavior::SeekPickup && Seek
 				&& ++SeekStuckCount >= 2 && GetWorld())
 			{
@@ -1305,9 +1462,33 @@ void ANightmareCompanionActor::Tick(float DeltaSeconds)
 	if (bBehaviorChanged || BehaviorLogTime <= 0.0f)
 	{
 		BehaviorLogTime = 2.0f;
+		// Visibility guard + position heartbeat (PIE 2026-12-29:
+		// alive and using items but not seen/found). Log where it is
+		// and whether the meshes claim visible; re-assert visibility
+		// so a stray hide cannot persist silently.
+		bool bMeshVisible = false;
+		if (bSkeletalVisual)
+		{
+			USkeletalMeshComponent* Meshes[3] = {GetMesh(), ClothingMesh, ShoesMesh};
+			for (USkeletalMeshComponent* MeshComp : Meshes)
+			{
+				if (MeshComp && (!MeshComp->IsVisible() || MeshComp->bHiddenInGame))
+				{
+					UE_LOG(LogTemp, Warning,
+						TEXT("COMPANION_VIS slot=%d mesh %s was hidden, restoring loc=%s"),
+						SlotIndex, *MeshComp->GetName(),
+						*GetActorLocation().ToCompactString());
+					MeshComp->SetVisibility(true);
+					MeshComp->SetHiddenInGame(false);
+				}
+			}
+			bMeshVisible = GetMesh() && GetMesh()->IsVisible() && !GetMesh()->bHiddenInGame;
+		}
 		UE_LOG(LogTemp, Display,
-			TEXT("COMPANION_AI slot=%d behavior=%s staminaFrac=%.2f enemyDist=%.0f seekDist=%.0f leaderDist=%.0f targetDist=%.0f desiredSpeed=%.0f vel=%.0f inventory=%d/%d collected=%d used=%d jumps=%d detour=%d"),
-			SlotIndex, BehaviorName(Behavior), StaminaFraction,
+			TEXT("COMPANION_AI slot=%d behavior=%s loc=%s meshVisible=%d actorHidden=%d staminaFrac=%.2f enemyDist=%.0f seekDist=%.0f leaderDist=%.0f targetDist=%.0f desiredSpeed=%.0f vel=%.0f inventory=%d/%d collected=%d used=%d jumps=%d detour=%d"),
+			SlotIndex, BehaviorName(Behavior),
+			*GetActorLocation().ToCompactString(),
+			bMeshVisible ? 1 : 0, IsHidden() ? 1 : 0, StaminaFraction,
 			FMath::Min(EnemyDist, 99999.0f), FMath::Min(SeekDist, 99999.0f),
 			LeaderDist, DistToTarget, DesiredSpeed,
 			GetVelocity().Size2D(),

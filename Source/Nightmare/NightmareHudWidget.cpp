@@ -7,6 +7,9 @@
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
+#include "Components/Image.h"
+#include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
@@ -635,7 +638,106 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 		}
 	}
 
+	// Possession overlay: blood-red vignette only. The Creeping
+	// Veins flipbook sheet (120 frames @30fps, 11x11 grid) has
+	// its vein strokes stripped by
+	// Scripts/make_possession_vignette_sheet.py, leaving the
+	// radial vignette + heartbeat close-in, bottom-left HUD zone
+	// alpha masked sparse. Imported/material built by
+	// Scripts/import_creeping_veins.py, seeded in
+	// package_seeds.txt. One full-screen image; NativeTick drives
+	// the material "Frame" scalar at about half the former
+	// opacity. Falls back to layered red borders when the
+	// material is missing (fresh clone before import runs).
+	PossessionVeinBorders.Reset();
+	PossessionVeinImage = nullptr;
+	PossessionVeinMID = nullptr;
+	bPossessionVeinRemix = false;
+	{
+		UMaterialInterface* VeinMaterial = LoadObject<UMaterialInterface>(
+			nullptr,
+			TEXT("/Game/UI/CreepingVeins/M_CreepingVeins.M_CreepingVeins"));
+		if (VeinMaterial)
+		{
+			PossessionVeinMID = UMaterialInstanceDynamic::Create(
+				VeinMaterial, this);
+			UImage* Vein = WidgetTree->ConstructWidget<UImage>(
+				UImage::StaticClass(), TEXT("PossessionVeinsFlipbook"));
+			FSlateBrush Brush;
+			Brush.SetResourceObject(PossessionVeinMID);
+			Brush.DrawAs = ESlateBrushDrawType::Image;
+			Vein->SetBrush(Brush);
+			Vein->SetVisibility(bPossessionVeins
+				? ESlateVisibility::SelfHitTestInvisible
+				: ESlateVisibility::Collapsed);
+			if (UCanvasPanelSlot* VeinSlot = RootCanvas->AddChildToCanvas(Vein))
+			{
+				VeinSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
+				// Slight overscan: sheet side edges are lighter
+				// than the vignette, crop them off-screen.
+				VeinSlot->SetOffsets(FMargin(-40.0f, -24.0f, -40.0f, -24.0f));
+				// Behind HUD clusters, above the scene.
+				VeinSlot->SetZOrder(-1);
+			}
+			PossessionVeinImage = Vein;
+			bPossessionVeinRemix = true;
+		}
+		UE_LOG(LogTemp, Display,
+			TEXT("POSSESSION_VEINS creeping=%d"),
+			bPossessionVeinRemix ? 1 : 0);
+	}
+	if (!bPossessionVeinRemix)
+	{
+		// Fallback: 4 nested full-screen borders, alpha falling
+		// toward the centre (pre-remix look, halved to match the
+		// fainter vignette).
+		for (int32 i = 0; i < 4; ++i)
+		{
+			UBorder* Vein = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(),
+				*FString::Printf(TEXT("PossessionVein%d"), i));
+			const float Alpha = 0.21f - 0.045f * i;
+			ApplyGothicBrush(Vein, FLinearColor::Transparent,
+				FLinearColor(0.45f, 0.02f, 0.02f, Alpha), 18.0f - 3.5f * i, 0.0f);
+			Vein->SetVisibility(bPossessionVeins
+				? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+			if (UCanvasPanelSlot* VeinSlot = RootCanvas->AddChildToCanvas(Vein))
+			{
+				VeinSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
+				VeinSlot->SetOffsets(FMargin(14.0f * i));
+				VeinSlot->SetZOrder(-1);
+			}
+			PossessionVeinBorders.Add(Vein);
+		}
+	}
+
 	return Super::RebuildWidget();
+}
+
+void UNightmareHudWidget::SetPossessionVeinsVisible(bool bVisible)
+{
+	bPossessionVeins = bVisible;
+	for (UBorder* Vein : PossessionVeinBorders)
+	{
+		if (Vein)
+		{
+			Vein->SetVisibility(bVisible
+				? ESlateVisibility::SelfHitTestInvisible
+				: ESlateVisibility::Collapsed);
+		}
+	}
+	if (PossessionVeinImage)
+	{
+		PossessionVeinImage->SetVisibility(bVisible
+			? ESlateVisibility::SelfHitTestInvisible
+			: ESlateVisibility::Collapsed);
+	}
+	if (bVisible)
+	{
+		// Start 1s into the loop (frame 30): frame 0 is near
+		// invisible, possession should read immediately, then
+		// the heartbeat loop carries on from there.
+		PossessionVeinTime = 1.0f;
+	}
 }
 
 void UNightmareHudWidget::ApplySnapshot(const FNightmareHudSnapshot& Snapshot)
@@ -936,6 +1038,40 @@ void UNightmareHudWidget::ShowAnnouncement(
 void UNightmareHudWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (bPossessionVeins)
+	{
+		PossessionVeinTime += InDeltaTime;
+		// Slow throbbing headache pulse, never a strobe.
+		const float Pulse = 0.72f + 0.28f * (0.5f + 0.5f
+			* FMath::Sin(PossessionVeinTime * 3.4f));
+		for (int32 i = 0; i < PossessionVeinBorders.Num(); ++i)
+		{
+			if (UBorder* Vein = PossessionVeinBorders[i])
+			{
+				Vein->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+				Vein->SetRenderOpacity(Pulse * (1.0f - 0.16f * i));
+			}
+		}
+		if (PossessionVeinImage)
+		{
+			PossessionVeinImage->SetVisibility(
+				ESlateVisibility::SelfHitTestInvisible);
+			// The sheet already throbs (heartbeat loop); keep
+			// the widget opacity at about half the former
+			// value (was 0.55 + 0.20 * Pulse) so the blood-red
+			// vignette stays a rim cue, not a view blocker.
+			PossessionVeinImage->SetRenderOpacity(
+				0.28f + 0.10f * Pulse);
+		}
+		if (PossessionVeinMID)
+		{
+			// 120 frames @30fps = 4s seamless loop.
+			const float Frame = FMath::Fmod(
+				FMath::FloorToFloat(PossessionVeinTime * 30.0f), 120.0f);
+			PossessionVeinMID->SetScalarParameterValue(
+				TEXT("Frame"), Frame);
+		}
+	}
 	// C fade logic: ease ledger/teammate/ammo/clock opacity toward the
 	// snapshot target; toast or announcement pins it back to full so
 	// transient information never arrives on a faded panel.

@@ -11,6 +11,8 @@
 #include "PhysicsEngine/BoxElem.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "Net/UnrealNetwork.h"
+#include "NightmareItemRoller.h"
+#include "NightmarePickupActor.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNightmareCrate, Log, All);
 
@@ -126,11 +128,17 @@ void ANightmareDestructibleCrate::ApplyCrateInit()
 		MeshComp->SetSimulatePhysics(true);
 		MeshComp->SetEnableGravity(true);
 		MeshComp->SetMassOverrideInKg(NAME_None, MassKg, true);
-		MeshComp->SetLinearDamping(MassKg >= 150.0f ? 0.04f : 0.02f);
-		MeshComp->SetAngularDamping(MassKg >= 150.0f ? 0.3f : 0.15f);
+		// Heavy tier (>=300kg, cart): high friction + damping so
+		// pushing is laborious but possible (2026-12-30 PIE:
+		// 180kg cart with 0.14 friction slid like a crate).
+		const bool bHeavy = MassKg >= 300.0f;
+		MeshComp->SetLinearDamping(bHeavy ? 0.35f : (MassKg >= 150.0f ? 0.04f : 0.02f));
+		MeshComp->SetAngularDamping(bHeavy ? 1.5f : (MassKg >= 150.0f ? 0.3f : 0.15f));
 		static UPhysicalMaterial* PropPhysMat = nullptr;
 		if (!PropPhysMat) { PropPhysMat = NewObject<UPhysicalMaterial>(); PropPhysMat->Friction = 0.14f; PropPhysMat->StaticFriction = 0.18f; PropPhysMat->Restitution = 0.02f; PropPhysMat->AddToRoot(); }
-		MeshComp->SetPhysMaterialOverride(PropPhysMat);
+		static UPhysicalMaterial* HeavyPhysMat = nullptr;
+		if (!HeavyPhysMat) { HeavyPhysMat = NewObject<UPhysicalMaterial>(); HeavyPhysMat->Friction = 0.8f; HeavyPhysMat->StaticFriction = 1.0f; HeavyPhysMat->Restitution = 0.0f; HeavyPhysMat->AddToRoot(); }
+		MeshComp->SetPhysMaterialOverride(bHeavy ? HeavyPhysMat : PropPhysMat);
 		MeshComp->BodyInstance.bStartAwake = true;
 		MeshComp->WakeRigidBody();
 	}
@@ -162,8 +170,9 @@ void ANightmareDestructibleCrate::BeginPlay()
 	MeshComp->SetSimulatePhysics(true);
 	MeshComp->SetEnableGravity(true);
 	MeshComp->SetMassOverrideInKg(NAME_None, MassKg, true);
-	MeshComp->SetLinearDamping(MassKg >= 150.0f ? 0.04f : 0.02f);
-	MeshComp->SetAngularDamping(MassKg >= 150.0f ? 0.3f : 0.15f);
+	const bool bHeavy = MassKg >= 300.0f;
+	MeshComp->SetLinearDamping(bHeavy ? 0.35f : (MassKg >= 150.0f ? 0.04f : 0.02f));
+	MeshComp->SetAngularDamping(bHeavy ? 1.5f : (MassKg >= 150.0f ? 0.3f : 0.15f));
 	MeshComp->WakeRigidBody();
 	UE_LOG(LogNightmareCrate, Display,
 		TEXT("CRATELOC pilot crate at %s health=%.0f simulating=%d"),
@@ -182,6 +191,18 @@ float ANightmareDestructibleCrate::ComputeImpactDamage(float ImpactSpeed)
 	return (ImpactSpeed - Threshold) * 0.08f;
 }
 
+bool ANightmareDestructibleCrate::EnsureSimulatingPhysics()
+{
+	if (!MeshComp) { return false; }
+	if (!MeshComp->IsSimulatingPhysics())
+	{
+		MeshComp->SetSimulatePhysics(true);
+		MeshComp->SetEnableGravity(true);
+	}
+	MeshComp->WakeRigidBody();
+	return MeshComp->IsSimulatingPhysics();
+}
+
 bool ANightmareDestructibleCrate::ApplyCrateDamage(float DamageAmount, const FVector& Impulse)
 {
 	if (GetWorld() && GetWorld()->GetNetMode() == NM_Client && !HasAuthority())
@@ -193,7 +214,7 @@ bool ANightmareDestructibleCrate::ApplyCrateDamage(float DamageAmount, const FVe
 		return false;
 	}
 	Health = FMath::Max(0.0f, Health - DamageAmount);
-	if (MeshComp && !Impulse.IsNearlyZero())
+	if (MeshComp && !Impulse.IsNearlyZero() && EnsureSimulatingPhysics())
 	{
 		MeshComp->AddImpulse(Impulse, NAME_None, true);
 	}
@@ -241,13 +262,32 @@ void ANightmareDestructibleCrate::BreakCrate(const FVector& Impulse)
 		return;
 	}
 	bBroken = true;
-	UE_LOG(LogNightmareCrate, Display,
-		TEXT("CRATEBREAK at %s"), *GetActorLocation().ToCompactString());
 	if (GetWorld() && GetWorld()->GetNetMode() != NM_Standalone)
 	{
 		MulticastBreakFX(FVector_NetQuantize(Impulse));
 	}
-	SpawnDebris(Impulse);
+	LastDebrisCount = SpawnDebris(Impulse);
+	// Chest loot (2026-12-30): breaking a chest drops one
+	// rolled pickup at its spot, authority only.
+	if (HasAuthority() && Tags.Contains(TEXT("ChestProp")) && GetWorld())
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride =
+			ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		const FVector LootLoc = GetActorLocation() + FVector(0.0f, 0.0f, 60.0f);
+		if (ANightmarePickupActor* Pickup = GetWorld()->SpawnActor<ANightmarePickupActor>(
+			ANightmarePickupActor::StaticClass(), LootLoc, FRotator::ZeroRotator, Params))
+		{
+			UNightmareItemRoller* Roller = NewObject<UNightmareItemRoller>(this);
+			Pickup->SetItemDef(Roller->RollItemDef());
+			UE_LOG(LogNightmareCrate, Display, TEXT("CHESTLOOT dropped at %s"),
+				*LootLoc.ToCompactString());
+		}
+	}
+	UE_LOG(LogNightmareCrate, Display,
+		TEXT("CRATEBREAK tag=%s at %s mass=%.0f debris=%d"),
+		Tags.Num() ? *Tags[0].ToString() : TEXT("?"),
+		*GetActorLocation().ToCompactString(), MassKg, LastDebrisCount);
 	Destroy();
 }
 
@@ -256,34 +296,53 @@ void ANightmareDestructibleCrate::MulticastBreakFX_Implementation(FVector_NetQua
 	if (!HasAuthority() && !bBroken)
 	{
 		bBroken = true;
-		SpawnDebris(FVector(Impulse));
+		LastDebrisCount = SpawnDebris(FVector(Impulse));
 		SetActorHiddenInGame(true);
 		SetActorEnableCollision(false);
 	}
 }
 
-void ANightmareDestructibleCrate::SpawnDebris(const FVector& Impulse)
+float ANightmareDestructibleCrate::ComputeDebrisLengthScale(float LongestDimCm)
 {
+	return FMath::Clamp(LongestDimCm / 100.0f, 0.55f, 1.7f);
+}
 
+float ANightmareDestructibleCrate::ComputeDebrisMassKg(float PropMassKg)
+{
+	return FMath::Clamp(PropMassKg / 7.0f, 2.0f, 12.0f);
+}
+
+int32 ANightmareDestructibleCrate::SpawnDebris(const FVector& Impulse)
+{
+	int32 Spawned = 0;
 	UWorld* World = GetWorld();
 	if (World && MeshComp)
 	{
-		// Plank debris: scaled engine cubes wearing the crate
+		// Plank debris: scaled engine cubes wearing the prop
 		// material, physics-tossed, gone after a few seconds.
+		// Size/mass/spread scale with the prop so a medium prop
+		// (coffin 217cm/80kg) breaks into visibly larger, heavier
+		// planks than a crate, at the same ~7 piece count.
 		UStaticMesh* Cube = LoadObject<UStaticMesh>(
 			nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 		UMaterialInterface* Mat = MeshComp->GetMaterial(0);
-		const FVector Origin = GetActorLocation();
-		FRandomStream Rng(static_cast<int32>(Origin.X * 7.0f + Origin.Y * 13.0f));
+		FVector BoundsOrigin = GetActorLocation();
+		FVector BoundsExtent(30.0f, 30.0f, 30.0f);
+		GetActorBounds(false, BoundsOrigin, BoundsExtent);
+		const float LongestDim = FMath::Max3(
+			BoundsExtent.X, BoundsExtent.Y, BoundsExtent.Z) * 2.0f;
+		const float LengthScale = ComputeDebrisLengthScale(LongestDim);
+		const float DebrisMass = ComputeDebrisMassKg(MassKg);
+		FRandomStream Rng(static_cast<int32>(BoundsOrigin.X * 7.0f + BoundsOrigin.Y * 13.0f));
 		for (int32 i = 0; Cube && i < 7; ++i)
 		{
 			FActorSpawnParameters P;
 			P.SpawnCollisionHandlingOverride =
 				ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			const FVector At = Origin + FVector(
-				Rng.FRandRange(-30.0f, 30.0f),
-				Rng.FRandRange(-30.0f, 30.0f),
-				Rng.FRandRange(-10.0f, 35.0f));
+			const FVector At = BoundsOrigin + FVector(
+				Rng.FRandRange(-0.6f, 0.6f) * BoundsExtent.X,
+				Rng.FRandRange(-0.6f, 0.6f) * BoundsExtent.Y,
+				Rng.FRandRange(-0.3f, 0.6f) * BoundsExtent.Z);
 			AStaticMeshActor* Plank = World->SpawnActor<AStaticMeshActor>(
 				At, FRotator(Rng.FRandRange(0.0f, 180.0f),
 					Rng.FRandRange(0.0f, 180.0f), 0.0f), P);
@@ -291,6 +350,7 @@ void ANightmareDestructibleCrate::SpawnDebris(const FVector& Impulse)
 			{
 				continue;
 			}
+			Plank->Tags.Add(TEXT("CrateDebris"));
 			UStaticMeshComponent* C = Plank->GetStaticMeshComponent();
 			C->SetMobility(EComponentMobility::Movable);
 			C->SetStaticMesh(Cube);
@@ -299,22 +359,28 @@ void ANightmareDestructibleCrate::SpawnDebris(const FVector& Impulse)
 				C->SetMaterial(0, Mat);
 			}
 			Plank->SetActorScale3D(FVector(
-				Rng.FRandRange(0.55f, 0.95f), 0.16f, 0.05f));
+				LengthScale * Rng.FRandRange(0.6f, 1.0f), 0.18f, 0.05f));
 			C->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 			C->SetCollisionObjectType(ECC_WorldDynamic);
 			C->SetCollisionResponseToAllChannels(ECR_Block);
 			C->SetSimulatePhysics(true);
-			C->SetMassOverrideInKg(NAME_None, 2.0f, true);
+			C->SetMassOverrideInKg(NAME_None, DebrisMass, true);
 			const FVector Toss = Impulse.GetSafeNormal() * Rng.FRandRange(180.0f, 320.0f)
 				+ FVector(Rng.FRandRange(-90.0f, 90.0f),
 					Rng.FRandRange(-90.0f, 90.0f), Rng.FRandRange(160.0f, 300.0f));
-			C->AddImpulse(Toss, NAME_None, true);
+			if (C->IsSimulatingPhysics()) { C->AddImpulse(Toss, NAME_None, true); }
 			C->AddAngularImpulseInDegrees(FVector(
 				Rng.FRandRange(-240.0f, 240.0f),
 				Rng.FRandRange(-240.0f, 240.0f), 0.0f), NAME_None, true);
 			Plank->SetLifeSpan(5.0f);
+			++Spawned;
+			UE_LOG(LogNightmareCrate, Display,
+				TEXT("CRATEDEBRIS simulating=%d vel=%.1f lenScale=%.2f mass=%.1f"),
+				C->IsSimulatingPhysics() ? 1 : 0,
+				C->GetPhysicsLinearVelocity().Size(), LengthScale, DebrisMass);
 		}
 	}
+	return Spawned;
 }
 
 void ANightmareDestructibleCrate::AttachExtraMesh(UStaticMesh* Mesh,
@@ -349,7 +415,9 @@ void ANightmareDestructibleCrate::ApplyExtraMesh()
 
 float ANightmareDestructibleCrate::ComputeShoveDeltaV(float InMassKg)
 {
-	return FMath::Clamp(24000.0f / (FMath::Max(0.5f, InMassKg) + 25.0f), 95.0f, 320.0f);
+	// Floor lowered 95->45 (2026-12-30): 450kg cart shoves
+	// at ~50cm/s, laborious but movable; lighter props unchanged.
+	return FMath::Clamp(24000.0f / (FMath::Max(0.5f, InMassKg) + 25.0f), 45.0f, 320.0f);
 }
 
 float ANightmareDestructibleCrate::ApplyPlayerShove(const FVector& Direction)
@@ -358,12 +426,7 @@ float ANightmareDestructibleCrate::ApplyPlayerShove(const FVector& Direction)
 	FVector Dir = Direction; Dir.Z = 0.0f;
 	if (!Dir.Normalize()) { return 0.0f; }
 	const float DeltaV = ComputeShoveDeltaV(MassKg);
-	if (!MeshComp->IsSimulatingPhysics())
-	{
-		MeshComp->SetSimulatePhysics(true);
-		MeshComp->SetEnableGravity(true);
-	}
-	MeshComp->WakeRigidBody();
+	if (!EnsureSimulatingPhysics()) { return 0.0f; }
 	MeshComp->AddImpulse(Dir * MassKg * DeltaV, NAME_None, false);
 	UE_LOG(LogNightmareCrate, Display,
 		TEXT("PROPSHOVE tag=%s mass=%.0f deltaV=%.0f at %s simulating=%d"),

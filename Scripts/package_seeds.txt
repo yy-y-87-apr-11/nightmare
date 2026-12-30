@@ -2,6 +2,7 @@
 /Game/Art/Characters/post_apocalyptic_survivor/post-apocalyptic-survivor/StaticMeshes/post-apocalyptic-survivor.post-apocalyptic-survivor
 /Game/Art/Characters/realistic_zombie_man/realistic-zombie-man/StaticMeshes/realistic-zombie-man.realistic-zombie-man
 /Game/Art/Characters/survivor_suited/survivor_suited/SkeletalMeshes/
+/Game/UI/CreepingVeins/M_CreepingVeins.M_CreepingVeins
 /Game/Art/Decals/M_DecalBloodDrag.M_DecalBloodDrag
 /Game/Art/Decals/M_DecalBloodDrips.M_DecalBloodDrips
 /Game/Art/Decals/M_DecalBloodDryStain.M_DecalBloodDryStain

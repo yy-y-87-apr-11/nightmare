@@ -1,4 +1,4 @@
-# Nightmare — 進度與待辦總覽（2026-12-23）
+# Nightmare — 進度與待辦總覽（2026-12-31 里程碑 push）
 
 > 本檔是 docs/ 全部 idea／todo 的盤點彙整：已完成、已被取代、仍待辦、待使用者決策分開列。
 > 細節仍以各專門文件為準；本檔只做索引與現況對照，避免舊清單誤導。
@@ -70,6 +70,10 @@
 | `SETUP_PHASES.md` | 環境／編譯分段清單 | 歷史基建紀錄，階段 A–F 已走完 |
 | `REMOTE_UE_NODE.md`／`WINDOWS_AGENT_ACCOUNT.md` | 遠端節點／agent 帳號 | 仍有效，授權邊界以此為準 |
 | `UNREAL_MCP.md` | UnrealMCP 啟用 | MCP 只綁 127.0.0.1:55557；遠端使用需另議綁定／防火牆，未授權 |
+| `MVP_ACHIEVEMENTS_2026-12-28.md` | MVP 成果整理 | 2026-12-28 交付，場景/物件/玩家/敵軍/多人/UI/驗收 |
+| `COFFIN_DESTRUCTIBLE_2026-12-30.md` | 棺材破壞 | 已 merge 主線 |
+| `DESTRUCTIBLE_OBJECTS_2026-12-30.md` | 可破壞物件清單位置分級 | 已 merge 主線 |
+| `ART_PREPRODUCTION_TRACKING.txt`/`HUD_REDESIGN_BRIEF.md` | 美術/HUD 追蹤 | 基準仍有效 |
 
 ## 3. 仍待辦（彙整，依性質）
 
@@ -183,3 +187,22 @@
   - 補齊：背包 slot 狀態複製（OnRep 重建）、撿取/使用/換彈/翻滾 Server RPC＋toast/音效 Client RPC、彈匣與速度/跳躍/重力效果複製（client 套 movement 參數防 rubber-band）、pickup def/已撿/凍結複製＋touch 只在 host、敵人 stats/血量/凍結複製＋受擊 multicast、隊友 slot/凍結複製＋撿物提示 multicast、crate 初始狀態複製＋client 本機重複副本自刪＋破壞 multicast、lobby 真人數複製＋主選單等待狀態、中途加入安全生成（選單/結算期不生倖存者）、回主選單保留 session 當 lobby（決策待 PIE 確認）、IP 直連 fallback（僅 Steam 未運行/`-nosteam` 時可用，Steam 房仍主路線）、remote pawn HUD widget 每 tick 錯誤修復。
   - 驗證：Build 成功、Tests **216/217**（既知 Music 音量項；新增背包鏡像/彈匣/效果 3 項）、Acceptance **39/39**（單人+NPC 不退步）、本機雙實例（同 PC 兩程序 listen+client 連 127.0.0.1、`-nosteam` IpNetDriver）`Scripts/run_net_dual.ps1` **25/25 PASS**（join/生成/隊伍上限 4/物品敵人 crate 數一致 48=48/撿取使用 touch RPC/翻滾視覺/換彈/敵人血量/crate 破壞同步/client 離開補 NPC）。
   - 待驗（需使用者/朋友）：真雙機 Steam AppId 480 建房/搜房/加入/relay、正式 AppId 與商店、Overlay 邀請、host 斷線/踢人/超時、打包版雙機、真 1080p 多人手感 PIE。
+
+## 2026-12-30 觀察者判定（已處理）
+- [x] 三標示 HUD（左 GRAB/右 POSSESS/中下 BREAK）可互動亮起、互動震動；看著誰打誰優先級、高度寬容判定、冷卻不鎖打擊。
+
+## 玩法擴充記錄（2026-12-30，先記錄不要開工）
+- 人物動畫增加死亡倒地，倒地過程鎖住鏡頭漸遠，再進入觀察者模式。
+- [x] 射擊中心與路線：槍管 pitch 跟隨準星 ±38°。
+- [x] HUD 狀態全路徑修復（含附身敵人被擊倒清空體力/層數、三標示恢復）。
+
+
+## 10. 2026-12-28~31 里程碑（push 前整理）
+- [x] 敵人吃 debuff 疊層（Walk 5/Hover 4、攻擊+10/速度×1.04/體型×1.08 每層）、仇恨玩家優先、分離、環場路線、Low preset 發光可見、卡住脫困。
+- [x] 多人：房間列表/代碼加入/複製代碼、ESC 選單正規離開、steam_appid 打包修復（Shipping 缺 txt 為搜不到房根因候選，待朋友重測）、Development 診斷包（Shipping 無 log）。
+- [x] 觀察者介入：抓取定身（活人2s/上限5s、冷卻差異化）、揍物品3下、行為計分、附身敵軍（朝滑鼠方向飛、玩家血紅標記、淡血紅 vignette）、附身友軍完全等同玩家（只顯示「控制中」）、友軍跟隊/卡住傳送/穿牆標記、三標示 HUD 內移。
+- [x] 可破壞物件：木箱/木桶/棺材/寶箱（掉 loot）/椅子/扶手椅/撲克桌/餐桌/後院長椅，同一 ANightmareDestructibleCrate 類參數分級。牛車 450kg 重物級。
+- [x] 血量200定案、物品池40/開局12、UI版面定案。
+- 驗證基準：Tests 唯一失敗既知 Music 音量項；Acceptance 95~96/96（各批）。
+- 待辦：朋友重測搜房（重包 Development zip）、真雙機同步、換彈夾/蹲下動畫、死亡倒地鏡頭漸遠（已記錄未開工）、路障原型、debuff四提案、裝飾木桶一致化/牛車破壞、正式AppId、LFS補推、Restore-AgentSsh實跑、觀察者手骨美術（Human Hand Bones CC0已下載未套用）。
+- 排除公開repo：PAL二進位、Fab素材、captures/、子集字型（fresh clone重跑 package_cap_and_label.py 重建PAL、重建字型子集）。

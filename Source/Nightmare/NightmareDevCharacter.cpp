@@ -1,6 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "NightmareDevCharacter.h"
+#include "EngineUtils.h"
+#include "NightmareSpectatorPawn.h"
+#include "Net/UnrealNetwork.h"
 
 #include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
@@ -876,6 +879,34 @@ void ANightmareDevCharacter::AddMappingContext()
 	}
 }
 
+void ANightmareDevCharacter::RemoveMappingContext(APlayerController* PC)
+{
+	if (!PC || !MappingContext) { return; }
+	if (UEnhancedInputLocalPlayerSubsystem* Subsystem =
+			ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+	{
+		Subsystem->RemoveMappingContext(MappingContext);
+	}
+}
+
+bool ANightmareDevCharacter::IsInputMappingActive() const
+{
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC || !MappingContext) { return false; }
+	const UEnhancedInputLocalPlayerSubsystem* Subsystem =
+		ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer());
+	return Subsystem && Subsystem->HasMappingContext(MappingContext);
+}
+
+void ANightmareDevCharacter::UnPossessed()
+{
+	// Stale contexts consume keys for the next pawn (spectator
+	// priority-1 context ate WASD/mouse after companion
+	// possession, PIE 2026-12-29): always remove ours.
+	RemoveMappingContext(Cast<APlayerController>(GetController()));
+	Super::UnPossessed();
+}
+
 void ANightmareDevCharacter::SyncProjectileDefaultsFromBaselines()
 {
 	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
@@ -1317,6 +1348,15 @@ void ANightmareDevCharacter::EnsureStatusHudWidget()
 	StatusHudWidget->ApplySnapshot(UNightmareHudLayout::BuildSnapshot(BuildHudInput()));
 }
 
+void ANightmareDevCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(ANightmareDevCharacter, bPossessedBody);
+}
+bool ANightmareDevCharacter::IsPossessionVeinsVisible() const
+{
+	return StatusHudWidget && StatusHudWidget->IsPossessionVeinsVisible();
+}
 void ANightmareDevCharacter::RefreshStatusHud()
 {
 	EnsureStatusHudWidget();
@@ -1338,6 +1378,7 @@ void ANightmareDevCharacter::RefreshStatusHud()
 	}
 
 	StatusHudWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+	StatusHudWidget->SetPossessionVeinsVisible(bPossessedBody);
 	StatusHudWidget->ApplySnapshot(UNightmareHudLayout::BuildSnapshot(BuildHudInput()));
 }
 
@@ -1359,6 +1400,7 @@ void ANightmareDevCharacter::SetupPlayerInputComponent(UInputComponent* PlayerIn
 	}
 
 	EIC->BindAction(MoveAction, ETriggerEvent::Triggered, this, &ANightmareDevCharacter::Move);
+	EIC->BindAction(MoveAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::StruggleStarted);
 	EIC->BindAction(LookAction, ETriggerEvent::Triggered, this, &ANightmareDevCharacter::Look);
 	EIC->BindAction(JumpAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::StartJump);
 	EIC->BindAction(JumpAction, ETriggerEvent::Completed, this, &ANightmareDevCharacter::StopJump);
@@ -1871,5 +1913,16 @@ void ANightmareDevCharacter::ServerFireProjectile_Implementation(FVector_NetQuan
 	{
 		Projectile->ConfigureProjectile(Dir, ProjectileSpeed, ProjectileDamage,
 			ProjectileTrajectory, ProjectileHalfExtents);
+	}
+}
+
+void ANightmareDevCharacter::StruggleStarted() { ServerStruggle(); }
+void ANightmareDevCharacter::ServerStruggle_Implementation()
+{
+	// Observer grab: each directional press counts toward escape
+	// (3 presses cut 1s). Only matters while actually held.
+	for (TActorIterator<ANightmareSpectatorPawn> It(GetWorld()); It; ++It)
+	{
+		It->ServerStruggleInput();
 	}
 }

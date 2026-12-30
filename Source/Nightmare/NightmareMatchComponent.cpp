@@ -1,12 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "NightmareMatchComponent.h"
+#include "NightmareRoundTypes.h"
 #include "NightmareStaminaComponent.h"
 
 UNightmareMatchComponent::UNightmareMatchComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
-	SurviveDurationSeconds = 120.0f;
+	SurviveDurationSeconds = NightmareRound::SurviveDurationSeconds;
 	ElapsedSeconds = 0.0f;
 	MatchState = ENightmareMatchState::Playing;
 }

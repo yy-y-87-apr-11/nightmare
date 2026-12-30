@@ -5,19 +5,26 @@
 #include "NightmareEdgeSpawnLocator.h"
 #include "NightmareEnemyActor.h"
 #include "NightmareEnemyRoller.h"
+#include "NightmareSceneLayout.h"
 #include "NightmareSpawnScheduler.h"
 
 ANightmareEnemySpawner::ANightmareEnemySpawner()
 {
 	PrimaryActorTick.bCanEverTick = true;
-	PlayAreaHalfExtentX = 1400.0f;
-	PlayAreaHalfExtentY = 1400.0f;
-	EdgeBandWidth = 350.0f;
+	// Spawn intervals are seconds long and the scheduler accumulates
+	// DeltaSeconds, so 10 Hz ticking loses nothing but the per-frame
+	// dispatch + alive-count scan.
+	PrimaryActorTick.TickInterval = 0.1f;
+	// Edge band stays inside the western-town fence and south of the
+	// building interiors (origin set by the dev game mode).
+	PlayAreaHalfExtentX = NightmareSceneLayout::EnemyPlayHalfExtentX;
+	PlayAreaHalfExtentY = NightmareSceneLayout::EnemyPlayHalfExtentY;
+	EdgeBandWidth = NightmareSceneLayout::EnemyEdgeBandWidth;
 	SpawnHeight = 100.0f;
 	MinSpawnInterval = 12.0f;
 	MaxSpawnInterval = 20.0f;
 	MaxAliveEnemies = 4;
-	InitialSpawnCount = 2;
+	InitialSpawnCount = 3;
 	bSpawningEnabled = true;
 }
 
@@ -58,6 +65,22 @@ void ANightmareEnemySpawner::SyncLocatorFromProperties()
 void ANightmareEnemySpawner::SetSpawningEnabled(bool bEnabled)
 {
 	bSpawningEnabled = bEnabled;
+}
+
+void ANightmareEnemySpawner::ApplyRoundTuning(float InMinSpawnInterval, float InMaxSpawnInterval, int32 InMaxAliveEnemies)
+{
+	MinSpawnInterval = FMath::Max(0.0f, InMinSpawnInterval);
+	MaxSpawnInterval = FMath::Max(MinSpawnInterval, InMaxSpawnInterval);
+	MaxAliveEnemies = FMath::Max(0, InMaxAliveEnemies);
+	EnsureHelpers();
+	if (Scheduler)
+	{
+		Scheduler->SetIntervalRange(MinSpawnInterval, MaxSpawnInterval);
+		if (Scheduler->GetTimeUntilNextSpawn() > MaxSpawnInterval)
+		{
+			Scheduler->SetTimeUntilNextSpawn(MaxSpawnInterval);
+		}
+	}
 }
 
 void ANightmareEnemySpawner::ResetSpawnerSession()
@@ -162,6 +185,17 @@ int32 ANightmareEnemySpawner::SpawnEnemiesAtEdge(int32 Count)
 		{
 			++Spawned;
 		}
+	}
+	return Spawned;
+}
+
+int32 ANightmareEnemySpawner::SpawnSurgeBurst(int32 Count)
+{
+	const int32 Spawned = SpawnEnemiesAtEdge(FMath::Max(0, Count));
+	EnsureHelpers();
+	if (Scheduler && Scheduler->GetTimeUntilNextSpawn() > 1.0f)
+	{
+		Scheduler->SetTimeUntilNextSpawn(1.0f);
 	}
 	return Spawned;
 }

@@ -77,7 +77,7 @@ public:
 
 	/** Modal freeze (fail/won popup): stop moving and shooting. */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Companion")
-	void SetGameplayFrozen(bool bFrozen) { bGameplayFrozen = bFrozen; }
+	void SetGameplayFrozen(bool bFrozen);
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Companion")
 	bool IsGameplayFrozen() const { return bGameplayFrozen; }
@@ -115,9 +115,19 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Companion")
 	int32 GetShotsFired() const { return ShotsFired; }
+	// Public so acceptance verifies NPC targeting/fire vs possessed enemy.
+	ANightmareEnemyActor* FindNearestEnemy(float MaxRange) const;
+	void TryShootAt(ANightmareEnemyActor* Enemy);
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Companion")
 	UNightmareStaminaComponent* GetStamina() const { return Stamina; }
+	/** Observer possession (PIE 2026-12-29): drive speed feeds the
+	 * locomotion clip (offset drive leaves CMC velocity at zero,
+	 * so the body read as frozen), and pickup/use runs from the
+	 * possession tick since the AI tick early-outs while frozen. */
+	void SetPossessedDriveSpeed(float SpeedCmPerSec) { PossessedDriveSpeed = SpeedCmPerSec; }
+	float GetPossessedDriveSpeed() const { return PossessedDriveSpeed; }
+	void TickPossessedPickup(float DeltaSeconds);
 	/** Overhead English label + local HUD toast (spectator HUD when
 	 *  the local player is dead). Public for capture proof. */
 	void AnnounceItemAction(const TCHAR* VerbEn, const TCHAR* VerbZh,
@@ -198,6 +208,9 @@ public:
 		float ShootRange = 1600.0f);
 
 	static const TCHAR* BehaviorName(ENightmareCompanionBehavior Behavior);
+	/** Stuck escalation (pure): repeated stuck, or stuck high above
+	 * ground (roof / building interior), teleports back to the team. */
+	static bool ShouldStuckRecover(int32 ConsecutiveStuck, float HeightAboveGround);
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Companion")
 	FString GetCurrentBehaviorName() const { return BehaviorName(CurrentBehavior); }
@@ -239,6 +252,7 @@ private:
 	float ActionLabelTimeRemaining = 0.0f;
 	FString LastActionLabelText;
 	float JumpCooldown = 0.0f;
+	float PossessedDriveSpeed = 0.0f;
 	float BoundsRecoveryCooldown = 0.0f;
 	int32 BoundsRecoveries = 0;
 	// Moving-time accumulator for periodic traversal jumps (seek/flee):
@@ -277,12 +291,12 @@ private:
 	float DetourSide = 1.0f;
 	TWeakObjectPtr<ANightmarePickupActor> SeekPickup;
 	int32 SeekStuckCount = 0;
+	int32 ConsecutiveStuckCount = 0;
+	float LastStuckTime = -100.0f;
 	TWeakObjectPtr<ANightmarePickupActor> BlacklistedPickup;
 	float BlacklistUntilTime = 0.0f;
 
 	APawn* ResolveLeader();
-	ANightmareEnemyActor* FindNearestEnemy(float MaxRange) const;
-	void TryShootAt(ANightmareEnemyActor* Enemy);
 	void UpdateSkeletalAnimation();
 	void DiscardDebuffItems();
 	void TryCollectNearbyPickups();
@@ -300,4 +314,6 @@ private:
 	 * the leader formation point (ground-snapped, velocity cleared).
 	 * Returns true when recovery fired; caller skips the rest of Tick. */
 	bool TryBoundsRecovery();
+	/** Teleport to ground near leader / another companion / spawn. */
+	void RecoverToTeam(const TCHAR* Reason);
 };

@@ -28,8 +28,13 @@ FNightmareCameraViewPose FNightmareCameraViewPose::Compute(
 		Pose.SocketOffset.Y = -ThirdPersonSocketOffset.Y;
 	}
 	Pose.bHideOwnerMesh = false;
-	Pose.bOrientRotationToMovement = true;
-	Pose.bUseControllerRotationYaw = false;
+	// Always face the mouse/camera aim direction, never the WASD
+	// movement direction (2026-12-23): strafing/backpedalling while
+	// the body turned toward movement put the torso across the
+	// bullet path. Same facing contract as FirstPerson above; only
+	// the camera arm/offset/mesh visibility differ between views.
+	Pose.bOrientRotationToMovement = false;
+	Pose.bUseControllerRotationYaw = true;
 	Pose.bDoCollisionTest = true;
 	return Pose;
 }

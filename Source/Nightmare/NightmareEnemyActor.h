@@ -47,6 +47,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
 	bool IsGameplayFrozen() const { return bGameplayFrozen; }
 
+	/** Observer possession drive (PIE 2026-12-29): AI stays frozen
+	 * but animation must keep updating from the observer's drive
+	 * speed -- frozen tick + bPauseAnims read as a statue. */
+	void SetPossessedDrive(bool bDriven);
+	void SetPossessedDriveSpeed(float SpeedCmPerSec) { PossessedDriveSpeed = SpeedCmPerSec; }
+	bool IsPossessedDrive() const { return bPossessedDrive; }
+	float GetPossessedDriveSpeed() const { return PossessedDriveSpeed; }
+
 	/** U9.8: enemy toast/debug text only while the player's Test Mode HUD is on. */
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
 	bool IsDebugTextEnabled() const;
@@ -205,6 +213,10 @@ public:
 	float GetEffectiveMoveSpeedPublic() const { return GetEffectiveMoveSpeed(); }
 	/** Acceptance/capture: force the next seek decision to succeed. */
 	void ForceDebuffSeekDecision() { bForceDebuffSeek = true; DebuffDecisionTimer = 0.0f; }
+	/** Observer-possessed growth (PIE 2026-12-29): the possessed body
+	 *  is gameplay-frozen so UpdateDebuffSeeking never eats; this lets
+	 *  the driver eat a red pickup at its feet for one stack. */
+	bool TryEatDebuffPickupAtFeet();
 
 	// --- Aggro priority + separation (2026-12-28 PIE: cluster under
 	// water tower, attention stolen by corners/wander) ---
@@ -247,6 +259,8 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_GameplayFrozen, Category = "Nightmare|Enemy")
 	bool bGameplayFrozen;
+	bool bPossessedDrive = false;
+	float PossessedDriveSpeed = 0.0f;
 
 	// Replicated: rolled speed/attack drive the client visual scale;
 	// clients previously kept constructor defaults for every enemy.

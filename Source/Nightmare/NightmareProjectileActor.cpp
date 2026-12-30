@@ -255,9 +255,10 @@ FVector ANightmareProjectileActor::TickFlight(float DeltaSeconds)
 			}
 			if (const ANightmareEnemyActor* Enemy = Cast<ANightmareEnemyActor>(HitActor))
 			{
-				if (Enemy->IsDespawned() || Enemy->IsGameplayFrozen())
+				if (Enemy->IsDespawned()
+					|| (Enemy->IsGameplayFrozen() && !Enemy->IsPossessedDrive()))
 				{
-					continue; // Pass through frozen/despawned enemies.
+					continue; // Pass through frozen (not possessed) enemies.
 				}
 			}
 			if (!BestHit || Hit.Time < BestHit->Time)

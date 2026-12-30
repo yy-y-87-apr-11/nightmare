@@ -308,6 +308,11 @@ void UNightmareWeaponComponent::SetAimDirection(const FVector& Direction)
 	}
 }
 
+float UNightmareWeaponComponent::ComputeBarrelPitch(float AimPitchDegrees)
+{
+	return FMath::Clamp(FRotator::NormalizeAxis(AimPitchDegrees), -38.0f, 38.0f);
+}
+
 FVector UNightmareWeaponComponent::ComputeRecoilOffset(float SecondsSinceShot)
 {
 	// Kick back/up fast, recover over ~0.22s (bolt-action cadence).
@@ -399,12 +404,22 @@ void UNightmareWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		// + root-lock + blend-snapshot stack caused head vibration
 		// and camera lag in PIE). Targets are constant relative to
 		// the capsule, so loop seams cannot move the hands.
-		AimRot.Pitch = 0.0f; // barrel level; camera pitch must not bury it
+		// Barrel pitch follows the crosshair aim (clamped): forcing
+		// pitch 0 kept the rifle level while the converged projectile
+		// flew at camera pitch, so at any up/down angle the visible
+		// barrel route and the shot route disagreed with the centre
+		// crosshair. Clamp keeps the stock out of the shoulder/ground.
+		if (RollAlpha < 0.0f)
+		{
+			AimRot.Pitch = ComputeBarrelPitch(AimRot.Pitch);
+		}
 		const FVector Fwd = AimRot.Vector();
 		const FVector Right = FRotationMatrix(AimRot).GetUnitAxis(EAxis::Y);
-		const FVector Up = FVector::UpVector;
+		// Pitched up-axis so grip/support IK points ride the barrel
+		// axis; shoulder height (AxisBase) stays world-up anchored.
+		const FVector Up = FRotationMatrix(AimRot).GetUnitAxis(EAxis::Z);
 		const FVector ActorLoc = GetOwner()->GetActorLocation();
-		const FVector AxisBase = ActorLoc + Right * 16.0f + Up * 58.0f;
+		const FVector AxisBase = ActorLoc + Right * 16.0f + FVector::UpVector * 58.0f;
 		const FVector Recoil = ComputeRecoilOffset(RecoilTime);
 		FVector Loc;
 		if (BodyMeshRef && RollAlpha < 0.0f)

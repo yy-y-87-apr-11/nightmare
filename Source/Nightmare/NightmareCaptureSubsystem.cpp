@@ -22,6 +22,7 @@
 #include "NightmareWeaponComponent.h"
 #include "NightmareDevCharacter.h"
 #include "NightmareEnemyActor.h"
+#include "NightmareSpectatorPawn.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "EngineUtils.h"
 #include "Engine/Engine.h"
@@ -31,6 +32,7 @@
 #include "NightmareFlowPlayerController.h"
 #include "NightmareFailPopupWidget.h"
 #include "NightmareMultiplayerMenuWidget.h"
+#include "NightmarePauseMenuWidget.h"
 #include "NightmareMainMenuWidget.h"
 #include "NightmareDestructibleCrate.h"
 #include "Blueprint/UserWidget.h"
@@ -235,6 +237,14 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	bNoFog = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOFOG")) == TEXT("1");
 	bHudShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_HUD")) == TEXT("1");
 	bSpectatorShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_SPECTATOR")) == TEXT("1");
+	bPossessShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_POSSESS")) == TEXT("1");
+	bGrabFeedbackShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_GRAB_FEEDBACK")) == TEXT("1");
+	if (bGrabFeedbackShot) { bPossessShot = true; }
+	bPossessEnemyShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_POSSESS_ENEMY")) == TEXT("1");
+	if (bPossessEnemyShot) { bPossessShot = true; }
+	bPunchFeedbackShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PUNCH_FEEDBACK")) == TEXT("1");
+	if (bPunchFeedbackShot) { bSpectatorShot = true; }
+	if (bPossessShot) { bSpectatorShot = true; }
 	if (bSpectatorShot) { bHudShot = true; }
 	bMenuShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_MENU")) == TEXT("1");
 	bSettlementShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_SETTLEMENT")) == TEXT("1");
@@ -246,6 +256,8 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	bStrafeShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_STRAFE")) == TEXT("1");
 	bPerfShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PERF")) == TEXT("1");
 	bCrateShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_CRATES")) == TEXT("1");
+	bCoffinBreakShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_COFFIN_BREAK")) == TEXT("1");
+	bFurnitureBreakShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_FURNITURE_BREAK")) == TEXT("1");
 	bPropShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PROPS")) == TEXT("1");
 	const FString RollOffsetText = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_ROLL_OFFSET"));
 	if (!RollOffsetText.IsEmpty())
@@ -1012,6 +1024,159 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 		}
 		return;
 	}
+	if (bFurnitureBreakShot && GetWorld())
+	{
+		// Chest destructible sequence (2026-12-30): lying chest
+		// before -> two 50dmg projectile hits -> debris after.
+		// Capture-only light via CaptureSceneToFile (labelled in
+		// log); not gameplay lighting.
+		auto FurniturePath = [this](const TCHAR* Suffix) {
+			FString Path = CapturePath;
+			Path.RemoveFromEnd(TEXT(".png"));
+			return Path + Suffix + TEXT(".png");
+		};
+		CaptureLocation = FVector(1120.0f, 380.0f, 860.0f);
+		CaptureRotation = FRotator(-28.0f, 90.0f, 0.0f);
+		// Pre-spawn the capture-only light a beat before the
+		// first shot: same-frame light renders dark (props
+		// sequence, 2026-12-26; first chest run confirmed).
+		static bool bChestLightReady = false;
+		if (!bChestLightReady && Elapsed >= CaptureDelay - 0.6f
+			&& FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOLIGHT")) != TEXT("1"))
+		{
+			bChestLightReady = true;
+			SpawnCaptureOnlyLight(GetWorld(), CaptureLocation);
+		}
+		if (CrateStage == 0 && Elapsed >= CaptureDelay)
+		{
+			ANightmareDestructibleCrate* Chest = nullptr;
+			float BestD = MAX_FLT;
+			for (TActorIterator<ANightmareDestructibleCrate> It(GetWorld()); It; ++It)
+			{
+				if (!It->ActorHasTag(TEXT("ChestProp"))) { continue; }
+				const float D = FVector::Dist2D(It->GetActorLocation(),
+					FVector(1120.0f, 835.0f, 0.0f));
+				if (D < BestD) { BestD = D; Chest = *It; }
+			}
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("FURNITURECAP before chest=%s hp=%.0f/%.0f mass=%.0f captureLight=%s"),
+				Chest ? *Chest->GetActorLocation().ToCompactString() : TEXT("MISSING"),
+				Chest ? Chest->GetHealth() : 0.0f,
+				Chest ? Chest->GetMaxHealth() : 0.0f,
+				Chest ? Chest->GetMassKg() : 0.0f,
+				FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOLIGHT")) == TEXT("1")
+					? TEXT("off-gameplay") : TEXT("capture-only"));
+			// Warmup render first: the first SceneCapture of the
+			// run renders near-black (lighting/exposure not yet
+			// updated), the second is representative.
+			CaptureSceneToFile(FurniturePath(TEXT("_0_warmup")));
+			CaptureSceneToFile(FurniturePath(TEXT("_1_before")));
+			if (Chest)
+			{
+				const bool bFirst = Chest->ApplyCrateDamage(50.0f, FVector(0.0f, 420.0f, 60.0f));
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("FURNITURECAP hit1 broke=%d hp=%.0f"), bFirst ? 1 : 0, Chest->GetHealth());
+				const bool bSecond = Chest->ApplyCrateDamage(50.0f, FVector(0.0f, 420.0f, 60.0f));
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("FURNITURECAP hit2 broke=%d hp=%.0f"), bSecond ? 1 : 0, Chest->GetHealth());
+				const bool bThird = Chest->ApplyCrateDamage(50.0f, FVector(0.0f, 420.0f, 60.0f));
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("FURNITURECAP hit3 broke=%d"), bThird ? 1 : 0);
+			}
+			CrateStage = 1;
+			CrateStageAt = Elapsed + 0.9f;
+		}
+		else if (CrateStage == 1 && Elapsed >= CrateStageAt)
+		{
+			int32 Debris = 0;
+			for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+			{
+				if (It->ActorHasTag(TEXT("CrateDebris"))) { ++Debris; }
+			}
+			CaptureSceneToFile(FurniturePath(TEXT("_2_broken")));
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("FURNITURECAP sequence done debris=%d"), Debris);
+			bActive = false;
+			UKismetSystemLibrary::QuitGame(GetWorld(), nullptr,
+				EQuitPreference::Quit, false);
+		}
+		return;
+	}
+	if (bCoffinBreakShot && GetWorld())
+	{
+		// Coffin destructible sequence (2026-12-30): lying coffin
+		// before -> two 50dmg projectile hits -> debris after.
+		// Capture-only light via CaptureSceneToFile (labelled in
+		// log); not gameplay lighting.
+		auto CoffinPath = [this](const TCHAR* Suffix) {
+			FString Path = CapturePath;
+			Path.RemoveFromEnd(TEXT(".png"));
+			return Path + Suffix + TEXT(".png");
+		};
+		CaptureLocation = FVector(-1320.0f, 1850.0f, 460.0f);
+		CaptureRotation = FRotator(-30.0f, 180.0f, 0.0f);
+		// Pre-spawn the capture-only light a beat before the
+		// first shot: same-frame light renders dark (props
+		// sequence, 2026-12-26; first coffin run confirmed).
+		static bool bCoffinLightReady = false;
+		if (!bCoffinLightReady && Elapsed >= CaptureDelay - 0.6f
+			&& FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOLIGHT")) != TEXT("1"))
+		{
+			bCoffinLightReady = true;
+			SpawnCaptureOnlyLight(GetWorld(), CaptureLocation);
+		}
+		if (CrateStage == 0 && Elapsed >= CaptureDelay)
+		{
+			ANightmareDestructibleCrate* Coffin = nullptr;
+			float BestD = MAX_FLT;
+			for (TActorIterator<ANightmareDestructibleCrate> It(GetWorld()); It; ++It)
+			{
+				if (!It->ActorHasTag(TEXT("CoffinProp"))) { continue; }
+				const float D = FVector::Dist2D(It->GetActorLocation(),
+					FVector(-1750.0f, 1850.0f, 0.0f));
+				if (D < BestD) { BestD = D; Coffin = *It; }
+			}
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("COFFINCAP before coffin=%s hp=%.0f/%.0f mass=%.0f captureLight=%s"),
+				Coffin ? *Coffin->GetActorLocation().ToCompactString() : TEXT("MISSING"),
+				Coffin ? Coffin->GetHealth() : 0.0f,
+				Coffin ? Coffin->GetMaxHealth() : 0.0f,
+				Coffin ? Coffin->GetMassKg() : 0.0f,
+				FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOLIGHT")) == TEXT("1")
+					? TEXT("off-gameplay") : TEXT("capture-only"));
+			// Warmup render first: the first SceneCapture of the
+			// run renders near-black (lighting/exposure not yet
+			// updated), the second is representative.
+			CaptureSceneToFile(CoffinPath(TEXT("_0_warmup")));
+			CaptureSceneToFile(CoffinPath(TEXT("_1_before")));
+			if (Coffin)
+			{
+				const bool bFirst = Coffin->ApplyCrateDamage(50.0f, FVector(-420.0f, 0.0f, 60.0f));
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("COFFINCAP hit1 broke=%d hp=%.0f"), bFirst ? 1 : 0, Coffin->GetHealth());
+				const bool bSecond = Coffin->ApplyCrateDamage(50.0f, FVector(-420.0f, 0.0f, 60.0f));
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("COFFINCAP hit2 broke=%d"), bSecond ? 1 : 0);
+			}
+			CrateStage = 1;
+			CrateStageAt = Elapsed + 0.9f;
+		}
+		else if (CrateStage == 1 && Elapsed >= CrateStageAt)
+		{
+			int32 Debris = 0;
+			for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+			{
+				if (It->ActorHasTag(TEXT("CrateDebris"))) { ++Debris; }
+			}
+			CaptureSceneToFile(CoffinPath(TEXT("_2_broken")));
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("COFFINCAP sequence done debris=%d"), Debris);
+			bActive = false;
+			UKismetSystemLibrary::QuitGame(GetWorld(), nullptr,
+				EQuitPreference::Quit, false);
+		}
+		return;
+	}
 	if (bCrateShot && GetWorld())
 	{
 		// Pilot crate sequence: before -> impulse push -> break.
@@ -1157,6 +1322,22 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 					Mp->AddToViewport(210);
 					Mp->InjectFakeRoomsForCapture(); // labelled fake rows, layout only
 					UE_LOG(LogNightmareCapture, Display, TEXT("MENUCAP multiplayer menu shown"));
+				}
+			}
+		}
+		if (bMenuShot && FPlatformMisc::GetEnvironmentVariable(
+				TEXT("NIGHTMARE_CAPTURE_PAUSE_MENU")) == TEXT("1")
+			&& !bSettlementSetup && Elapsed >= 1.0f && GetWorld())
+		{
+			bSettlementSetup = true;
+			if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+			{
+				UNightmarePauseMenuWidget* Pause = CreateWidget<UNightmarePauseMenuWidget>(
+					PC, UNightmarePauseMenuWidget::StaticClass());
+				if (Pause)
+				{
+					Pause->AddToViewport(300);
+					UE_LOG(LogNightmareCapture, Display, TEXT("MENUCAP pause menu shown"));
 				}
 			}
 		}
@@ -1761,11 +1942,11 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 				FlowGM->SetCompanionCount(bSpectatorShot ? 1 : 3);
 				FlowGM->StartGameplay(PC);
 				bHudSetup = true;
-				HudShotAt = Elapsed + (bSpectatorShot ? 4.0f : 2.0f);
+				HudShotAt = Elapsed + (bPossessShot ? 10.0f : (bSpectatorShot ? 4.0f : 2.0f));
 			}
 			return;
 		}
-		if (bHudSetup && bSpectatorShot && !bHudShotRequested && Elapsed >= HudShotAt - 1.2f)
+		if (bHudSetup && bSpectatorShot && !bHudShotRequested && Elapsed >= HudShotAt - (bPossessShot ? 7.0f : 1.2f))
 		{
 			// Kill the player; companion stays topped up so the round
 			// must continue in spectator instead of settling.
@@ -1833,6 +2014,124 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 			}
 			bHudShotRequested = true;
 			return;
+		}
+		if (bPossessShot && bHudShotRequested && !bPossessGrabStarted
+			&& Elapsed >= HudShotAt - (bGrabFeedbackShot ? 1.6f : 5.0f))
+		{
+			// Possession proof: spectator grabs the companion and
+			// channels possession (3s), screenshot after HUD swap.
+			bPossessGrabStarted = true;
+			APlayerController* PC = HudWorld->GetFirstPlayerController();
+			ANightmareSpectatorPawn* Spec = PC
+				? Cast<ANightmareSpectatorPawn>(PC->GetPawn()) : nullptr;
+			AActor* Target = nullptr;
+			if (bPossessEnemyShot)
+			{
+				// Enemy veins proof (PIE 2026-12-30): pin a Hover
+				// enemy in front of the spectator, companions frozen
+				// far away so nothing shoots the borrowed body.
+				for (TActorIterator<ANightmareCompanionActor> It(HudWorld); It; ++It)
+				{
+					It->SetActorLocation(FVector(2500.0f, -1700.0f, It->GetActorLocation().Z));
+				}
+				for (TActorIterator<ANightmareEnemyActor> It(HudWorld); It; ++It)
+				{
+					if (It->IsDespawned()) { continue; }
+					if (!Target)
+					{
+						Target = *It;
+						It->SetLocomotionType(ENightmareEnemyLocomotionType::Hover);
+						It->SetActorLocation(FVector(120.0f, -1000.0f, 450.0f));
+					}
+					else
+					{
+						It->SetGameplayFrozen(true);
+						It->SetActorLocation(FVector(-2500.0f, -1700.0f, It->GetActorLocation().Z));
+					}
+				}
+			}
+			else
+			{
+				for (TActorIterator<ANightmareCompanionActor> It(HudWorld); It; ++It)
+				{
+					Target = *It;
+					break;
+				}
+			}
+			if (Spec && Target)
+			{
+				FVector TL = Target->GetActorLocation();
+				Spec->SetActorLocation(FVector(TL.X - 250.0f, TL.Y, TL.Z + 150.0f));
+				PC->SetControlRotation(FRotator(-15.0f, 0.0f, 0.0f));
+				Spec->ServerSetGrabHeld(true);
+				Spec->ServerSetPossessHeld(true);
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("POSSESSCAP grab+possess started"));
+			}
+			else
+			{
+				UE_LOG(LogNightmareCapture, Warning,
+					TEXT("POSSESSCAP no spectator/target spec=%d target=%d"),
+					Spec ? 1 : 0, Target ? 1 : 0);
+			}
+		}
+		if (bPunchFeedbackShot && bHudShotRequested && PunchCaptureStage < 3
+			&& Elapsed >= HudShotAt - (PunchCaptureStage == 0 ? 1.0f
+				: (PunchCaptureStage == 1 ? 0.55f : 0.25f)))
+		{
+			// Punch sequence proof: stage 0 teleports high above the
+			// nearest pickup (raw 3D >550cm, the old punch rule's
+			// dead zone), stage 1 logs BREAK availability lit at
+			// that height then punches, stage 2 punches again;
+			// screenshot during the second hit's shake/flash window
+			// with the BREAK [2/3] count lit bottom-centre.
+			APlayerController* PC = HudWorld->GetFirstPlayerController();
+			ANightmareSpectatorPawn* Spec = PC
+				? Cast<ANightmareSpectatorPawn>(PC->GetPawn()) : nullptr;
+			ANightmarePickupActor* Pickup = nullptr;
+			float BestD = 1.0e9f;
+			for (TActorIterator<ANightmarePickupActor> It(HudWorld); It; ++It)
+			{
+				if (It->IsCollected()) { continue; }
+				const float D = Spec
+					? FVector::Dist(Spec->GetActorLocation(), It->GetActorLocation()) : 0.0f;
+				if (D < BestD) { BestD = D; Pickup = *It; }
+			}
+			if (Spec && Pickup)
+			{
+				const FVector PL = Pickup->GetActorLocation();
+				if (PunchCaptureStage == 0)
+				{
+					// Isolate the item: characters far away so the
+					// shot proves BREAK lighting, not priority
+					// (priority is unit-tested in Observer spec).
+					for (TActorIterator<ANightmareCompanionActor> It(HudWorld); It; ++It)
+					{
+						It->SetActorLocation(FVector(2500.0f, -1700.0f, It->GetActorLocation().Z));
+					}
+					for (TActorIterator<ANightmareEnemyActor> It(HudWorld); It; ++It)
+					{
+						It->SetGameplayFrozen(true);
+						It->SetActorLocation(FVector(-2500.0f, -1700.0f, It->GetActorLocation().Z));
+					}
+					// 260cm horizontal + 520cm up: raw 3D 581cm.
+					Spec->SetActorLocation(FVector(PL.X - 260.0f, PL.Y, PL.Z + 520.0f));
+					PC->SetControlRotation(FRotator(-52.0f, 0.0f, 0.0f));
+					UE_LOG(LogNightmareCapture, Display,
+						TEXT("PUNCHCAP positioned high above pickup rawDist=%.0f"),
+						FVector::Dist(Spec->GetActorLocation(), PL));
+				}
+				else
+				{
+					UE_LOG(LogNightmareCapture, Display,
+						TEXT("PUNCHCAP punch %d breakAvailable=%d grabAvailable=%d pickupHitsBefore=%d"),
+						PunchCaptureStage, Spec->IsPunchAvailableForHud() ? 1 : 0,
+						Spec->IsGrabAvailableForHud() ? 1 : 0,
+						Pickup->GetObserverPunchHits());
+					Spec->ServerSetGrabHeld(true);
+				}
+			}
+			++PunchCaptureStage;
 		}
 		if (bSpectatorShot && bHudShotRequested && !bSpectatorToastShown
 			&& Elapsed >= HudShotAt - 0.6f)

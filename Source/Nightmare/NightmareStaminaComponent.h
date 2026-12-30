@@ -23,7 +23,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Stamina")
 	void ResetStamina();
 
-	/** Applies a signed delta, clamps to [0, MaxStamina], and updates depleted state. */
+	/**
+	 * Applies a signed delta, clamps to [0, MaxStamina], and updates
+	 * depleted state. Once depleted the value latches at 0 (heals do
+	 * not revive) until ResetStamina.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Stamina")
 	float ApplyDelta(float Delta);
 
@@ -49,22 +53,33 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Stamina")
 	void SetStaminaDrainPerSecond(float NewDrainPerSecond);
 
+	/** Round-phase curve multiplier on the base drain (default 1). */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Stamina")
+	void SetDrainMultiplier(float NewMultiplier);
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|Stamina")
+	float GetDrainMultiplier() const { return DrainMultiplier; }
+
 	UPROPERTY(BlueprintAssignable, Category = "Nightmare|Stamina")
 	FNightmareStaminaDepletedSignature OnStaminaDepleted;
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Nightmare|Stamina", meta = (ClampMin = "0.0"))
 	float MaxStamina;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Stamina")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Nightmare|Stamina")
 	float CurrentStamina;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Nightmare|Stamina", meta = (ClampMin = "0.0"))
 	float StaminaDrainPerSecond;
 
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Stamina")
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Stamina", meta = (ClampMin = "0.0"))
+	float DrainMultiplier;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Nightmare|Stamina")
 	bool bIsDepleted;
 
 private:

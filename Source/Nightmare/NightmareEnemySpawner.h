@@ -32,6 +32,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|EnemySpawn")
 	int32 SpawnInitialEnemies();
 
+	/**
+	 * Horde surge burst: spawn up to Count enemies at the edge right
+	 * now (alive cap still applies) and pull the next scheduled spawn
+	 * to within 1s so pressure keeps building after the wave instead
+	 * of pausing for a full interval. Returns how many spawned.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|EnemySpawn")
+	int32 SpawnSurgeBurst(int32 Count);
+
 	/** Freeze/unfreeze already-spawned enemies (used while the fail popup is modal). */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|EnemySpawn")
 	void SetAliveEnemiesFrozen(bool bFrozen);
@@ -44,6 +53,24 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|EnemySpawn")
 	void SetSpawningEnabled(bool bEnabled);
+
+	/**
+	 * Round-phase curve entry point: retunes the spawn interval range and
+	 * alive cap live. A pending countdown longer than the new max interval
+	 * is clamped so pressure rises immediately instead of after one stale
+	 * long wait; it is never lengthened.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|EnemySpawn")
+	void ApplyRoundTuning(float InMinSpawnInterval, float InMaxSpawnInterval, int32 InMaxAliveEnemies);
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|EnemySpawn")
+	float GetMinSpawnInterval() const { return MinSpawnInterval; }
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|EnemySpawn")
+	float GetMaxSpawnInterval() const { return MaxSpawnInterval; }
+
+	UFUNCTION(BlueprintPure, Category = "Nightmare|EnemySpawn")
+	int32 GetMaxAliveEnemies() const { return MaxAliveEnemies; }
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|EnemySpawn")
 	bool IsSpawningEnabled() const { return bSpawningEnabled; }

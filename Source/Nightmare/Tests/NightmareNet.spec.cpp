@@ -35,6 +35,19 @@ void FNightmareNetSpec::Define()
 		It("requested 0 stays 0", [this]()
 		{ TestEqual(TEXT("0"), ANightmareFlowGameMode::EffectiveCompanionCount(0, 1), 0); });
 	});
+	Describe("NPC refill on logout (alive leave only, 2026-12-28)", [this]()
+	{
+		It("alive leave mid-round refills", [this]()
+		{ TestTrue(TEXT("alive"), ANightmareFlowGameMode::ShouldRefillCompanionOnLogout(true, false, 1, 2)); });
+		It("dead spectator leave does not refill", [this]()
+		{ TestFalse(TEXT("dead"), ANightmareFlowGameMode::ShouldRefillCompanionOnLogout(true, true, 1, 2)); });
+		It("last human leaving does not refill", [this]()
+		{ TestFalse(TEXT("last"), ANightmareFlowGameMode::ShouldRefillCompanionOnLogout(true, false, 0, 3)); });
+		It("full team does not refill", [this]()
+		{ TestFalse(TEXT("full"), ANightmareFlowGameMode::ShouldRefillCompanionOnLogout(true, false, 2, 2)); });
+		It("menu phase does not refill", [this]()
+		{ TestFalse(TEXT("menu"), ANightmareFlowGameMode::ShouldRefillCompanionOnLogout(false, false, 1, 2)); });
+	});
 	Describe("Room keyword filter (widened search, local filter)", [this]()
 	{
 		It("empty filter matches all Nightmare rooms", [this]()

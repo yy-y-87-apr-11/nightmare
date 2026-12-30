@@ -1,0 +1,13 @@
+// Nightmare Gothic batch probe: proves ZBrush 2022 launched with this
+// file as its argument auto-runs top-level ZScript in the SSH session,
+// writes a marker into the agent clone, then closes without saving.
+// No dialogs, no Note, no writes outside the agent clone Exports folder.
+[VarDef, gProbeText, ""]
+[If, 1,
+	[VarSet, gProbeText, [StrMerge, "GOTHIC_BATCH_PROBE ok version=", [ZBrushInfo, 0]]]
+	[MemCreate, NightmareGothicProbe, 256, 32]
+	[MemWriteString, NightmareGothicProbe, gProbeText, 0]
+	[MemSaveToFile, NightmareGothicProbe, "D:/DDD/agent/nightmare/ThirdParty/ZBrushGothic/Exports/batch_probe.txt", 1]
+	[MemDelete, NightmareGothicProbe]
+	[IKeyPress, 78, [IPress, Close]]
+]

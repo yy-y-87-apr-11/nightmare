@@ -33,6 +33,33 @@ void FNightmareCrateSpec::Define()
 			TestTrue(TEXT("broken flag"), Crate->IsBroken());
 			TestFalse(TEXT("no double break"), Crate->ApplyCrateDamage(50.0f, FVector::ZeroVector));
 		});
+
+		It("coffin-class medium prop: 100hp/80kg, two hits break, debris sized up", [this]()
+		{
+			ANightmareDestructibleCrate* Coffin =
+				NewObject<ANightmareDestructibleCrate>(GetTransientPackage());
+			Coffin->InitCrate(nullptr, 1.0f, 100.0f, 80.0f, TEXT("CoffinProp"));
+			TestEqual(TEXT("coffin max health"), Coffin->GetMaxHealth(), 100.0f);
+			TestEqual(TEXT("coffin mass"), Coffin->GetMassKg(), 80.0f);
+			TestFalse(TEXT("first 50dmg hit"), Coffin->ApplyCrateDamage(50.0f, FVector::ZeroVector));
+			TestEqual(TEXT("health after first"), Coffin->GetHealth(), 50.0f);
+			TestTrue(TEXT("second 50dmg hit breaks"), Coffin->ApplyCrateDamage(50.0f, FVector::ZeroVector));
+			TestTrue(TEXT("broken flag"), Coffin->IsBroken());
+			// Medium-prop grading vs crate: longer/heavier debris,
+			// shove delta-v between crate (fast) and cart (slow).
+			TestTrue(TEXT("coffin debris longer than crate"),
+				ANightmareDestructibleCrate::ComputeDebrisLengthScale(217.0f)
+					> ANightmareDestructibleCrate::ComputeDebrisLengthScale(90.0f));
+			TestTrue(TEXT("coffin debris heavier than crate"),
+				ANightmareDestructibleCrate::ComputeDebrisMassKg(80.0f)
+					> ANightmareDestructibleCrate::ComputeDebrisMassKg(6.0f));
+			const float CoffinShove = ANightmareDestructibleCrate::ComputeShoveDeltaV(80.0f);
+			TestTrue(TEXT("coffin shove between crate and cart"),
+				CoffinShove < ANightmareDestructibleCrate::ComputeShoveDeltaV(6.0f)
+					&& CoffinShove > ANightmareDestructibleCrate::ComputeShoveDeltaV(450.0f));
+			const float CartShove = ANightmareDestructibleCrate::ComputeShoveDeltaV(450.0f);
+			TestTrue(TEXT("cart shove laborious but movable 45-60"), CartShove >= 45.0f && CartShove <= 60.0f);
+		});
 	});
 }
 

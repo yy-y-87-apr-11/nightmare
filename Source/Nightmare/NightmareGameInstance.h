@@ -15,4 +15,9 @@ class NIGHTMARE_API UNightmareGameInstance : public UGameInstance
 public:
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Flow")
 	void QuitNightmare();
+
+	/** One-line notice shown on the main menu after a forced return
+	 *  (e.g. host left). Survives the ClientTravel back to the menu
+	 *  world; cleared once displayed. */
+	FString PendingMenuNotice;
 };

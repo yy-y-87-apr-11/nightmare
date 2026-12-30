@@ -8,6 +8,7 @@
 #include "NightmareHudWidget.generated.h"
 
 class UBorder;
+class UImage;
 class UProgressBar;
 class UTextBlock;
 class UVerticalBox;
@@ -34,6 +35,18 @@ public:
 	void ShowToast(const FString& Text, const FLinearColor& Color);
 	/** Centre hitmarker flash when a projectile hits an enemy. */
 	void ShowHitmarker();
+	/** Possession blood-red vignette (head-splitting borrowed
+	 * body): Creeping Veins flipbook with the vein strokes
+	 * stripped out (Scripts/make_possession_vignette_sheet.py),
+	 * vignette only, rendered at about half the former opacity
+	 * so it does not fight the view; heartbeat pulse retained.
+	 * Falls back to layered red borders when the material is
+	 * missing. Shown while possessing an NPC companion or an
+	 * enemy. */
+	void SetPossessionVeinsVisible(bool bVisible);
+	bool IsPossessionVeinsVisible() const { return bPossessionVeins; }
+	/** True when the Creeping Veins flipbook built (vs border fallback). */
+	bool IsPossessionVeinRemixActive() const { return bPossessionVeinRemix; }
 
 	/**
 	 * Phase-entry announcement: large centred title + phase/remaining
@@ -79,6 +92,12 @@ protected:
 	TObjectPtr<UTextBlock> AnnouncementSubtitleText;
 	UPROPERTY()
 	TObjectPtr<UBorder> AnnouncementEdgeBorder;
+	TArray<TObjectPtr<UBorder>> PossessionVeinBorders;
+	TObjectPtr<UImage> PossessionVeinImage;
+	TObjectPtr<class UMaterialInstanceDynamic> PossessionVeinMID;
+	bool bPossessionVeinRemix = false;
+	bool bPossessionVeins = false;
+	float PossessionVeinTime = 0.0f;
 	float AnnouncementTimeRemaining = 0.0f;
 	float AnnouncementDuration = 0.0f;
 	FLinearColor AnnouncementColor = FLinearColor::White;

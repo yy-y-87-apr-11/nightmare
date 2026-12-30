@@ -233,10 +233,12 @@ float ScoreForStats(const FNightmareRoundStats& Stats)
 			/ static_cast<float>(Stats.TotalTeammates), 0.0f, 1.0f)
 		: 1.0f;
 
-	return SurvivalFraction * 40.0f
+	const float ObserverBonus = FMath::Clamp(Stats.ObserverScore, 0.0f, 15.0f);
+	return FMath::Clamp(SurvivalFraction * 40.0f
 		+ KillFraction * 25.0f
 		+ PickupFraction * 20.0f
-		+ AliveFraction * 15.0f;
+		+ AliveFraction * 15.0f
+		+ ObserverBonus, 0.0f, 100.0f);
 }
 
 ENightmareRoundGrade GradeForStats(const FNightmareRoundStats& Stats)

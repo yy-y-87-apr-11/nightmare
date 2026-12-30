@@ -11,7 +11,11 @@
 #include "NightmareGameInstance.h"
 #include "NightmareMainMenuWidget.h"
 #include "NightmareMultiplayerMenuWidget.h"
+#include "NightmarePauseMenuWidget.h"
+#include "InputCoreTypes.h"
+#include "TimerManager.h"
 #include "NightmareSpectatorHudWidget.h"
+#include "NightmareSpectatorPawn.h"
 #include "NightmareHudWidget.h"
 #include "NightmareHudLayout.h"
 #include "NightmareInventoryComponent.h"
@@ -73,6 +77,17 @@ void ANightmareFlowPlayerController::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
+	// ESC menu: available while playing and while spectating (dead
+	// players were trapped with no exit, friend feedback 2026-12-28).
+	// Poll only while closed; while open the widget owns ESC so one
+	// press cannot both open and close.
+	if (IsLocalController() && !bPauseMenuVisible && !bMainMenuVisible
+		&& !bFailPopupVisible && LastSyncedPhase == ENightmareFlowPhase::Playing
+		&& WasInputKeyJustPressed(EKeys::Escape))
+	{
+		OpenPauseMenu();
+	}
+
 	if (IsLocalController() && !HasAuthority())
 	{
 		if (const ANightmareGameState* GS = GetWorld() ? GetWorld()->GetGameState<ANightmareGameState>() : nullptr)
@@ -99,6 +114,13 @@ void ANightmareFlowPlayerController::Tick(float DeltaSeconds)
 		{
 			LobbyText = FString::Printf(TEXT("房間真人 %d/4 — 按「開始遊戲」全員進入"), Humans);
 		}
+		if (LobbyText.IsEmpty())
+		{
+			if (UNightmareGameInstance* GI = GetGameInstance<UNightmareGameInstance>())
+			{
+				LobbyText = GI->PendingMenuNotice;
+			}
+		}
 		MainMenuWidget->SetLobbyStatusText(LobbyText);
 		// Host waits on this menu after hosting; surface the room
 		// code + copy button here so copying needs no page switch.
@@ -123,10 +145,9 @@ void ANightmareFlowPlayerController::Tick(float DeltaSeconds)
 	{
 		TryDetectMatchFailed();
 	}
-	if (bSpectating)
+	if (IsLocalController() && LastSyncedPhase == ENightmareFlowPhase::Playing)
 	{
-		RefreshSpectatorHud();
-		RefreshSpectatorStatusHud();
+		ReconcileSpectatorHudState();
 	}
 
 	if (bFailPopupVisible && FailPopupState && FailPopupState->IsOpen())
@@ -489,6 +510,12 @@ void ANightmareFlowPlayerController::ClientEnterSpectator_Implementation()
 	EnsureSpectatorHudWidget();
 	if (SpectatorHudWidget)
 	{
+		// Every entry into observer (first death, possessed enemy
+		// death, possessed companion body death) starts from the
+		// plain grab/possess/break menu: no stale 控制中 title,
+		// possessed detail, channel or sign feedback (PIE
+		// 2026-12-30 HUD state bug).
+		SpectatorHudWidget->ResetObserverState();
 		if (!SpectatorHudWidget->IsInViewport())
 		{
 			SpectatorHudWidget->AddToViewport(90);
@@ -496,9 +523,73 @@ void ANightmareFlowPlayerController::ClientEnterSpectator_Implementation()
 		SpectatorHudWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 	EnsureSpectatorStatusHudWidget();
+	if (SpectatorStatusHudWidget)
+	{
+		SpectatorStatusHudWidget->SetPossessionVeinsVisible(false);
+	}
 	RefreshSpectatorHud();
 	RefreshSpectatorStatusHud();
-	UE_LOG(LogTemp, Display, TEXT("SPECTATOR hud shown"));
+	UE_LOG(LogTemp, Display, TEXT("SPECTATOR hud shown title=%s signs=%d"),
+		SpectatorHudWidget ? *SpectatorHudWidget->GetTitleTextForHud() : TEXT("-"),
+		(SpectatorHudWidget && SpectatorHudWidget->AreSignsVisibleForHud()) ? 1 : 0);
+}
+
+void ANightmareFlowPlayerController::ClientEnterPossessedBody_Implementation()
+{
+	if (!IsLocalController()) { return; }
+	// Still eliminated/spectating underneath, but the borrowed
+	// body owns the full player HUD. Only the top 控制中 banner
+	// (same as possessed enemy) stays over it; signs/markers hide
+	// via possession state (PIE 2026-12-30).
+	bSpectating = true;
+	EnsureSpectatorHudWidget();
+	if (SpectatorHudWidget)
+	{
+		SpectatorHudWidget->ResetObserverState();
+		SpectatorHudWidget->SetPossessionState(true, TEXT("隊友"));
+		if (!SpectatorHudWidget->IsInViewport())
+		{
+			SpectatorHudWidget->AddToViewport(90);
+		}
+		SpectatorHudWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+	}
+	if (SpectatorStatusHudWidget)
+	{
+		SpectatorStatusHudWidget->SetPossessionVeinsVisible(false);
+		SpectatorStatusHudWidget->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	SetUiInputMode(false);
+	UE_LOG(LogTemp, Display, TEXT("SPECTATOR possessed body hud (title only, body HUD owns screen)"));
+}
+
+void ANightmareFlowPlayerController::ReconcileSpectatorHudState()
+{
+	if (!IsLocalController()) { return; }
+	APawn* CurrentPawn = GetPawn();
+	const bool bInSpectatorPawn = Cast<ANightmareSpectatorPawn>(CurrentPawn) != nullptr;
+	const ANightmareDevCharacter* Body = Cast<ANightmareDevCharacter>(CurrentPawn);
+	const bool bInPossessedBody = Body && Body->IsPossessedBody();
+	if (bInSpectatorPawn || bInPossessedBody)
+	{
+		if (!bSpectating)
+		{
+			// Pawn truth wins over a lost/stale flag (e.g. phase
+			// sync cleared it): re-enter observer HUD cleanly.
+			ClientEnterSpectator_Implementation();
+			return;
+		}
+		RefreshSpectatorHud();
+		RefreshSpectatorStatusHud();
+		return;
+	}
+	if (bSpectating && Body)
+	{
+		// Living survivor again (round restart / respawn): observer
+		// HUD must not linger over the player HUD.
+		bSpectating = false;
+		if (SpectatorHudWidget) { SpectatorHudWidget->ResetObserverState(); }
+		HideSpectatorHud();
+	}
 }
 
 void ANightmareFlowPlayerController::EnsureSpectatorHudWidget()
@@ -528,43 +619,190 @@ bool ANightmareFlowPlayerController::IsSpectatorHudVisible() const
 		&& SpectatorHudWidget->GetVisibility() != ESlateVisibility::Collapsed;
 }
 
+bool ANightmareFlowPlayerController::IsPossessionHudShown() const
+{
+	return SpectatorHudWidget && SpectatorHudWidget->IsPossessionHudShown();
+}
+
+FString ANightmareFlowPlayerController::GetSpectatorTitleForHud() const
+{
+	return SpectatorHudWidget ? SpectatorHudWidget->GetTitleTextForHud() : FString();
+}
+
+FString ANightmareFlowPlayerController::GetSpectatorStatusForHud() const
+{
+	return SpectatorHudWidget ? SpectatorHudWidget->GetStatusTextForHud() : FString();
+}
+
+bool ANightmareFlowPlayerController::AreObserverSignsVisible() const
+{
+	return IsSpectatorHudVisible() && SpectatorHudWidget
+		&& SpectatorHudWidget->AreSignsVisibleForHud();
+}
+
+bool ANightmareFlowPlayerController::IsPossessionVeinsVisible() const
+{
+	if (const ANightmareDevCharacter* Body = Cast<ANightmareDevCharacter>(GetPawn()))
+	{
+		if (Body->IsPossessedBody()) { return Body->IsPossessionVeinsVisible(); }
+	}
+	return SpectatorStatusHudWidget
+		&& SpectatorStatusHudWidget->IsInViewport()
+		&& SpectatorStatusHudWidget->GetVisibility() != ESlateVisibility::Collapsed
+		&& SpectatorStatusHudWidget->IsPossessionVeinsVisible();
+}
+
+int32 ANightmareFlowPlayerController::GetSpectatorMarkerCount() const
+{
+	return SpectatorHudWidget ? SpectatorHudWidget->GetVisibleMarkerCount() : 0;
+}
+
+bool ANightmareFlowPlayerController::TestObserverSignStates()
+{
+	if (!SpectatorHudWidget) { return false; }
+	// Dim: nothing in range.
+	SpectatorHudWidget->SetSignAvailability(false, false);
+	SpectatorHudWidget->SetGrabFeedback(false, 0.0f, 0.0f, false);
+	SpectatorHudWidget->SetPunchFeedback(0, false);
+	const bool bDim = SpectatorHudWidget->GetGrabSignState() == 0
+		&& SpectatorHudWidget->GetPossessSignState() == 0
+		&& SpectatorHudWidget->GetBreakSignState() == 0;
+	// Lit: grab + break targets in range.
+	SpectatorHudWidget->SetSignAvailability(true, true);
+	const bool bLit = SpectatorHudWidget->GetGrabSignState() == 1
+		&& SpectatorHudWidget->GetBreakSignState() == 1;
+	// Active: grabbing + channeling possess + punch landed.
+	SpectatorHudWidget->SetGrabFeedback(true, 0.5f, 0.8f, true);
+	SpectatorHudWidget->SetPunchFeedback(2, true);
+	const bool bActive = SpectatorHudWidget->GetGrabSignState() == 2
+		&& SpectatorHudWidget->GetPossessSignState() == 2
+		&& SpectatorHudWidget->GetBreakSignState() == 2;
+	UE_LOG(LogTemp, Display,
+		TEXT("OBSERVER_ACCEPT sign_states dim=%d lit=%d active=%d"),
+		bDim ? 1 : 0, bLit ? 1 : 0, bActive ? 1 : 0);
+	// Restore live state next RefreshSpectatorHud tick.
+	SpectatorHudWidget->SetGrabFeedback(false, 0.0f, 0.0f, false);
+	SpectatorHudWidget->SetPunchFeedback(0, false);
+	SpectatorHudWidget->SetSignAvailability(false, false);
+	return bDim && bLit && bActive;
+}
+
+void ANightmareFlowPlayerController::ApplyObserverSignCaptureState(const FString& State)
+{
+	if (!SpectatorHudWidget) { return; }
+	if (State == TEXT("lit"))
+	{
+		SpectatorHudWidget->SetSignAvailability(true, true);
+		SpectatorHudWidget->SetGrabFeedback(false, 0.0f, 0.0f, false);
+		SpectatorHudWidget->SetPunchFeedback(0, false);
+	}
+	else if (State == TEXT("active"))
+	{
+		SpectatorHudWidget->SetSignAvailability(false, false);
+		SpectatorHudWidget->SetGrabFeedback(true, 0.52f, 0.8f, true);
+		SpectatorHudWidget->SetPunchFeedback(2, true);
+	}
+	else
+	{
+		SpectatorHudWidget->SetSignAvailability(false, false);
+		SpectatorHudWidget->SetGrabFeedback(false, 0.0f, 0.0f, false);
+		SpectatorHudWidget->SetPunchFeedback(0, false);
+	}
+	UE_LOG(LogTemp, Display, TEXT("OBSERVER_SIGN_CAPTURE state=%s grab=%d possess=%d break=%d"),
+		*State, SpectatorHudWidget->GetGrabSignState(),
+		SpectatorHudWidget->GetPossessSignState(),
+		SpectatorHudWidget->GetBreakSignState());
+}
+
 void ANightmareFlowPlayerController::RefreshSpectatorHud()
 {
 	if (!SpectatorHudWidget || !IsLocalController() || !GetWorld())
 	{
 		return;
 	}
-	// Living teammates from this client's view: AI companions plus
-	// other humans still in a survivor pawn.
-	int32 AliveTeammates = 0;
-	for (TActorIterator<ANightmareCompanionActor> It(GetWorld()); It; ++It)
+	// Possessing an NPC companion = full player body with its own
+	// complete HUD (+ red veins); only the top 控制中 banner stays
+	// (same as possessed enemy), signs/markers hide until the
+	// borrowed body dies (PIE 2026-12-30).
+	if (const ANightmareDevCharacter* Body = Cast<ANightmareDevCharacter>(GetPawn()))
 	{
-		if (!It->IsHumanControlled()
-			&& !(It->GetStamina() && It->GetStamina()->IsDepleted()))
+		if (Body->IsPossessedBody())
 		{
-			++AliveTeammates;
+			// Title only: the body HUD already shows stamina etc.,
+			// no duplicate detail line (PIE 2026-12-30).
+			SpectatorHudWidget->SetPossessionState(true, FString());
+			if (!SpectatorHudWidget->IsInViewport())
+			{
+				SpectatorHudWidget->AddToViewport(90);
+			}
+			SpectatorHudWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+			if (SpectatorStatusHudWidget)
+			{
+				SpectatorStatusHudWidget->SetPossessionVeinsVisible(false);
+				SpectatorStatusHudWidget->SetVisibility(ESlateVisibility::Collapsed);
+			}
+			return;
 		}
 	}
-	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	// PIE 2026-12-30: after enemy possession ended back in observer
+	// mode the HUD stayed gone. Never trust a stale viewport state:
+	// re-add both observer widgets whenever spectating refreshes.
+	if (!SpectatorHudWidget->IsInViewport())
 	{
-		const APlayerController* Other = It->Get();
-		if (Other && Other != this && Cast<ANightmareDevCharacter>(Other->GetPawn()))
+		SpectatorHudWidget->AddToViewport(90);
+	}
+	SpectatorHudWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+	const FString SignCaptureState =
+		FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_SIGN_STATE"));
+	if (!SignCaptureState.IsEmpty())
+	{
+		ApplyObserverSignCaptureState(SignCaptureState);
+	}
+	// Observer title only; teammate count / countdown detail line
+	// removed as redundant with clock + teammate list (PIE 2026-12-31).
+	SpectatorHudWidget->SetStatusText(FString());
+	// Possession HUD swap (PIE 2026-12-29).
+	if (const ANightmareSpectatorPawn* Spec = Cast<ANightmareSpectatorPawn>(GetPawn()))
+	{
+		if (Spec->IsPossessingForHud())
 		{
-			++AliveTeammates;
+			const bool bEnemy = Spec->GetPossessedKindForHud()
+				== NightmareObserver::ETargetKind::Enemy;
+			// Detail line carries state only; controls are taught
+			// by the HUD itself, no WASD/觸碰物品 text (2026-12-30).
+			SpectatorHudWidget->SetPossessionState(true, bEnemy
+				? FString::Printf(
+					TEXT("敵人 | 體力 %.0f/%.0f | x%d"),
+					Spec->GetPossessedHealthForHud(),
+					Spec->GetPossessedMaxHealthForHud(),
+					Spec->GetPossessedStacksForHud())
+				: FString(), // ally: title only, body HUD shows state
+				// Possessed enemy keeps survivor markers up so the
+				// players can be found at all (PIE 2026-12-30).
+				bEnemy);
+		}
+		else
+		{
+			SpectatorHudWidget->SetPossessionState(false, FString());
+		}
+		if (SignCaptureState.IsEmpty())
+		{
+			SpectatorHudWidget->SetGrabFeedback(
+				Spec->IsGrabbingForHud(), Spec->GetPossessChannel01ForHud(),
+				Spec->GetHoldRemaining01ForHud(), Spec->CanPossessHeldForHud());
+			SpectatorHudWidget->SetPunchFeedback(
+				Spec->GetPunchHitsForHud(), Spec->IsPunchFeedbackActiveForHud());
+			SpectatorHudWidget->SetSignAvailability(
+				Spec->IsGrabAvailableForHud(), Spec->IsPunchAvailableForHud());
 		}
 	}
-	float Elapsed = 0.0f;
-	if (const ANightmareGameState* GS = GetWorld()->GetGameState<ANightmareGameState>())
+	else if (SpectatorHudWidget->IsPossessionHudShown())
 	{
-		Elapsed = GS->ElapsedSeconds;
+		// Pawn is neither spectator nor possessed body (transition
+		// frame): never leave the 控制中 banner behind.
+		SpectatorHudWidget->ResetObserverState();
 	}
-	else if (const ANightmareFlowGameMode* GM = GetWorld()->GetAuthGameMode<ANightmareFlowGameMode>())
-	{
-		Elapsed = GM->GetRoundElapsedSeconds();
-	}
-	SpectatorHudWidget->SetStatusText(FString::Printf(
-		TEXT("隊友存活 %d | 剩餘 %s"), AliveTeammates,
-		*NightmareRound::FormatCountdown(Elapsed)));
+	SpectatorHudWidget->UpdateAllyMarkers(SpectatorHudWidget->GetCachedGeometry().GetLocalSize());
 }
 void ANightmareFlowPlayerController::EnsureSpectatorStatusHudWidget()
 {
@@ -622,6 +860,22 @@ void ANightmareFlowPlayerController::RefreshSpectatorStatusHud()
 	if (!bSpectating || !IsLocalController() || !GetWorld())
 	{
 		return;
+	}
+	// Possessed companion body has its own full HUD; the spectator
+	// status HUD must stay collapsed instead of re-showing itself
+	// every tick after RefreshSpectatorHud hid it (duplicate
+	// clock/teammate rows, stale state on body death).
+	if (const ANightmareDevCharacter* Body = Cast<ANightmareDevCharacter>(GetPawn()))
+	{
+		if (Body->IsPossessedBody())
+		{
+			if (SpectatorStatusHudWidget)
+			{
+				SpectatorStatusHudWidget->SetPossessionVeinsVisible(false);
+				SpectatorStatusHudWidget->SetVisibility(ESlateVisibility::Collapsed);
+			}
+			return;
+		}
 	}
 	EnsureSpectatorStatusHudWidget();
 	if (!SpectatorStatusHudWidget)
@@ -701,7 +955,18 @@ void ANightmareFlowPlayerController::RefreshSpectatorStatusHud()
 			}
 		}
 	}
+	if (!SpectatorStatusHudWidget->IsInViewport())
+	{
+		SpectatorStatusHudWidget->AddToViewport(50);
+	}
 	SpectatorStatusHudWidget->SetVisibility(ESlateVisibility::HitTestInvisible);
+	// Blood veins while controlling an enemy too (PIE 2026-12-30:
+	// companion body had them, enemy drive did not). Same remix
+	// patches on the spectator status HUD; off again in observer.
+	const ANightmareSpectatorPawn* Spec = Cast<ANightmareSpectatorPawn>(GetPawn());
+	const bool bEnemyPossessed = Spec && Spec->IsPossessingForHud()
+		&& Spec->GetPossessedKindForHud() == NightmareObserver::ETargetKind::Enemy;
+	SpectatorStatusHudWidget->SetPossessionVeinsVisible(bEnemyPossessed);
 	SpectatorStatusHudWidget->ApplySnapshot(UNightmareHudLayout::BuildSnapshot(Input));
 }
 
@@ -710,6 +975,10 @@ void ANightmareFlowPlayerController::SyncUiToPhase(ENightmareFlowPhase Phase)
 	LastSyncedPhase = Phase;
 	bHasSyncedPhase = true;
 	if (!IsLocalController()) { return; }
+	if (Phase != ENightmareFlowPhase::Playing)
+	{
+		ClosePauseMenu();
+	}
 	switch (Phase)
 	{
 	case ENightmareFlowPhase::MainMenu:
@@ -719,10 +988,22 @@ void ANightmareFlowPlayerController::SyncUiToPhase(ENightmareFlowPhase Phase)
 		EnterMainMenuState();
 		break;
 	case ENightmareFlowPhase::Playing:
-		bSpectating = false;
-		HideSpectatorHud();
+	{
+		// A phase re-sync mid-round must not clear spectating while
+		// the pawn is still the observer / a possessed body: that
+		// froze the HUD in whatever state it last showed.
+		const bool bObserverPawn = Cast<ANightmareSpectatorPawn>(GetPawn()) != nullptr
+			|| (Cast<ANightmareDevCharacter>(GetPawn())
+				&& Cast<ANightmareDevCharacter>(GetPawn())->IsPossessedBody());
+		if (!bObserverPawn)
+		{
+			bSpectating = false;
+			if (SpectatorHudWidget) { SpectatorHudWidget->ResetObserverState(); }
+			HideSpectatorHud();
+		}
 		HideFailPopup();
 		ExitMainMenuState();
+	}
 		if (MultiplayerWidget) { MultiplayerWidget->SetVisibility(ESlateVisibility::Collapsed); }
 		break;
 	case ENightmareFlowPhase::FailedPopup:
@@ -755,6 +1036,166 @@ void ANightmareFlowPlayerController::HandleMultiplayerBackClicked()
 {
 	if (MultiplayerWidget) { MultiplayerWidget->SetVisibility(ESlateVisibility::Collapsed); }
 	EnterMainMenuState();
+}
+
+// --- ESC menu + proper leave (user 2026-12-28) ---
+void ANightmareFlowPlayerController::EnsurePauseMenuWidget()
+{
+	if (PauseMenuWidget || !IsLocalController()) { return; }
+	PauseMenuWidget = CreateWidget<UNightmarePauseMenuWidget>(
+		this, UNightmarePauseMenuWidget::StaticClass());
+	if (PauseMenuWidget)
+	{
+		PauseMenuWidget->OnContinueClicked.AddDynamic(
+			this, &ANightmareFlowPlayerController::HandlePauseContinueClicked);
+		PauseMenuWidget->OnLeaveConfirmed.AddDynamic(
+			this, &ANightmareFlowPlayerController::HandlePauseLeaveConfirmed);
+		PauseMenuWidget->OnQuitClicked.AddDynamic(
+			this, &ANightmareFlowPlayerController::HandlePauseQuitClicked);
+	}
+}
+
+void ANightmareFlowPlayerController::TogglePauseMenu()
+{
+	if (bPauseMenuVisible) { ClosePauseMenu(); } else { OpenPauseMenu(); }
+}
+
+void ANightmareFlowPlayerController::OpenPauseMenu()
+{
+	if (!IsLocalController() || bPauseMenuVisible) { return; }
+	EnsurePauseMenuWidget();
+	if (!PauseMenuWidget) { return; }
+	PauseMenuWidget->ResetToActions();
+	if (!PauseMenuWidget->IsInViewport()) { PauseMenuWidget->AddToViewport(300); }
+	PauseMenuWidget->SetVisibility(ESlateVisibility::Visible);
+	PauseMenuWidget->SetKeyboardFocus();
+	bPauseMenuVisible = true;
+	SetUiInputMode(true);
+	if (APawn* ControlledPawn = GetPawn()) { ControlledPawn->DisableInput(this); }
+	// Standalone truly pauses; a listen-server host must not freeze
+	// the party, so multiplayer keeps simulating behind the menu.
+	if (GetWorld() && GetWorld()->GetNetMode() == NM_Standalone)
+	{
+		SetPause(true);
+	}
+	UE_LOG(LogTemp, Display, TEXT("PAUSEMENU open spectating=%d"), bSpectating ? 1 : 0);
+}
+
+void ANightmareFlowPlayerController::ClosePauseMenu()
+{
+	if (PauseMenuWidget)
+	{
+		PauseMenuWidget->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	const bool bWasVisible = bPauseMenuVisible;
+	bPauseMenuVisible = false;
+	if (!bWasVisible) { return; }
+	if (GetWorld() && GetWorld()->GetNetMode() == NM_Standalone)
+	{
+		SetPause(false);
+	}
+	if (!bMainMenuVisible && !bFailPopupVisible)
+	{
+		SetUiInputMode(false);
+		if (APawn* ControlledPawn = GetPawn()) { ControlledPawn->EnableInput(this); }
+	}
+	UE_LOG(LogTemp, Display, TEXT("PAUSEMENU close"));
+}
+
+void ANightmareFlowPlayerController::HandlePauseContinueClicked()
+{
+	ClosePauseMenu();
+}
+
+void ANightmareFlowPlayerController::DestroySessionIfAny()
+{
+	if (UGameInstance* GI = GetGameInstance())
+	{
+		if (UNightmareOnlineSessionSubsystem* Net =
+			GI->GetSubsystem<UNightmareOnlineSessionSubsystem>())
+		{
+			if (Net->IsInSession()) { Net->LeaveRoom(); }
+		}
+	}
+}
+
+void ANightmareFlowPlayerController::NotifyClientsHostLeaving(const FString& Reason)
+{
+	if (!GetWorld()) { return; }
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		if (ANightmareFlowPlayerController* Other =
+			Cast<ANightmareFlowPlayerController>(It->Get()))
+		{
+			if (!Other->IsLocalController())
+			{
+				Other->ClientReturnToMenuWithReason(Reason);
+			}
+		}
+	}
+}
+
+void ANightmareFlowPlayerController::ClientReturnToMenuWithReason_Implementation(
+	const FString& Reason)
+{
+	if (!IsLocalController()) { return; }
+	if (UNightmareGameInstance* GI = GetGameInstance<UNightmareGameInstance>())
+	{
+		GI->PendingMenuNotice = Reason;
+	}
+	UE_LOG(LogTemp, Display, TEXT("NET host leaving, return to menu: %s"), *Reason);
+	DestroySessionIfAny();
+	ClientTravel(TEXT("/Game/Map/L_Dev"), ETravelType::TRAVEL_Absolute);
+}
+
+void ANightmareFlowPlayerController::LeaveToMainMenuProperly()
+{
+	ClosePauseMenu();
+	const ENetMode NetMode = GetWorld() ? GetWorld()->GetNetMode() : NM_Standalone;
+	if (NetMode == NM_Client)
+	{
+		// Host sees Logout: NPC refill iff this player leaves alive.
+		UE_LOG(LogTemp, Display, TEXT("NET client proper leave spectating=%d"),
+			bSpectating ? 1 : 0);
+		DestroySessionIfAny();
+		ClientTravel(TEXT("/Game/Map/L_Dev"), ETravelType::TRAVEL_Absolute);
+		return;
+	}
+	if (NetMode == NM_ListenServer)
+	{
+		// Host leaving ends the room for everyone, with the reason.
+		NotifyClientsHostLeaving(TEXT("房主已離開房間"));
+		DestroySessionIfAny();
+	}
+	ServerRequestReturnToMenu();
+}
+
+void ANightmareFlowPlayerController::HandlePauseLeaveConfirmed()
+{
+	LeaveToMainMenuProperly();
+}
+
+void ANightmareFlowPlayerController::HandlePauseQuitClicked()
+{
+	ClosePauseMenu();
+	if (GetWorld() && GetWorld()->GetNetMode() == NM_ListenServer)
+	{
+		NotifyClientsHostLeaving(TEXT("房主已結束遊戲"));
+	}
+	DestroySessionIfAny();
+	// Short delay so the host-leaving RPC flushes before quit.
+	if (GetWorld())
+	{
+		FTimerHandle QuitTimer;
+		GetWorld()->GetTimerManager().SetTimer(QuitTimer, [this]()
+		{
+			HandleQuitGameClicked();
+		}, 0.5f, false);
+	}
+	else
+	{
+		HandleQuitGameClicked();
+	}
 }
 
 void ANightmareFlowPlayerController::HandleCompanionCountChanged(int32 Count)

@@ -121,7 +121,7 @@ MCP 可協助步驟 3–7 的「點 Editor」；**不能取代** Spec／雙閘�
 
 | 檢查 | 預期 |
 |------|------|
-| HUD `Enemies: alive=N` | **測試模式才有字**。預設看左上**敵人色塊**：有活敵時變亮。勾 `bTestModeHud` 後可見 `alive=N`；開局約 **2**（`InitialSpawnCount`）；之後每 12–20s 可能再刷（上限 4 隻）；開局另有 3 個物品 |
+| HUD `Enemies: alive=N` | **測試模式才有字**。預設看左上**敵人色塊**：有活敵時變亮。勾 `bTestModeHud` 後可見 `alive=N`；開局約 **3**（`InitialSpawnCount`）；之後每 12–20s 可能再刷（上限 4 隻）；開局另有 3 個物品 |
 | 視野 | 站區邊緣有**高瘦灰立方**敵人；會 Chase／Wander |
 | 操作提示 | 預設無底列字；測試模式才有 `Touch enemy=hit` |
 

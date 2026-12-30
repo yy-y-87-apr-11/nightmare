@@ -80,6 +80,12 @@ private:
 	// screenshot (SceneCapture cannot see UMG HUD).
 	bool bHudShot = false;
 	bool bSpectatorShot = false;
+	bool bPossessShot = false;
+	bool bGrabFeedbackShot = false;
+	bool bPossessEnemyShot = false;
+	bool bPunchFeedbackShot = false;
+	int32 PunchCaptureStage = 0;
+	bool bPossessGrabStarted = false;
 	bool bHudSetup = false;
 	bool bHudShotRequested = false;
 	bool bSpectatorToastShown = false;
@@ -128,6 +134,8 @@ private:
 	// facing south) after warmup; log PERFCAP avg/p50/p95/max ms.
 	// Pair with -ResX/-ResY to profile at a known resolution.
 	bool bCrateShot = false;
+	bool bCoffinBreakShot = false;
+	bool bFurnitureBreakShot = false;
 	bool bPropShot = false;
 	int32 PropStage = 0;
 	float PropStageAt = 0.0f;

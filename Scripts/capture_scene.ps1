@@ -27,6 +27,11 @@ param(
     [switch]$Hud,
     # Spectator proof: kill player, companion alive, viewport shot with observer HUD.
     [switch]$Spectator,
+    [switch]$Possess,
+    [switch]$GrabFeedback,
+    [switch]$PossessEnemy,
+    [switch]$PunchFeedback,
+    [string]$ObserverSigns = "",
     [switch]$Weapon,
     [switch]$WeaponPose,
     [switch]$Menu,
@@ -34,6 +39,7 @@ param(
     # Main menu with fake host-lobby code row (layout only).
     [switch]$LobbyCode,
     [switch]$Settlement,
+    [switch]$PauseMenu,
     # Viewport screenshot from the player camera at spawn (gameplay fog).
     [switch]$FogView,
     [switch]$PlayerView,
@@ -47,6 +53,9 @@ param(
     [int]$Gasp = 0,
     [switch]$Perf,
     [switch]$Props,
+    # Lying coffin before/after two-hit break sequence.
+    [switch]$CoffinBreak,
+    [switch]$FurnitureBreak,
     [int]$ResX = 0,
     [int]$ResY = 0,
     [double]$Delay = 5.0,
@@ -142,7 +151,7 @@ if ($LobbyCode) {
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_LOBBY_CODE -ErrorAction SilentlyContinue
 }
-if ($Menu -or $MpMenu -or $LobbyCode) {
+if ($Menu -or $MpMenu -or $LobbyCode -or $PauseMenu) {
     $env:NIGHTMARE_CAPTURE_MENU = "1"
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_MENU -ErrorAction SilentlyContinue
@@ -151,6 +160,11 @@ if ($MpMenu) {
     $env:NIGHTMARE_CAPTURE_MP_MENU = "1"
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_MP_MENU -ErrorAction SilentlyContinue
+}
+if ($PauseMenu) {
+    $env:NIGHTMARE_CAPTURE_PAUSE_MENU = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_PAUSE_MENU -ErrorAction SilentlyContinue
 }
 if ($Settlement) {
     $env:NIGHTMARE_CAPTURE_SETTLEMENT = "1"
@@ -167,6 +181,32 @@ if ($Spectator) {
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_SPECTATOR -ErrorAction SilentlyContinue
 }
+if ($Possess) {
+    $env:NIGHTMARE_CAPTURE_POSSESS = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_POSSESS -ErrorAction SilentlyContinue
+}
+if ($PossessEnemy) {
+    $env:NIGHTMARE_CAPTURE_POSSESS_ENEMY = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_POSSESS_ENEMY -ErrorAction SilentlyContinue
+}
+if ($GrabFeedback) {
+    $env:NIGHTMARE_CAPTURE_GRAB_FEEDBACK = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_GRAB_FEEDBACK -ErrorAction SilentlyContinue
+}
+if ($PunchFeedback) {
+    $env:NIGHTMARE_CAPTURE_PUNCH_FEEDBACK = "1"
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_PUNCH_FEEDBACK -ErrorAction SilentlyContinue
+}
+if ($ObserverSigns -ne "") {
+    $env:NIGHTMARE_CAPTURE_SPECTATOR = "1"
+    $env:NIGHTMARE_CAPTURE_SIGN_STATE = $ObserverSigns
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_SIGN_STATE -ErrorAction SilentlyContinue
+}
 if ($FogView) { $env:NIGHTMARE_CAPTURE_FOGVIEW = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_FOGVIEW -ErrorAction SilentlyContinue }
 if ($PlayerView) { $env:NIGHTMARE_CAPTURE_PLAYERVIEW = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_PLAYERVIEW -ErrorAction SilentlyContinue }
 if ($FirstPerson) { $env:NIGHTMARE_CAPTURE_FIRSTPERSON = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_FIRSTPERSON -ErrorAction SilentlyContinue }
@@ -175,6 +215,8 @@ if ($Dispersed) { $env:NIGHTMARE_CAPTURE_DISPERSED = "1" } else { Remove-Item En
 if ($Strafe) { $env:NIGHTMARE_CAPTURE_STRAFE = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_STRAFE -ErrorAction SilentlyContinue }
 if ($Perf) { $env:NIGHTMARE_CAPTURE_PERF = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_PERF -ErrorAction SilentlyContinue }
 if ($Props) { $env:NIGHTMARE_CAPTURE_PROPS = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_PROPS -ErrorAction SilentlyContinue }
+if ($CoffinBreak) { $env:NIGHTMARE_CAPTURE_COFFIN_BREAK = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_COFFIN_BREAK -ErrorAction SilentlyContinue }
+if ($FurnitureBreak) { $env:NIGHTMARE_CAPTURE_FURNITURE_BREAK = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_FURNITURE_BREAK -ErrorAction SilentlyContinue }
 $env:NIGHTMARE_CAPTURE_DELAY = "$Delay"
 $env:NIGHTMARE_CAPTURE_ROLL_OFFSET = "$RollOffset"
 $env:NIGHTMARE_CAPTURE_PATH = $OutPath

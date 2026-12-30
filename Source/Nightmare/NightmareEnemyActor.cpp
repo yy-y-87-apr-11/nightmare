@@ -584,6 +584,44 @@ bool ANightmareEnemyActor::UpdateAggroPriority()
 	return true;
 }
 
+bool ANightmareEnemyActor::TryEatDebuffPickupAtFeet()
+{
+	if (!HasAuthority() || bDespawned || DebuffStacks >= GetMaxDebuffStacks() || !GetWorld())
+	{
+		return false;
+	}
+	for (TActorIterator<ANightmarePickupActor> It(GetWorld()); It; ++It)
+	{
+		ANightmarePickupActor* Pickup = *It;
+		if (!Pickup || Pickup->IsCollected() || Pickup->IsGameplayFrozen()
+			|| !IsDebuffItem(Pickup->GetItemDef()))
+		{
+			continue;
+		}
+		// 210cm touch radius (PIE 2026-12-29: 130 read as cannot
+		// pick up -- camera offset makes the body look closer to
+		// the item than the capsule centre is).
+		if (FVector::Dist2D(GetActorLocation(), Pickup->GetActorLocation())
+			>= 210.0f * DebuffScaleMultiplier(DebuffStacks))
+		{
+			continue;
+		}
+		if (!Pickup->TryConsumeByEnemy())
+		{
+			continue;
+		}
+		++DebuffStacks;
+		ApplyDebuffStackVisual();
+		ApplyLocomotionHeight();
+		UE_LOG(LogTemp, Display,
+			TEXT("OBSERVER_POSSESS_EAT stacks=%d/%d attack=%.1f speed=%.1f scale=%.3f"),
+			DebuffStacks, GetMaxDebuffStacks(), GetEffectiveAttackPower(),
+			GetEffectiveMoveSpeed(), DebuffScaleMultiplier(DebuffStacks));
+		return true;
+	}
+	return false;
+}
+
 void ANightmareEnemyActor::UpdateDebuffSeeking(float DeltaSeconds)
 {
 	// Host only (called from the authority side of Tick). Walk cap 5,
@@ -818,12 +856,21 @@ void ANightmareEnemyActor::SetGameplayFrozen(bool bFrozen, bool bPauseAnims)
 	ApplyFrozenVisual(bPauseAnims);
 }
 
+void ANightmareEnemyActor::SetPossessedDrive(bool bDriven)
+{
+	bPossessedDrive = bDriven;
+	if (!bDriven) { PossessedDriveSpeed = 0.0f; }
+	ApplyFrozenVisual(true);
+}
+
 void ANightmareEnemyActor::ApplyFrozenVisual(bool bPauseAnims)
 {
-	SetActorTickEnabled(!bGameplayFrozen);
+	// Possessed bodies keep ticking for animation only (Tick
+	// early-outs before AI); plain freeze still stops the tick.
+	SetActorTickEnabled(!bGameplayFrozen || bPossessedDrive);
 	if (CharacterMesh)
 	{
-		CharacterMesh->bPauseAnims = bGameplayFrozen && bPauseAnims;
+		CharacterMesh->bPauseAnims = bGameplayFrozen && bPauseAnims && !bPossessedDrive;
 	}
 	if (TouchSphere && !bDespawned)
 	{
@@ -925,7 +972,7 @@ bool ANightmareEnemyActor::TryTakeProjectileHit(float DamageAmount)
 	{
 		return false;
 	}
-	if (bDespawned || bGameplayFrozen || !EnemyHealth || DamageAmount <= 0.0f)
+	if (bDespawned || (bGameplayFrozen && !bPossessedDrive) || !EnemyHealth || DamageAmount <= 0.0f)
 	{
 		return false;
 	}
@@ -1207,6 +1254,13 @@ void ANightmareEnemyActor::Tick(float DeltaSeconds)
 		return;
 	}
 
+	if (bPossessedDrive)
+	{
+		// Animation only: AI/movement stay frozen, the observer
+		// drives the body by actor offset (PIE 2026-12-29).
+		if (bSkeletalVisual) { UpdateSkeletalAnimation(DeltaSeconds); }
+		return;
+	}
 	if (bSkeletalVisual && !bGameplayFrozen)
 	{
 		HitReactionTime = FMath::Max(0.0f, HitReactionTime - DeltaSeconds);
@@ -1345,7 +1399,13 @@ void ANightmareEnemyActor::UpdateSkeletalAnimation(float DeltaSeconds)
 	AttackAnimTime = FMath::Max(0.0f, AttackAnimTime - DeltaSeconds);
 
 	float Distance = 1.0e9f;
-	if (AnimPreviewDistance >= 0.0f)
+	if (bPossessedDrive)
+	{
+		// No chase target while possessed: distance stays huge so
+		// reach/attack clips never trigger; speed below comes from
+		// the observer drive input.
+	}
+	else if (AnimPreviewDistance >= 0.0f)
 	{
 		Distance = AnimPreviewDistance;
 	}
@@ -1401,7 +1461,7 @@ void ANightmareEnemyActor::UpdateSkeletalAnimation(float DeltaSeconds)
 		return; // let the swipe finish
 	}
 
-	const float Speed = GetEffectiveMoveSpeed();
+	const float Speed = bPossessedDrive ? PossessedDriveSpeed : GetEffectiveMoveSpeed();
 	UAnimSequence* Clip = AnimIdle;
 	float PlayRate = 1.0f;
 	switch (SelectEnemyAnim(Distance, Speed, false, bHover))

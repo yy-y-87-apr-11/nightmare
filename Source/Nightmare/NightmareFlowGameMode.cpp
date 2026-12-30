@@ -23,6 +23,7 @@
 #include "Components/LightComponent.h"
 #include "NightmareSfxSubsystem.h"
 #include "NightmareStaminaComponent.h"
+#include "NightmareInventoryComponent.h"
 
 ANightmareFlowGameMode::ANightmareFlowGameMode()
 {
@@ -96,21 +97,39 @@ void ANightmareFlowGameMode::PostLogin(APlayerController* NewPlayer)
 void ANightmareFlowGameMode::Logout(AController* Exiting)
 {
 	const int32 HumansAfter = FMath::Max(0, GetHumanPlayerCount() - 1);
-	UE_LOG(LogTemp, Display, TEXT("NET logout humansAfter=%d phase=%d companions=%d"),
-		HumansAfter, static_cast<int32>(FlowPhase), Companions.Num());
+	// Read elimination before Super::Logout tears the controller down.
+	bool bExitingEliminated = false;
+	if (APlayerController* ExitingPC = Cast<APlayerController>(Exiting))
+	{
+		if (const ANightmarePlayerState* PS = ExitingPC->GetPlayerState<ANightmarePlayerState>())
+		{
+			bExitingEliminated = PS->bEliminated;
+		}
+		if (Cast<ANightmareSpectatorPawn>(ExitingPC->GetPawn()))
+		{
+			bExitingEliminated = true;
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("NET logout humansAfter=%d phase=%d companions=%d eliminated=%d"),
+		HumansAfter, static_cast<int32>(FlowPhase), Companions.Num(),
+		bExitingEliminated ? 1 : 0);
 	Super::Logout(Exiting);
 	if (ANightmareGameState* GS = GetGameState<ANightmareGameState>())
 	{
 		GS->HumanPlayerCount = FMath::Max(1, HumansAfter);
 	}
-	// Mid-round departure: refill the empty survivor slot with an AI
-	// companion so the team does not shrink below its starting size
-	// (existing companions keep position/stamina; only the new one
-	// spawns at the leader formation point).
+	// Mid-round departure refill (user 2026-12-28): alive leave /
+	// disconnect gets an NPC replacement; a dead spectator leaving
+	// does not. Existing companions keep position/stamina; only the
+	// new one spawns at the leader formation point.
 	Companions.RemoveAll([](const ANightmareCompanionActor* C) { return !C || !IsValid(C); });
-	if (FlowPhase != ENightmareFlowPhase::Playing || HumansAfter < 1
-		|| HumansAfter + Companions.Num() >= 4 || CompanionCount <= 0)
+	if (!ShouldRefillCompanionOnLogout(FlowPhase == ENightmareFlowPhase::Playing,
+		bExitingEliminated, HumansAfter, Companions.Num()))
 	{
+		if (bExitingEliminated)
+		{
+			UE_LOG(LogTemp, Display, TEXT("NET logout no refill (dead spectator left)"));
+		}
 		return;
 	}
 	APawn* LeaderPawn = nullptr;
@@ -150,6 +169,7 @@ void ANightmareFlowGameMode::Tick(float DeltaSeconds)
 	if (FlowPhase == ENightmareFlowPhase::Playing)
 	{
 		TickRound(DeltaSeconds);
+		TickPossessedBodies();
 		CheckEliminationAndWin();
 	}
 }
@@ -213,6 +233,124 @@ void ANightmareFlowGameMode::EliminatePlayer(APlayerController* PlayerController
 	}
 	UE_LOG(LogTemp, Display, TEXT("NET player eliminated -> spectator"));
 }
+bool ANightmareFlowGameMode::IsPossessingCompanionBody(const APlayerController* PC) const
+{
+	for (const FPossessedBody& Entry : PossessedBodies)
+	{
+		if (Entry.PC.Get() == PC && Entry.Body.IsValid()) { return true; }
+	}
+	return false;
+}
+
+bool ANightmareFlowGameMode::PossessCompanionAsPlayer(APlayerController* PC,
+	ANightmareCompanionActor* Companion, ANightmareSpectatorPawn* Spectator)
+{
+	if (!PC || !Companion || !Spectator || FlowPhase != ENightmareFlowPhase::Playing)
+	{
+		return false;
+	}
+	const FVector Loc = Companion->GetActorLocation();
+	const FRotator Rot = Companion->GetActorRotation();
+	const float StaminaNow = Companion->GetStamina()
+		? Companion->GetStamina()->GetCurrentStamina() : 0.0f;
+	const TArray<FNightmareInventorySlotState> Slots = Companion->GetInventory()
+		? Companion->GetInventory()->GetSlotStates()
+		: TArray<FNightmareInventorySlotState>();
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ANightmareDevCharacter* Body = GetWorld()->SpawnActor<ANightmareDevCharacter>(
+		ANightmareDevCharacter::StaticClass(), Loc, Rot, Params);
+	if (!Body) { return false; }
+	// Round-start setup, then inherit the NPC's current state:
+	// stamina is the cost of the borrowed body, never refilled.
+	Body->ResetForNewRound();
+	if (UNightmareStaminaComponent* St = Body->GetNightmareStamina())
+	{
+		St->ApplyDelta(StaminaNow - St->GetCurrentStamina());
+	}
+	if (UNightmareInventoryComponent* Inv = Body->GetInventory())
+	{
+		Inv->AdoptSlotStates(Slots);
+	}
+	Body->SetPossessedBody(true);
+	// Consume the NPC: one body, one survivor slot.
+	Companions.Remove(Companion);
+	Companion->Destroy();
+	// Park the spectator pawn where the body stands; it resumes
+	// on body death. Hidden so it never renders or blocks.
+	Spectator->SetActorHiddenInGame(true);
+	Spectator->SetActorLocation(Loc + FVector(0.0f, 0.0f, 250.0f));
+	PC->UnPossess(); // spectator removes its priority-1 mapping context
+	PC->Possess(Body);
+	PC->SetControlRotation(Rot);
+	PC->SetViewTargetWithBlend(Body, 0.0f);
+	Body->EnableInput(PC);
+	if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(PC))
+	{
+		FlowPC->SetUiInputMode(false); // GameOnly, cursor hidden
+		if (FlowPC->IsLocalController()) { FlowPC->ClientEnterPossessedBody_Implementation(); }
+		else { FlowPC->ClientEnterPossessedBody(); }
+	}
+	UE_LOG(LogTemp, Display,
+		TEXT("OBSERVER_POSSESS_BODY_INPUT bodyMapping=%d spectatorMapping=%d"),
+		Body->IsInputMappingActive() ? 1 : 0,
+		Spectator->IsInputMappingActive(PC) ? 1 : 0);
+	FPossessedBody Entry;
+	Entry.PC = PC;
+	Entry.Body = Body;
+	Entry.Spectator = Spectator;
+	PossessedBodies.Add(Entry);
+	UE_LOG(LogTemp, Display,
+		TEXT("OBSERVER_POSSESS_BODY stamina=%.1f items=%d fullPlayer=1"),
+		StaminaNow, Slots.Num());
+	return true;
+}
+
+void ANightmareFlowGameMode::TickPossessedBodies()
+{
+	for (int32 i = PossessedBodies.Num() - 1; i >= 0; --i)
+	{
+		FPossessedBody Entry = PossessedBodies[i];
+		APlayerController* PC = Entry.PC.Get();
+		ANightmareDevCharacter* Body = Entry.Body.Get();
+		if (!PC || !Body)
+		{
+			PossessedBodies.RemoveAt(i);
+			continue;
+		}
+		UNightmareStaminaComponent* St = Body->GetNightmareStamina();
+		if (St && !St->IsDepleted() && St->GetCurrentStamina() > 0.0f)
+		{
+			continue;
+		}
+		// Borrowed body died: back to observer above the corpse.
+		const FVector Loc = Body->GetActorLocation();
+		const FRotator Rot = PC->GetControlRotation();
+		PossessedBodies.RemoveAt(i);
+		PC->UnPossess();
+		Body->Destroy();
+		if (ANightmareSpectatorPawn* Spectator = Entry.Spectator.Get())
+		{
+			Spectator->SetActorHiddenInGame(false);
+			Spectator->SetActorLocation(Loc + FVector(0.0f, 0.0f, 250.0f));
+			PC->Possess(Spectator);
+			PC->SetControlRotation(Rot);
+			PC->SetViewTargetWithBlend(Spectator, 0.0f);
+			Spectator->EnableInput(PC);
+			if (ANightmareFlowPlayerController* FlowPC = Cast<ANightmareFlowPlayerController>(PC))
+			{
+				FlowPC->SetUiInputMode(false);
+				// Explicit HUD reset on return to observer; relying
+				// on the next tick refresh left the stale banner /
+				// hidden signs in PIE (2026-12-30).
+				if (FlowPC->IsLocalController()) { FlowPC->ClientEnterSpectator_Implementation(); }
+				else { FlowPC->ClientEnterSpectator(); }
+			}
+		}
+		UE_LOG(LogTemp, Display, TEXT("OBSERVER_POSSESS_BODY_DEATH backToObserver=1"));
+	}
+}
+
 void ANightmareFlowGameMode::CheckEliminationAndWin()
 {
 	// Host authority only (GameMode exists only on authority).
@@ -338,6 +476,29 @@ void ANightmareFlowGameMode::DebugSetRoundElapsedAndApplyVisuals(float NewElapse
 	ApplyRoundTuning(NightmareRound::TuningForElapsed(RoundElapsedSeconds), true);
 }
 
+bool ANightmareFlowGameMode::DebugSpawnExtraCompanion(APawn* LeaderPawn)
+{
+	if (!LeaderPawn || FlowPhase != ENightmareFlowPhase::Playing) { return false; }
+	Companions.RemoveAll([](const ANightmareCompanionActor* C) { return !C || !IsValid(C); });
+	const int32 Slot = FMath::Clamp(Companions.Num() + 1, 1, 3);
+	const FRotator LeaderYaw(0.0f, LeaderPawn->GetActorRotation().Yaw, 0.0f);
+	const FVector Loc = LeaderPawn->GetActorLocation()
+		+ LeaderYaw.RotateVector(ANightmareCompanionActor::FormationOffsetForSlot(Slot))
+		+ FVector(0.0f, 0.0f, 120.0f);
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ANightmareCompanionActor* Companion = GetWorld()->SpawnActor<ANightmareCompanionActor>(
+		ANightmareCompanionActor::StaticClass(), Loc, LeaderYaw, Params);
+	if (!Companion) { return false; }
+	Companion->SetSlotIndex(Slot);
+	Companion->SetLeader(LeaderPawn);
+	Companion->SetGameplayFrozen(true);
+	Companions.Add(Companion);
+	UE_LOG(LogTemp, Display, TEXT("OBSERVER_ACCEPT extra companion slot=%d alive=%d"),
+		Slot, GetAliveCompanionCount());
+	return true;
+}
+
 void ANightmareFlowGameMode::HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer)
 {
 	if (FlowPhase != ENightmareFlowPhase::Playing)
@@ -438,6 +599,17 @@ void ANightmareFlowGameMode::SetWorldActorsFrozen(bool bFrozen)
 int32 ANightmareFlowGameMode::GetAliveCompanionCount() const
 {
 	int32 Count = 0;
+	// A possessed companion body is a living teammate: consuming
+	// the last NPC must not read as a team wipe.
+	for (const FPossessedBody& Entry : PossessedBodies)
+	{
+		ANightmareDevCharacter* Body = Entry.Body.Get();
+		if (Body && !(Body->GetNightmareStamina()
+			&& Body->GetNightmareStamina()->IsDepleted()))
+		{
+			++Count;
+		}
+	}
 	for (const ANightmareCompanionActor* Companion : Companions)
 	{
 		if (Companion && IsValid(Companion) && !Companion->IsHumanControlled()
