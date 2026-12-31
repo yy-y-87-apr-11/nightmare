@@ -84,6 +84,12 @@ private:
 	bool bGrabFeedbackShot = false;
 	bool bPossessEnemyShot = false;
 	bool bPunchFeedbackShot = false;
+	// NIGHTMARE_CAPTURE_DEATHFALL=1: player death sequence
+	// viewport shots _1_before/_2_falling/_3_pullback/_4_observer
+	// (collapse clip + locked pull-back camera + observer swap).
+	bool bDeathFallShot = false;
+	int32 DeathFallStage = 0;
+	float DeathFallStageAt = 0.0f;
 	int32 PunchCaptureStage = 0;
 	bool bPossessGrabStarted = false;
 	bool bHudSetup = false;
@@ -158,6 +164,11 @@ private:
 	float HudShotAt = 0.0f;
 	bool bAnimRowSpawned = false;
 	bool bPickupRowSpawned = false;
+	// NIGHTMARE_CAPTURE_BULLET=1: frozen tracer row on the lot for
+	// bullet-glow verification (side profile, gameplay lighting with
+	// -NoLight; SceneCapture fog follows the generic capture path).
+	bool bBulletShot = false;
+	bool bBulletRowSpawned = false;
 	bool bAnimSampled = false;
 	bool bCaptured = false;
 	float Elapsed = 0.0f;

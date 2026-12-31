@@ -545,7 +545,10 @@ bool ANightmareEnemyActor::UpdateAggroPriority()
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
 	{
 		APawn* Pawn = It->Get() ? It->Get()->GetPawn() : nullptr;
-		if (!Pawn || !Pawn->IsA<ANightmareDevCharacter>()) { continue; }
+		// Dying body (death fall) is already eliminated: never
+		// chase/aggro it during the pull-back.
+		if (!Pawn || !Pawn->IsA<ANightmareDevCharacter>()
+			|| Cast<ANightmareDevCharacter>(Pawn)->IsDeathFallActive()) { continue; }
 		const float Dist = FVector::Dist2D(GetActorLocation(), Pawn->GetActorLocation());
 		if (Dist < BestDist) { BestDist = Dist; Best = Pawn; }
 	}
@@ -1077,7 +1080,10 @@ void ANightmareEnemyActor::RefreshChaseTargetFromPlayer()
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
 	{
 		APawn* Pawn = It->Get() ? It->Get()->GetPawn() : nullptr;
-		if (!Pawn || !Pawn->IsA<ANightmareDevCharacter>()) { continue; }
+		// Dying body (death fall) is already eliminated: never
+		// chase/aggro it during the pull-back.
+		if (!Pawn || !Pawn->IsA<ANightmareDevCharacter>()
+			|| Cast<ANightmareDevCharacter>(Pawn)->IsDeathFallActive()) { continue; }
 		const float DistSq = FVector::DistSquared2D(GetActorLocation(), Pawn->GetActorLocation());
 		if (DistSq < BestDistSq) { BestDistSq = DistSq; Best = Pawn; }
 	}

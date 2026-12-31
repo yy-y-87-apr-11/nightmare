@@ -16,6 +16,8 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "NightmarePickupActor.h"
+#include "NightmareProjectileActor.h"
+#include "NightmareProjectileTypes.h"
 #include "NightmareItemPresentation.h"
 #include "NightmareCompanionActor.h"
 #include "NightmareStaminaComponent.h"
@@ -27,6 +29,7 @@
 #include "EngineUtils.h"
 #include "Engine/Engine.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "Misc/FileHelper.h"
 #include "NightmareFlowGameMode.h"
 #include "NightmareFlowPlayerController.h"
@@ -224,6 +227,7 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	Super::Initialize(Collection);
 	bActive = FParse::Param(FCommandLine::Get(), TEXT("NightmareCapture"));
 	bPickupRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PICKUPS")) == TEXT("1");
+	bBulletShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_BULLET")) == TEXT("1");
 	bAnimRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_ANIM")) == TEXT("1");
 	bDebuffRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_DEBUFF_ENEMY")) == TEXT("1");
 	if (bDebuffRow) { bAnimRow = true; }
@@ -243,6 +247,7 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	bPossessEnemyShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_POSSESS_ENEMY")) == TEXT("1");
 	if (bPossessEnemyShot) { bPossessShot = true; }
 	bPunchFeedbackShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PUNCH_FEEDBACK")) == TEXT("1");
+	bDeathFallShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_DEATHFALL")) == TEXT("1");
 	if (bPunchFeedbackShot) { bSpectatorShot = true; }
 	if (bPossessShot) { bSpectatorShot = true; }
 	if (bSpectatorShot) { bHudShot = true; }
@@ -408,6 +413,149 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 		{
 			EarlyCaptureLight = SpawnCaptureOnlyLight(GetWorld(), CaptureLocation);
 		}
+	}
+	if (bBulletShot && !bBulletRowSpawned && Elapsed >= 0.5f && GetWorld())
+	{
+		bBulletRowSpawned = true;
+		// Frozen tracer row over the lot pad (top Z=100): side
+		// profile from the south capture camera, plus one diagonal.
+		// Tick disabled so lifetime/flight cannot consume them
+		// before the shot; glow material applies in BeginPlay.
+		int32 Spawned = 0;
+		auto SpawnTracer = [&](const FVector& At, const FVector& Dir)
+		{
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride =
+				ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			if (ANightmareProjectileActor* P = GetWorld()->SpawnActor<ANightmareProjectileActor>(
+				ANightmareProjectileActor::StaticClass(), At, Dir.Rotation(), Params))
+			{
+				P->ConfigureProjectile(Dir, 0.0f, 50.0f,
+					ENightmareProjectileTrajectory::StraightLine,
+					FVector(40.0f, 8.0f, 8.0f));
+				P->SetActorTickEnabled(false);
+				++Spawned;
+			}
+		};
+		for (int32 I = 0; I < 5; ++I)
+		{
+			SpawnTracer(FVector(100.0f + I * 150.0f, -880.0f, 230.0f),
+				FVector(1.0f, 0.0f, 0.0f));
+		}
+		SpawnTracer(FVector(400.0f, -880.0f, 330.0f),
+			FVector(1.0f, 0.35f, 0.18f).GetSafeNormal());
+		UE_LOG(LogNightmareCapture, Display,
+			TEXT("BULLETCAP tracers=%d row y=-880 z=230"), Spawned);
+	}
+	if (bDeathFallShot && GetWorld())
+	{
+		UWorld* World = GetWorld();
+		ANightmareFlowGameMode* FlowGM = Cast<ANightmareFlowGameMode>(World->GetAuthGameMode());
+		APlayerController* PC = World->GetFirstPlayerController();
+		auto ShotPath = [this](const TCHAR* Suffix)
+		{
+			FString Path = CapturePath;
+			if (Path.EndsWith(TEXT(".png"))) { Path.LeftChopInline(4); }
+			return Path + Suffix + TEXT(".png");
+		};
+		auto LogStage = [this, PC](const TCHAR* Stage)
+		{
+			ANightmareDevCharacter* Body = PC
+				? Cast<ANightmareDevCharacter>(PC->GetPawn()) : nullptr;
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("DEATHFALLCAP stage=%s pawn=%s dying=%d clip=%s arm=%.0f pitch=%.1f"),
+				Stage, PC && PC->GetPawn() ? *PC->GetPawn()->GetClass()->GetName() : TEXT("<none>"),
+				Body && Body->IsDying() ? 1 : 0,
+				Body ? *Body->GetCurrentAnimName() : TEXT("<none>"),
+				Body && Body->GetCameraBoom() ? Body->GetCameraBoom()->TargetArmLength : -1.0f,
+				PC ? PC->GetControlRotation().Pitch : 0.0f);
+		};
+		if (DeathFallStage == 0 && Elapsed >= 1.0f && FlowGM && PC)
+		{
+			FlowGM->SetCompanionCount(1);
+			FlowGM->StartGameplay(PC);
+			DeathFallStage = 1;
+			DeathFallStageAt = Elapsed;
+			return;
+		}
+		// Wait out the 4.5s round-start announcement so the
+		// sequence frames judge the fall, not the title card.
+		if (DeathFallStage == 1 && Elapsed >= DeathFallStageAt + 5.2f)
+		{
+			// Freeze the world around the subject: companion
+			// alive (observer destination), enemies far away.
+			ANightmareDevCharacter* Player = PC
+				? Cast<ANightmareDevCharacter>(PC->GetPawn()) : nullptr;
+			for (TActorIterator<ANightmareCompanionActor> It(World); It; ++It)
+			{
+				if (UNightmareStaminaComponent* Stamina = It->GetStamina())
+				{
+					Stamina->SetStaminaDrainPerSecond(0.0f);
+					Stamina->ResetStamina();
+				}
+				if (Player)
+				{
+					const FVector PL = Player->GetActorLocation();
+					It->SetActorLocation(FVector(PL.X + 320.0f, PL.Y + 260.0f, PL.Z));
+				}
+				It->SetGameplayFrozen(true);
+			}
+			for (TActorIterator<ANightmareEnemyActor> It(World); It; ++It)
+			{
+				It->SetGameplayFrozen(true);
+				It->SetActorLocation(FVector(-2500.0f, -1700.0f, It->GetActorLocation().Z));
+			}
+			if (PC) { PC->SetControlRotation(FRotator(-8.0f, 90.0f, 0.0f)); }
+			LogStage(TEXT("before"));
+			FScreenshotRequest::RequestScreenshot(ShotPath(TEXT("_1_before")), true, false);
+			DeathFallStage = 2;
+			DeathFallStageAt = Elapsed;
+			return;
+		}
+		if (DeathFallStage == 2 && Elapsed >= DeathFallStageAt + 0.6f)
+		{
+			if (ANightmareDevCharacter* Player = PC
+				? Cast<ANightmareDevCharacter>(PC->GetPawn()) : nullptr)
+			{
+				if (UNightmareStaminaComponent* Stamina = Player->GetNightmareStamina())
+				{
+					Stamina->ApplyDelta(-10000.0f);
+				}
+			}
+			LogStage(TEXT("killed"));
+			DeathFallStage = 3;
+			DeathFallStageAt = Elapsed;
+			return;
+		}
+		if (DeathFallStage == 3 && Elapsed >= DeathFallStageAt + 1.1f)
+		{
+			LogStage(TEXT("falling"));
+			FScreenshotRequest::RequestScreenshot(ShotPath(TEXT("_2_falling")), true, false);
+			DeathFallStage = 4;
+			return;
+		}
+		if (DeathFallStage == 4 && Elapsed >= DeathFallStageAt + 2.55f)
+		{
+			LogStage(TEXT("pullback"));
+			FScreenshotRequest::RequestScreenshot(ShotPath(TEXT("_3_pullback")), true, false);
+			DeathFallStage = 5;
+			return;
+		}
+		if (DeathFallStage == 5 && Elapsed >= DeathFallStageAt + 3.7f)
+		{
+			LogStage(TEXT("observer"));
+			FScreenshotRequest::RequestScreenshot(ShotPath(TEXT("_4_observer")), true, false);
+			DeathFallStage = 6;
+			DeathFallStageAt = Elapsed;
+			return;
+		}
+		if (DeathFallStage == 6 && Elapsed >= DeathFallStageAt + 1.2f)
+		{
+			UE_LOG(LogNightmareCapture, Display, TEXT("CAPTURE DONE path=%s"), *CapturePath);
+			bActive = false;
+			UKismetSystemLibrary::QuitGame(World, nullptr, EQuitPreference::Quit, false);
+		}
+		return;
 	}
 	if (bPropShot && GetWorld())
 	{
@@ -2298,6 +2446,19 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 	if (FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_NOLIGHT")) != TEXT("1"))
 	{
 		ShotLight = SpawnCaptureOnlyLight(World, CaptureLocation);
+	}
+	if (bBulletShot)
+	{
+		int32 Alive = 0;
+		for (TActorIterator<ANightmareProjectileActor> It(World); It; ++It)
+		{
+			++Alive;
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("BULLETCAP alive loc=%s hidden=%d consumed=%d"),
+				*It->GetActorLocation().ToCompactString(),
+				It->IsHidden() ? 1 : 0, It->IsConsumed() ? 1 : 0);
+		}
+		UE_LOG(LogNightmareCapture, Display, TEXT("BULLETCAP aliveCount=%d"), Alive);
 	}
 	CaptureComp->CaptureScene();
 	if (ShotLight) { ShotLight->Destroy(); }

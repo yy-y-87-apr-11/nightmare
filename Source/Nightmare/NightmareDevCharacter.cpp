@@ -202,6 +202,13 @@ ANightmareDevCharacter::ANightmareDevCharacter()
 			AnimGaspLand = LoadGasp(TEXT("SVA_M_Neutral_Jump_F_Land_Stand_Light_Lfoot"));
 			bGaspAvailable = LoadedGait == 16;
 		}
+		// Death fall: MC Sample InjuredBelly DropToFloor retargeted
+		// onto Human_Skeleton (agent-clone local, gitignored;
+		// Scripts/retarget_mc_death_clips.py). Neither GASP nor MC
+		// ships a death clip; DropToFloor (clutch belly, sink to
+		// the floor, end prone) is the closest existing clip.
+		AnimDeathFall = NightmareSkeletalAnim::LoadAnim(
+			TEXT("/Game/Art/Characters/MCDeathRetargeted/SVM_am_InjuredBelly_DropToFloor.SVM_am_InjuredBelly_DropToFloor"));
 		if (BodyAsset && ClothingAsset && ShoesAsset && AnimIdle && AnimWalk && AnimRun)
 		{
 			bSkeletalVisual = true;
@@ -396,11 +403,192 @@ FString ANightmareDevCharacter::GetCurrentAnimName() const
 	return CurrentAnim ? CurrentAnim->GetName() : FString(TEXT("<none>"));
 }
 
+float ANightmareDevCharacter::ComputeDeathArmLength(float Alpha, float StartArmLength)
+{
+	const float A = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	const float Smooth = A * A * (3.0f - 2.0f * A);
+	const float End = FMath::Max(StartArmLength, DeathCameraEndArmLength);
+	return FMath::Lerp(StartArmLength, End, Smooth);
+}
+
+float ANightmareDevCharacter::ComputeDeathCameraPitch(float Alpha, float StartPitch)
+{
+	const float A = FMath::Clamp(Alpha, 0.0f, 1.0f);
+	const float Smooth = A * A * (3.0f - 2.0f * A);
+	return FMath::Lerp(StartPitch, DeathCameraEndPitch, Smooth);
+}
+
+FString ANightmareDevCharacter::GetDeathClipName() const
+{
+	if (AnimDeathFall) { return AnimDeathFall->GetName(); }
+	if (AnimGaspLand) { return AnimGaspLand->GetName() + TEXT(" (fallback)"); }
+	return TEXT("<none>");
+}
+
+bool ANightmareDevCharacter::BeginDeathFall()
+{
+	// Borrowed companion body: never the player death fall. Its
+	// death is owned by GameMode TickPossessedBodies, which
+	// returns the observer straight to the spectator pawn.
+	if (bPossessedBody || bDying || bDeathCorpse)
+	{
+		return false;
+	}
+	bDying = true;
+	StartDeathPresentation();
+	UE_LOG(LogTemp, Display,
+		TEXT("DEATHFALL start clip=%s fallback=%d duration=%.2f loc=%s"),
+		*GetDeathClipName(), AnimDeathFall ? 0 : 1, DeathFallDuration,
+		*GetActorLocation().ToCompactString());
+	return true;
+}
+
+void ANightmareDevCharacter::OnRep_Dying()
+{
+	if (bDying && !bDeathPresentationStarted)
+	{
+		StartDeathPresentation();
+	}
+}
+
+void ANightmareDevCharacter::StartDeathPresentation()
+{
+	bDeathPresentationStarted = true;
+	DeathElapsed = 0.0f;
+	RollUntilTime = -1.0f;
+	if (Weapon) { Weapon->SetPartsVisible(false); }
+	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	{
+		Movement->StopMovementImmediately();
+		// Died mid-air: keep falling to the ground first; Tick
+		// disables movement once grounded. On the ground the
+		// collapse owns the body from this frame.
+		if (Movement->IsMovingOnGround())
+		{
+			Movement->DisableMovement();
+		}
+	}
+	// Camera lock + pull-back start pose (local owner only; the
+	// boom is a local visual, simulated proxies just play the
+	// collapse clip). First person pulls out to third person so
+	// the fall is actually seen.
+	if (IsLocallyControlled())
+	{
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			PC->SetIgnoreMoveInput(true);
+			PC->SetIgnoreLookInput(true);
+			const FRotator Control = PC->GetControlRotation();
+			DeathLockedYaw = Control.Yaw;
+			DeathStartPitch = Control.Pitch;
+		}
+		if (CameraBoom)
+		{
+			DeathStartArmLength = CameraBoom->TargetArmLength;
+			DeathStartSocketOffset = CameraBoom->SocketOffset;
+			CameraBoom->bEnableCameraLag = false;
+			CameraBoom->bEnableCameraRotationLag = false;
+			CameraBoom->bDoCollisionTest = true;
+		}
+		if (GetMesh()) { GetMesh()->SetOwnerNoSee(false); }
+		if (SurvivorClothingMesh) { SurvivorClothingMesh->SetOwnerNoSee(false); }
+		if (SurvivorShoesMesh) { SurvivorShoesMesh->SetOwnerNoSee(false); }
+		if (GrayboxBody) { GrayboxBody->SetOwnerNoSee(false); }
+		if (GrayboxHead) { GrayboxHead->SetOwnerNoSee(false); }
+	}
+}
+
+void ANightmareDevCharacter::UpdateDeathFall(float DeltaSeconds)
+{
+	if (!bDying && !bDeathCorpse)
+	{
+		return;
+	}
+	if (!bDeathCorpse)
+	{
+		DeathElapsed = FMath::Min(DeathElapsed + DeltaSeconds, DeathFallDuration);
+		if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+		{
+			if (Movement->MovementMode != MOVE_None && Movement->IsMovingOnGround())
+			{
+				Movement->StopMovementImmediately();
+				Movement->DisableMovement();
+			}
+		}
+		// Locked camera: yaw frozen at the death facing, pitch
+		// eases down, arm pulls back, shoulder offset centres.
+		if (IsLocallyControlled() && CameraBoom)
+		{
+			const float Alpha = DeathElapsed / DeathFallDuration;
+			CameraBoom->TargetArmLength =
+				ComputeDeathArmLength(Alpha, DeathStartArmLength);
+			CameraBoom->SocketOffset = FMath::Lerp(DeathStartSocketOffset,
+				FVector(0.0f, 0.0f, 40.0f),
+				Alpha * Alpha * (3.0f - 2.0f * FMath::Clamp(Alpha, 0.0f, 1.0f)));
+			if (APlayerController* PC = Cast<APlayerController>(GetController()))
+			{
+				PC->SetControlRotation(FRotator(
+					ComputeDeathCameraPitch(Alpha, DeathStartPitch),
+					DeathLockedYaw, 0.0f));
+			}
+		}
+	}
+}
+
+void ANightmareDevCharacter::FinishDeathFallToCorpse()
+{
+	bDeathCorpse = true;
+	DeathElapsed = DeathFallDuration;
+	// Player HUD belongs to the living pawn; the observer HUD
+	// takes over (previously pawn destruction removed this).
+	if (StatusHudWidget)
+	{
+		StatusHudWidget->RemoveFromParent();
+		StatusHudWidget = nullptr;
+	}
+	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	{
+		Movement->StopMovementImmediately();
+		Movement->DisableMovement();
+	}
+	if (GetCapsuleComponent())
+	{
+		GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	}
+	UE_LOG(LogTemp, Display, TEXT("DEATHFALL corpse loc=%s clip=%s"),
+		*GetActorLocation().ToCompactString(), *GetDeathClipName());
+}
+
 void ANightmareDevCharacter::UpdateSkeletalAnimation()
 {
 	USkeletalMeshComponent* BodyMesh = GetMesh();
 	if (!BodyMesh)
 	{
+		return;
+	}
+	// Death fall owns the visual above every locomotion state:
+	// scrub the collapse clip over DeathClipDuration, then hold
+	// the final prone pose through the camera pull-back and as
+	// a corpse. Scrubbing (not free play) keeps owner, proxies
+	// and capture frames on the same pose for a given elapsed.
+	if (bDying || bDeathCorpse)
+	{
+		const float Alpha = FMath::Clamp(DeathElapsed / DeathClipDuration, 0.0f, 1.0f);
+		UAnimSequence* Current = CurrentAnim;
+		if (AnimDeathFall)
+		{
+			NightmareSkeletalAnim::ScrubClip(BodyMesh, AnimDeathFall,
+				Alpha * AnimDeathFall->GetPlayLength(), Current);
+		}
+		else if (AnimGaspLand)
+		{
+			// Degraded fallback (fresh clone without the MC
+			// retarget): land absorption window, logged at
+			// BeginDeathFall as fallback=1.
+			NightmareSkeletalAnim::ScrubClip(BodyMesh, AnimGaspLand,
+				FMath::Lerp(GaspLandScrubStart, GaspLandScrubEnd, Alpha), Current);
+		}
+		CurrentAnim = Current;
 		return;
 	}
 	// Actor-space velocity drives the GASP direction sector: the
@@ -619,6 +807,21 @@ void ANightmareDevCharacter::ResetForNewRound()
 	LandStartTime = -1.0f;
 	bWasAirborne = false;
 	CurrentJumpClipPosition = -1.0f;
+	bDying = false;
+	bDeathCorpse = false;
+	bDeathPresentationStarted = false;
+	DeathElapsed = 0.0f;
+	if (Weapon) { Weapon->SetPartsVisible(true); }
+	if (GetCapsuleComponent())
+	{
+		GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	}
+	if (CameraBoom)
+	{
+		CameraBoom->bEnableCameraLag = true;
+		CameraBoom->bEnableCameraRotationLag = true;
+	}
+	ApplyCameraView();
 
 	ClampSelectedInventorySlot();
 	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
@@ -715,6 +918,10 @@ bool ANightmareDevCharacter::TryBoundsRecovery()
 
 void ANightmareDevCharacter::ApplyCameraView()
 {
+	if (IsDying())
+	{
+		return; // death camera lock owns boom/visibility
+	}
 	const FNightmareCameraViewPose Pose = FNightmareCameraViewPose::Compute(
 		CameraViewMode,
 		CameraShoulder,
@@ -759,6 +966,7 @@ void ANightmareDevCharacter::ApplyCameraView()
 
 void ANightmareDevCharacter::ToggleCameraView()
 {
+	if (IsDeathFallActive()) { return; }
 	CameraViewMode = (CameraViewMode == ENightmareCameraViewMode::ThirdPerson)
 		? ENightmareCameraViewMode::FirstPerson
 		: ENightmareCameraViewMode::ThirdPerson;
@@ -1012,7 +1220,8 @@ void ANightmareDevCharacter::Tick(float DeltaSeconds)
 		}
 	}
 
-	if (HasAuthority())
+	UpdateDeathFall(DeltaSeconds);
+	if (HasAuthority() && !IsDeathFallActive())
 	{
 		UpdateBoundsRecovery(DeltaSeconds);
 	}
@@ -1071,7 +1280,7 @@ void ANightmareDevCharacter::UseSlot0() { TryUseInventorySlot(0); }
 void ANightmareDevCharacter::UseSlot1() { TryUseInventorySlot(1); }
 void ANightmareDevCharacter::UseSlot2() { TryUseInventorySlot(2); }
 
-void ANightmareDevCharacter::StartJump() { Jump(); }
+void ANightmareDevCharacter::StartJump() { if (!IsDeathFallActive()) { Jump(); } }
 void ANightmareDevCharacter::StopJump() { StopJumping(); }
 
 void ANightmareDevCharacter::TryReload()
@@ -1091,7 +1300,7 @@ void ANightmareDevCharacter::ServerTryReload_Implementation()
 
 void ANightmareDevCharacter::ReloadAuthority()
 {
-	if (!IsGameplaySimulationActive() || IsRolling() || !Ammo)
+	if (!IsGameplaySimulationActive() || IsRolling() || IsDeathFallActive() || !Ammo)
 	{
 		return;
 	}
@@ -1105,7 +1314,7 @@ void ANightmareDevCharacter::ReloadAuthority()
 
 void ANightmareDevCharacter::TryFireProjectile()
 {
-	if (!IsGameplaySimulationActive() || FireCooldownRemaining > 0.0f || IsRolling())
+	if (!IsGameplaySimulationActive() || FireCooldownRemaining > 0.0f || IsRolling() || IsDeathFallActive())
 	{
 		return;
 	}
@@ -1352,6 +1561,8 @@ void ANightmareDevCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ANightmareDevCharacter, bPossessedBody);
+	DOREPLIFETIME(ANightmareDevCharacter, bDying);
+	DOREPLIFETIME(ANightmareDevCharacter, bDeathCorpse);
 }
 bool ANightmareDevCharacter::IsPossessionVeinsVisible() const
 {
@@ -1359,6 +1570,7 @@ bool ANightmareDevCharacter::IsPossessionVeinsVisible() const
 }
 void ANightmareDevCharacter::RefreshStatusHud()
 {
+	if (bDeathCorpse) { return; }
 	EnsureStatusHudWidget();
 	if (!StatusHudWidget)
 	{
@@ -1416,6 +1628,7 @@ void ANightmareDevCharacter::SetupPlayerInputComponent(UInputComponent* PlayerIn
 
 void ANightmareDevCharacter::Move(const FInputActionValue& Value)
 {
+	if (IsDeathFallActive()) { return; } // death camera/input lock
 	const FVector2D Axis = Value.Get<FVector2D>();
 	if (Controller == nullptr)
 	{
@@ -1436,6 +1649,7 @@ void ANightmareDevCharacter::Move(const FInputActionValue& Value)
 
 void ANightmareDevCharacter::Look(const FInputActionValue& Value)
 {
+	if (IsDeathFallActive()) { return; } // death camera lock
 	const FVector2D Axis = Value.Get<FVector2D>();
 	AddControllerYawInput(Axis.X);
 	AddControllerPitchInput(ComputeLookPitchInput(Axis.Y, bInvertLookY));
@@ -1462,7 +1676,7 @@ void ANightmareDevCharacter::ServerTryCollectNearbyPickups_Implementation()
 
 void ANightmareDevCharacter::CollectNearbyPickupsAuthority()
 {
-	if (!Inventory || !GetWorld())
+	if (IsDeathFallActive() || !Inventory || !GetWorld())
 	{
 		return;
 	}
@@ -1565,7 +1779,7 @@ void ANightmareDevCharacter::ServerTryUseInventorySlot_Implementation(int32 Slot
 
 void ANightmareDevCharacter::UseInventorySlotAuthority(int32 SlotIndex)
 {
-	if (!Inventory || !Stamina)
+	if (IsDeathFallActive() || !Inventory || !Stamina)
 	{
 		return;
 	}
@@ -1669,6 +1883,7 @@ void ANightmareDevCharacter::ClientNotifyTouchItemApplied_Implementation(FNightm
 
 void ANightmareDevCharacter::ApplyKnockbackFrom(const FVector& SourceLocation, float HorizontalSpeed, float UpSpeed)
 {
+	if (IsDeathFallActive()) { return; } // the falling body stays put
 	if (HasAuthority() && !IsLocallyControlled()
 		&& GetWorld() && GetWorld()->GetNetMode() != NM_Standalone)
 	{
@@ -1704,7 +1919,7 @@ FQuat ANightmareDevCharacter::ComputeRollVisualQuat(
 bool ANightmareDevCharacter::TryStartRoll(const FVector& Direction)
 {
 	const float Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
-	if (Direction.IsNearlyZero() || IsRolling() || Now < RollCooldownUntilTime
+	if (Direction.IsNearlyZero() || IsRolling() || IsDeathFallActive() || Now < RollCooldownUntilTime
 		|| (!IsGameplaySimulationActive() && AnimPreviewSpeed < 0.0f))
 	{
 		return false;
@@ -1872,7 +2087,7 @@ void ANightmareDevCharacter::NotifyProjectileHitEnemy()
 void ANightmareDevCharacter::ServerFireProjectile_Implementation(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation)
 {
 	// Host spawns the replicated projectile; client aim is only a request.
-	if (!IsGameplaySimulationActive() || !ProjectileClass || !GetWorld())
+	if (!IsGameplaySimulationActive() || IsDeathFallActive() || !ProjectileClass || !GetWorld())
 	{
 		return;
 	}

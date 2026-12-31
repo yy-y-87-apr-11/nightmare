@@ -192,7 +192,7 @@
 - [x] 三標示 HUD（左 GRAB/右 POSSESS/中下 BREAK）可互動亮起、互動震動；看著誰打誰優先級、高度寬容判定、冷卻不鎖打擊。
 
 ## 玩法擴充記錄（2026-12-30，先記錄不要開工）
-- 人物動畫增加死亡倒地，倒地過程鎖住鏡頭漸遠，再進入觀察者模式。
+- [x] 人物動畫增加死亡倒地，倒地過程鎖住鏡頭漸遠，再進入觀察者模式（2026-12-31 已 merge 主線，等 PIE 判手感）。GASP 與 MC Sample 皆無 death clip（盤點明載）；用最接近的現成 MC `am_InjuredBelly_DropToFloor`（5.5s，pelvis 89→15cm、head 147→14cm，捂腹沉到地板俯臥）retarget 到 survivor（`Scripts/retarget_mc_death_clips.py`，輸出 gitignored `Content/Art/Characters/MCDeathRetargeted/`）。Fight Knockdown/Kickdown B 受害者全程站立（pelvis ~94cm 不倒）不可用；Stand→ProneCrawl 是主動趴下爬行，讀感不對。玩家本體死亡：2.2s 倒地 scrub＋鏡頭鎖 yaw、pitch 緩到 -32°、臂長 400→760cm 漸遠，2.8s 後切觀察者、屍體留場（開局/重開/回選單清除）。附身友軍身體死亡不套用（`TickPossessedBodies` 直回觀察者，EliminatePlayer/BeginDeathFall 雙守衛）；附身敵人是 SpectatorPawn 驅動 EnemyActor，不經此路徑。
 - [x] 射擊中心與路線：槍管 pitch 跟隨準星 ±38°。
 - [x] HUD 狀態全路徑修復（含附身敵人被擊倒清空體力/層數、三標示恢復）。
 
@@ -203,6 +203,8 @@
 - [x] 觀察者介入：抓取定身（活人2s/上限5s、冷卻差異化）、揍物品3下、行為計分、附身敵軍（朝滑鼠方向飛、玩家血紅標記、淡血紅 vignette）、附身友軍完全等同玩家（只顯示「控制中」）、友軍跟隊/卡住傳送/穿牆標記、三標示 HUD 內移。
 - [x] 可破壞物件：木箱/木桶/棺材/寶箱（掉 loot）/椅子/扶手椅/撲克桌/餐桌/後院長椅，同一 ANightmareDestructibleCrate 類參數分級。牛車 450kg 重物級。
 - [x] 血量200定案、物品池40/開局12、UI版面定案。
-- 驗證基準：Tests 唯一失敗既知 Music 音量項；Acceptance 95~96/96（各批）。
-- 待辦：朋友重測搜房（重包 Development zip）、真雙機同步、換彈夾/蹲下動畫、死亡倒地鏡頭漸遠（已記錄未開工）、路障原型、debuff四提案、裝飾木桶一致化/牛車破壞、正式AppId、LFS補推、Restore-AgentSsh實跑、觀察者手骨美術（Human Hand Bones CC0已下載未套用）。
+- [x] 2026-12-31 晚間全 merge：觀察者手骨 HUD（拆方塊框架、整隻手半屏高、掌心朝螢幕中心左右相對、靠外側底緣不畫前臂、高亮做在手上、打物品雙拳琥珀、BREAK 只留文字計數）、玩家死亡倒地（捂腹 IK 修手臂反折、鏡頭鎖定漸遠、屍體留場、附身死亡不套用）、子彈自體微光（琥珀亮芯+光暈、Low 可見、修子彈原本不渲染）、死後標記修復（觀察者/附身敵人標記只標存活玩家與 NPC，死亡/倒地/屍體不標；附身友軍身體仍標）。
+- [x] 槍械模式研究（只研究未施工）：`docs/WEAPON_FIRE_MODES_RESEARCH_2026-12-31.md`——全自動=n 連發間距縮短打到彈匣空、每發扣彈獨立命中；霰彈扣 1 發多顆；彈道變化預留散佈/後座/下墜三介面；順序 n 連發→全自動換參數→霰彈→彈道逐項。
+- 驗證基準：Tests 唯一失敗既知 Music 音量項；Acceptance 95~96/96（各批），全 merge 後里程碑全套重驗。
+- 待辦：朋友重測搜房（重包 Development zip）、真雙機同步、換彈夾/蹲下動畫、死亡倒地/手骨/子彈微光 PIE 判讀、路障原型、debuff四提案、裝飾木桶一致化/牛車破壞、正式AppId、LFS補推、Restore-AgentSsh實跑、握拳 sprite 偏爪狀待改善。
 - 排除公開repo：PAL二進位、Fab素材、captures/、子集字型（fresh clone重跑 package_cap_and_label.py 重建PAL、重建字型子集）。

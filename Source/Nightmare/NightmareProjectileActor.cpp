@@ -8,6 +8,8 @@
 #include "EngineUtils.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Pawn.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 #include "NightmareEnemyActor.h"
 #include "NightmareDestructibleCrate.h"
 #include "NightmareDevCharacter.h"
@@ -40,12 +42,24 @@ ANightmareProjectileActor::ANightmareProjectileActor()
 
 	GrayboxMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("GrayboxMesh"));
 	GrayboxMesh->SetupAttachment(HitBox);
+	GrayboxMesh->SetMobility(EComponentMobility::Movable);
 	GrayboxMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	GrayboxMesh->SetCastShadow(false);
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	if (CubeMesh.Succeeded())
 	{
 		GrayboxMesh->SetStaticMesh(CubeMesh.Object);
+	}
+
+	HaloMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("HaloMesh"));
+	HaloMesh->SetupAttachment(HitBox);
+	HaloMesh->SetMobility(EComponentMobility::Movable);
+	HaloMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	HaloMesh->SetCastShadow(false);
+	HaloMesh->TranslucencySortPriority = 1;
+	if (CubeMesh.Succeeded())
+	{
+		HaloMesh->SetStaticMesh(CubeMesh.Object);
 	}
 
 	ApplyVisualFromHalfExtents();
@@ -100,6 +114,21 @@ float ANightmareProjectileActor::ComputeSweepRadius(const FVector& InHalfExtents
 	return FMath::Clamp(HalfWidth * 2.0f, 14.0f, 24.0f);
 }
 
+FVector ANightmareProjectileActor::ComputeTracerCoreScale(const FVector& InHalfExtents)
+{
+	// 100cm engine cube: length from gameplay extents, 3.5cm bright core.
+	const float LengthCm = FMath::Max(10.0f, static_cast<float>(InHalfExtents.X) * 2.0f);
+	return FVector(LengthCm / 100.0f, 0.035f, 0.035f);
+}
+
+FVector ANightmareProjectileActor::ComputeTracerHaloScale(const FVector& InHalfExtents)
+{
+	// Halo slightly shorter than the core, 8cm faint cross-section —
+	// still inside the 16cm gameplay hit box width.
+	const float LengthCm = FMath::Max(10.0f, static_cast<float>(InHalfExtents.X) * 2.0f);
+	return FVector((LengthCm * 0.92f) / 100.0f, 0.08f, 0.08f);
+}
+
 void ANightmareProjectileActor::ApplyVisualFromHalfExtents()
 {
 	if (HitBox)
@@ -108,12 +137,60 @@ void ANightmareProjectileActor::ApplyVisualFromHalfExtents()
 	}
 	if (GrayboxMesh)
 	{
-		constexpr float DefaultCubeExtent = 50.0f;
-		GrayboxMesh->SetRelativeScale3D(FVector(
-			(HalfExtents.X * 2.0f) / DefaultCubeExtent,
-			(HalfExtents.Y * 2.0f) / DefaultCubeExtent,
-			(HalfExtents.Z * 2.0f) / DefaultCubeExtent));
+		GrayboxMesh->SetRelativeScale3D(ComputeTracerCoreScale(HalfExtents));
 	}
+	if (HaloMesh)
+	{
+		HaloMesh->SetRelativeScale3D(ComputeTracerHaloScale(HalfExtents));
+	}
+}
+
+void ANightmareProjectileActor::ApplyTracerGlowMaterial()
+{
+	// Self-made M_BulletGlow (Scripts/make_bullet_glow_material.py,
+	// seeded in package_seeds.txt): unlit additive, GlowColor x
+	// GlowIntensity emissive, GlowOpacity. Warm amber tracer; core
+	// near-white and hot, halo faint. No point light per bullet —
+	// auto/burst fire would multiply dynamic lights under Low.
+	UMaterialInterface* GlowMat = LoadObject<UMaterialInterface>(
+		nullptr, TEXT("/Game/Art/Materials/M_BulletGlow.M_BulletGlow"));
+	auto ApplyTo = [GlowMat](UStaticMeshComponent* Mesh,
+		const FLinearColor& Color, float Intensity, float Opacity)
+	{
+		if (!Mesh)
+		{
+			return;
+		}
+		if (GlowMat)
+		{
+			if (UMaterialInstanceDynamic* Mid =
+				UMaterialInstanceDynamic::Create(GlowMat, Mesh))
+			{
+				Mid->SetVectorParameterValue(TEXT("GlowColor"), Color);
+				Mid->SetScalarParameterValue(TEXT("GlowIntensity"), Intensity);
+				Mid->SetScalarParameterValue(TEXT("GlowOpacity"), Opacity);
+				Mesh->SetMaterial(0, Mid);
+				return;
+			}
+		}
+		// Fallback (fresh clone before the material script runs):
+		// brighten the engine basic-shape material like the muzzle
+		// flash does, so the bullet is never a gray box.
+		if (UMaterialInterface* Base = Mesh->GetMaterial(0))
+		{
+			if (UMaterialInstanceDynamic* Mid =
+				UMaterialInstanceDynamic::Create(Base, Mesh))
+			{
+				Mid->SetVectorParameterValue(TEXT("Color"),
+					Color * (Intensity * Opacity));
+				Mesh->SetMaterial(0, Mid);
+			}
+		}
+	};
+	ApplyTo(GrayboxMesh, FLinearColor(1.0f, 0.72f, 0.32f), 2.0f, 1.0f);
+	ApplyTo(HaloMesh, FLinearColor(1.0f, 0.55f, 0.15f), 1.1f, 0.12f);
+	UE_LOG(LogTemp, Display, TEXT("BULLETGLOW mat=%s"),
+		GlowMat ? TEXT("asset") : TEXT("fallback"));
 }
 
 void ANightmareProjectileActor::ConfigureProjectile(
@@ -140,6 +217,7 @@ void ANightmareProjectileActor::ConfigureProjectile(
 void ANightmareProjectileActor::BeginPlay()
 {
 	Super::BeginPlay();
+	ApplyTracerGlowMaterial();
 	if (HitBox)
 	{
 		HitBox->OnComponentBeginOverlap.AddDynamic(this, &ANightmareProjectileActor::OnHitBeginOverlap);

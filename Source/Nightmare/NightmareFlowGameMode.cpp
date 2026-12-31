@@ -170,17 +170,110 @@ void ANightmareFlowGameMode::Tick(float DeltaSeconds)
 	{
 		TickRound(DeltaSeconds);
 		TickPossessedBodies();
+		TickDyingPlayers(DeltaSeconds);
 		CheckEliminationAndWin();
 	}
 }
 void ANightmareFlowGameMode::EliminatePlayer(APlayerController* PlayerController)
 {
 	if (!PlayerController) { return; }
+	// Borrowed companion body death is NOT player death: it
+	// returns straight to observer in TickPossessedBodies and
+	// must never play the death fall / camera pull-back. The
+	// possessed player's PlayerState is already bEliminated, so
+	// CheckEliminationAndWin also skips it; this guard keeps the
+	// distinction explicit if that ever changes.
+	if (IsPossessingCompanionBody(PlayerController))
+	{
+		return;
+	}
+	ANightmareDevCharacter* Body =
+		Cast<ANightmareDevCharacter>(PlayerController->GetPawn());
+	if (Body && Body->IsPossessedBody())
+	{
+		return;
+	}
 	if (ANightmarePlayerState* PS = PlayerController->GetPlayerState<ANightmarePlayerState>())
 	{
 		if (PS->bEliminated) { return; }
 		PS->bEliminated = true;
 	}
+	if (!Body)
+	{
+		// No survivor body to fall (already spectating / mid
+		// respawn): settle straight into the spectator.
+		FinishEliminationToSpectator(PlayerController, nullptr);
+		return;
+	}
+	// Death fall first: collapse clip + locked pull-back camera
+	// on the still-possessed body; TickDyingPlayers swaps to
+	// the observer when the fall completes.
+	if (!Body->BeginDeathFall())
+	{
+		FinishEliminationToSpectator(PlayerController, Body);
+		return;
+	}
+	FDyingPlayer Entry;
+	Entry.PC = PlayerController;
+	Entry.Body = Body;
+	DyingPlayers.Add(Entry);
+	UE_LOG(LogTemp, Display, TEXT("NET player dying -> death fall %.2fs then spectator"),
+		ANightmareDevCharacter::DeathFallDuration);
+}
+
+bool ANightmareFlowGameMode::IsPlayerDying(const APlayerController* PC) const
+{
+	for (const FDyingPlayer& Entry : DyingPlayers)
+	{
+		if (Entry.PC.Get() == PC) { return true; }
+	}
+	return false;
+}
+
+void ANightmareFlowGameMode::TickDyingPlayers(float DeltaSeconds)
+{
+	for (int32 i = DyingPlayers.Num() - 1; i >= 0; --i)
+	{
+		FDyingPlayer& Entry = DyingPlayers[i];
+		APlayerController* PC = Entry.PC.Get();
+		ANightmareDevCharacter* Body = Entry.Body.Get();
+		if (!PC)
+		{
+			// Player left mid-fall: body stays as a corpse, no
+			// observer swap and no companion refill (eliminated).
+			if (Body) { Body->FinishDeathFallToCorpse(); }
+			DyingPlayers.RemoveAt(i);
+			continue;
+		}
+		Entry.Elapsed += DeltaSeconds;
+		if (Entry.Elapsed < ANightmareDevCharacter::DeathFallDuration)
+		{
+			continue;
+		}
+		DyingPlayers.RemoveAt(i);
+		FinishEliminationToSpectator(PC, Body);
+	}
+}
+
+void ANightmareFlowGameMode::DestroyDeathCorpses()
+{
+	DyingPlayers.Reset();
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<ANightmareDevCharacter> It(World); It; ++It)
+		{
+			if (It->IsDeathCorpse() || It->IsDying())
+			{
+				It->Destroy();
+			}
+		}
+	}
+}
+
+void ANightmareFlowGameMode::FinishEliminationToSpectator(
+	APlayerController* PlayerController, ANightmareDevCharacter* Body)
+{
+	if (!PlayerController) { return; }
 	APawn* OldPawn = PlayerController->GetPawn();
 	FVector DeathLoc = OldPawn ? OldPawn->GetActorLocation() : FVector(0, -600, 220);
 	FRotator DeathRot = PlayerController->GetControlRotation();
@@ -211,8 +304,19 @@ void ANightmareFlowGameMode::EliminatePlayer(APlayerController* PlayerController
 			DeathRot = (CompanionLoc - (DeathLoc + FVector(0, 0, 250.0f))).Rotation();
 		}
 	}
+	PlayerController->SetIgnoreMoveInput(false);
+	PlayerController->SetIgnoreLookInput(false);
 	PlayerController->UnPossess();
-	if (OldPawn) { OldPawn->Destroy(); }
+	if (Body)
+	{
+		// The fallen body stays in the world as a corpse
+		// (cleaned up on round start/restart/menu).
+		Body->FinishDeathFallToCorpse();
+	}
+	else if (OldPawn)
+	{
+		OldPawn->Destroy();
+	}
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	ANightmareSpectatorPawn* Spectator = GetWorld()->SpawnActor<ANightmareSpectatorPawn>(
@@ -739,6 +843,7 @@ void ANightmareFlowGameMode::StartGameplay(APlayerController* PlayerController)
 		return;
 	}
 
+	DestroyDeathCorpses();
 	SetSpawnersActive(true);
 	int32 Index = 0;
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It, ++Index)
@@ -795,6 +900,7 @@ void ANightmareFlowGameMode::RestartRound(APlayerController* PlayerController)
 	}
 
 	DestroyLiveProjectiles();
+	DestroyDeathCorpses();
 	ResetSpawnerSessions();
 	SetSpawnersActive(true);
 	int32 Index = 0;
@@ -834,6 +940,7 @@ void ANightmareFlowGameMode::ReturnToMainMenu(APlayerController* PlayerControlle
 	SetSpawnersActive(false);
 	RestoreRoundVisuals();
 	DestroyLiveProjectiles();
+	DestroyDeathCorpses();
 	DespawnCompanions();
 	ResetSpawnerSessions();
 	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)

@@ -23,6 +23,9 @@ public:
 	/** Attach rifle parts to BodyMesh hand_r. Safe to call once. */
 	void AttachToHand(USkeletalMeshComponent* BodyMesh);
 	bool IsAttached() const { return bAttached; }
+	/** Death fall: the rifle leaves the hands (hidden) so the
+	 *  collapse clip does not swing it through the body. */
+	void SetPartsVisible(bool bVisible);
 	int32 GetPartCount() const { return Parts.Num(); }
 	FVector GetMuzzleLocation() const;
 	FVector GetAimDirection() const { return AimDirection; }

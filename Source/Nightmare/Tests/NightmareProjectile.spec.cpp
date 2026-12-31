@@ -165,6 +165,23 @@ void FNightmareProjectileSpec::Define()
 			TestEqual(TEXT("z unchanged"), static_cast<float>(Projectile->GetActorLocation().Z), 180.0f);
 		});
 
+		It("tracer visual is a slim core inside a faint halo", [this]()
+		{
+			// Player half extents 40,8,8: hit box 80x16x16cm.
+			const FVector Core =
+				ANightmareProjectileActor::ComputeTracerCoreScale(FVector(40.0f, 8.0f, 8.0f));
+			const FVector Halo =
+				ANightmareProjectileActor::ComputeTracerHaloScale(FVector(40.0f, 8.0f, 8.0f));
+			// 100cm cube scale -> cm cross-sections 3.5 core / 8 halo.
+			TestTrue(TEXT("core length 80cm"),
+				FMath::IsNearlyEqual(static_cast<float>(Core.X) * 100.0f, 80.0f, 0.01f));
+			TestTrue(TEXT("core slimmer than hit box"),
+				Core.Y * 100.0f < 16.0f && Core.Y > 0.0f);
+			TestTrue(TEXT("halo wider than core"), Halo.Y > Core.Y);
+			TestTrue(TEXT("halo inside hit box width"), Halo.Y * 100.0f <= 16.0f);
+			TestTrue(TEXT("halo shorter than core"), Halo.X < Core.X);
+		});
+
 		It("TickFlight returns zero when already consumed", [this]()
 		{
 			ANightmareProjectileActor* Projectile = NewObject<ANightmareProjectileActor>(GetTransientPackage());

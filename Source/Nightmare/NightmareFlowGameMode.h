@@ -31,8 +31,14 @@ public:
 	virtual void PostLogin(APlayerController* NewPlayer) override;
 	virtual void Logout(AController* Exiting) override;
 	virtual void Tick(float DeltaSeconds) override;
-	/** Host authority: eliminate one player into floating spectator (M1). */
+	/** Host authority: eliminate one player (M1). The player's own
+	 *  body first plays the death fall with locked pull-back
+	 *  camera (ANightmareDevCharacter::BeginDeathFall), then
+	 *  TickDyingPlayers swaps the controller to the floating
+	 *  spectator and leaves the corpse. A possessed companion
+	 *  body never enters here (TickPossessedBodies owns it). */
 	void EliminatePlayer(APlayerController* PlayerController);
+	bool IsPlayerDying(const APlayerController* PC) const;
 	/** Observer possession of an NPC companion (user 2026-12-29):
 	 * fully equivalent to another player. A fresh player body
 	 * (complete HUD/jump/collect/use/fire/roll, round-start setup)
@@ -145,6 +151,19 @@ protected:
 	int32 CountTotalTeammates() const;
 	void CheckEliminationAndWin();
 	void TickPossessedBodies();
+	void TickDyingPlayers(float DeltaSeconds);
+	/** Death fall finished: spawn/possess the observer spectator
+	 *  (above nearest living companion) and leave the corpse. */
+	void FinishEliminationToSpectator(APlayerController* PlayerController,
+		ANightmareDevCharacter* Body);
+	void DestroyDeathCorpses();
+	struct FDyingPlayer
+	{
+		TWeakObjectPtr<APlayerController> PC;
+		TWeakObjectPtr<ANightmareDevCharacter> Body;
+		float Elapsed = 0.0f;
+	};
+	TArray<FDyingPlayer> DyingPlayers;
 	struct FPossessedBody
 	{
 		TWeakObjectPtr<APlayerController> PC;

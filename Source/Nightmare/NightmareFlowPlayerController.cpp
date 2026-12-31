@@ -503,6 +503,10 @@ void ANightmareFlowPlayerController::ClientShowRoundAnnouncement_Implementation(
 void ANightmareFlowPlayerController::ClientEnterSpectator_Implementation()
 {
 	bSpectating = true;
+	// Death fall locked move/look input on this client; the
+	// observer must get both back (server clears its own PC).
+	SetIgnoreMoveInput(false);
+	SetIgnoreLookInput(false);
 	HideFailPopup();
 	if (MainMenuWidget) { MainMenuWidget->SetVisibility(ESlateVisibility::Collapsed); }
 	bMainMenuVisible = false;
@@ -666,20 +670,29 @@ bool ANightmareFlowPlayerController::TestObserverSignStates()
 	SpectatorHudWidget->SetPunchFeedback(0, false);
 	const bool bDim = SpectatorHudWidget->GetGrabSignState() == 0
 		&& SpectatorHudWidget->GetPossessSignState() == 0
-		&& SpectatorHudWidget->GetBreakSignState() == 0;
+		&& SpectatorHudWidget->GetBreakSignState() == 0
+		&& SpectatorHudWidget->GetHandPoseForHud(false) == 0
+		&& SpectatorHudWidget->GetHandPoseForHud(true) == 0;
 	// Lit: grab + break targets in range.
 	SpectatorHudWidget->SetSignAvailability(true, true);
 	const bool bLit = SpectatorHudWidget->GetGrabSignState() == 1
 		&& SpectatorHudWidget->GetBreakSignState() == 1;
 	// Active: grabbing + channeling possess + punch landed.
 	SpectatorHudWidget->SetGrabFeedback(true, 0.5f, 0.8f, true);
+	SpectatorHudWidget->SetPunchFeedback(0, false);
+	const bool bCurl = SpectatorHudWidget->GetHandPoseForHud(false) == 1
+		&& SpectatorHudWidget->GetHandPoseForHud(true) == 1;
 	SpectatorHudWidget->SetPunchFeedback(2, true);
 	const bool bActive = SpectatorHudWidget->GetGrabSignState() == 2
 		&& SpectatorHudWidget->GetPossessSignState() == 2
-		&& SpectatorHudWidget->GetBreakSignState() == 2;
+		&& SpectatorHudWidget->GetBreakSignState() == 2
+		&& bCurl
+		&& SpectatorHudWidget->GetHandPoseForHud(false) == 2
+		&& SpectatorHudWidget->GetHandPoseForHud(true) == 2;
 	UE_LOG(LogTemp, Display,
-		TEXT("OBSERVER_ACCEPT sign_states dim=%d lit=%d active=%d"),
-		bDim ? 1 : 0, bLit ? 1 : 0, bActive ? 1 : 0);
+		TEXT("OBSERVER_ACCEPT sign_states dim=%d lit=%d active=%d hand_curl=%d hand_fist=%d"),
+		bDim ? 1 : 0, bLit ? 1 : 0, bActive ? 1 : 0, bCurl ? 1 : 0,
+		SpectatorHudWidget->GetHandPoseForHud(false) == 2 ? 1 : 0);
 	// Restore live state next RefreshSpectatorHud tick.
 	SpectatorHudWidget->SetGrabFeedback(false, 0.0f, 0.0f, false);
 	SpectatorHudWidget->SetPunchFeedback(0, false);
@@ -695,6 +708,24 @@ void ANightmareFlowPlayerController::ApplyObserverSignCaptureState(const FString
 		SpectatorHudWidget->SetSignAvailability(true, true);
 		SpectatorHudWidget->SetGrabFeedback(false, 0.0f, 0.0f, false);
 		SpectatorHudWidget->SetPunchFeedback(0, false);
+	}
+	else if (State == TEXT("grab"))
+	{
+		SpectatorHudWidget->SetSignAvailability(false, false);
+		SpectatorHudWidget->SetGrabFeedback(true, 0.0f, 0.8f, true);
+		SpectatorHudWidget->SetPunchFeedback(0, false);
+	}
+	else if (State == TEXT("possess"))
+	{
+		SpectatorHudWidget->SetSignAvailability(false, false);
+		SpectatorHudWidget->SetGrabFeedback(true, 0.52f, 0.8f, true);
+		SpectatorHudWidget->SetPunchFeedback(0, false);
+	}
+	else if (State == TEXT("punch"))
+	{
+		SpectatorHudWidget->SetSignAvailability(false, true);
+		SpectatorHudWidget->SetGrabFeedback(false, 0.0f, 0.0f, false);
+		SpectatorHudWidget->SetPunchFeedback(2, true);
 	}
 	else if (State == TEXT("active"))
 	{

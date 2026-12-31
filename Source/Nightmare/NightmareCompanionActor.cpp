@@ -535,11 +535,12 @@ FString ANightmareCompanionActor::GetCurrentAnimName() const
 APawn* ANightmareCompanionActor::ResolveLeader()
 {
 	// Only a living survivor pawn leads (2026-12-27): when the player
-	// dies their pawn is destroyed and replaced by a spectator, and
-	// following either would let the observer steer the companion (or
-	// chase a corpse location). With no survivor leader the companion
-	// holds its own ground: LeaderDist reads 0, flee biases to centre.
-	if (Leader && IsValid(Leader) && Leader->IsA<ANightmareDevCharacter>())
+	// dies they fall, then spectate, and following either would let
+	// the observer steer the companion (or chase a corpse location).
+	// With no survivor leader the companion holds its own ground:
+	// LeaderDist reads 0, flee biases to centre.
+	if (Leader && IsValid(Leader) && Leader->IsA<ANightmareDevCharacter>()
+		&& !Cast<ANightmareDevCharacter>(Leader)->IsDeathFallActive())
 	{
 		return Leader;
 	}
@@ -549,7 +550,8 @@ APawn* ANightmareCompanionActor::ResolveLeader()
 		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
 		{
 			APawn* Pawn = It->Get() ? It->Get()->GetPawn() : nullptr;
-			if (Pawn && Pawn->IsA<ANightmareDevCharacter>())
+			if (Pawn && Pawn->IsA<ANightmareDevCharacter>()
+				&& !Cast<ANightmareDevCharacter>(Pawn)->IsDeathFallActive())
 			{
 				Leader = Pawn;
 				break;

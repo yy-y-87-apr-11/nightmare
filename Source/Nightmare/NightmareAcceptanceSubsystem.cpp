@@ -29,6 +29,7 @@
 #include "NightmareItemTypes.h"
 #include "NightmareStaminaComponent.h"
 #include "NightmareSpectatorPawn.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "NightmareInventoryComponent.h"
 #include "NightmareWeaponComponent.h"
 #include "NightmareProjectileActor.h"
@@ -1023,12 +1024,56 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 
 	case EStep::WaitSpectator:
 		TopUpCompanions();
+		// Death fall precedes the observer swap: record the
+		// dying body + locked pull-back camera while it plays.
+		if (FlowPC)
+		{
+			if (ANightmareDevCharacter* Dying =
+				Cast<ANightmareDevCharacter>(FlowPC->GetPawn()))
+			{
+				if (Dying->IsDying())
+				{
+					if (!bDeathFallSeen)
+					{
+						bDeathFallSeen = true;
+						DeathFallClipName = Dying->GetDeathClipName();
+						if (Dying->GetCameraBoom())
+						{
+							DeathFallArmStart = Dying->GetCameraBoom()->TargetArmLength;
+						}
+					}
+					if (Dying->GetCameraBoom())
+					{
+						DeathFallArmMax = FMath::Max(DeathFallArmMax,
+							Dying->GetCameraBoom()->TargetArmLength);
+					}
+				}
+			}
+		}
 		if (FlowGM && FlowPC && FlowPC->IsSpectating()
 			&& FlowGM->GetFlowPhase() == ENightmareFlowPhase::Playing
 			&& Cast<ANightmareSpectatorPawn>(FlowPC->GetPawn())
 			&& FlowGM->GetAliveCompanionCount() >= 1)
 		{
 			Report(true, TEXT("player death spectates while companion alive (no settlement)"));
+			Report(bDeathFallSeen, TEXT("death fall played before observer swap"));
+			Report(DeathFallArmMax > DeathFallArmStart + 100.0f,
+				TEXT("death camera locked and pulled back"));
+			{
+				bool bCorpseLeft = false;
+				if (GetWorld())
+				{
+					for (TActorIterator<ANightmareDevCharacter> It(GetWorld()); It; ++It)
+					{
+						if (It->IsDeathCorpse()) { bCorpseLeft = true; }
+					}
+				}
+				Report(bCorpseLeft, TEXT("fallen body remains as corpse"));
+			}
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("DEATHFALL_ACCEPT seen=%d clip=%s arm %.0f->%.0f"),
+				bDeathFallSeen ? 1 : 0, *DeathFallClipName,
+				DeathFallArmStart, DeathFallArmMax);
 			Report(FlowPC->IsSpectatorHudVisible(),
 				TEXT("spectator HUD banner visible"));
 			Report(FlowPC->IsSpectatorStatusHudVisible(),
@@ -1074,6 +1119,17 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 		{
 			Report(FlowPC->GetSpectatorMarkerCount() > 0,
 				TEXT("spectator ally markers visible (through-wall + distance)"));
+			// Dead players keep no marker (PIE 2026-12-31): the
+			// local player just died, so every marker must belong
+			// to a living companion and nothing else.
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("ALLY_MARKER_COUNT markers=%d alive_companions=%d"),
+				FlowPC->GetSpectatorMarkerCount(),
+				FlowGM ? FlowGM->GetAliveCompanionCount() : -1);
+			Report(FlowGM
+				&& FlowPC->GetSpectatorMarkerCount()
+					== FlowGM->GetAliveCompanionCount(),
+				TEXT("dead player has no ally marker (living only)"));
 			// AddControllerYawInput accumulates and applies on the
 			// controller tick, so look once (36 * InputYawScale 2.5 = 90)
 			// and measure on a later frame; looping here would spin.

@@ -300,6 +300,8 @@ AActor* ANightmareSpectatorPawn::FindGrabTarget(NightmareObserver::ETargetKind& 
 	}
 	for (TActorIterator<ANightmareDevCharacter> It(GetWorld()); It; ++It)
 	{
+		// A dying/corpse body is not a living human to grab.
+		if (It->IsDeathFallActive()) { continue; }
 		Consider(*It, NightmareObserver::ETargetKind::LivingHuman);
 	}
 	if (Best) { OutDistCm = BestDist; OutScore = BestScore; }

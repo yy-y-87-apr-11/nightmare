@@ -3,6 +3,12 @@
 /Game/Art/Characters/realistic_zombie_man/realistic-zombie-man/StaticMeshes/realistic-zombie-man.realistic-zombie-man
 /Game/Art/Characters/survivor_suited/survivor_suited/SkeletalMeshes/
 /Game/UI/CreepingVeins/M_CreepingVeins.M_CreepingVeins
+/Game/UI/ObserverHands/T_HandOpen_L.T_HandOpen_L
+/Game/UI/ObserverHands/T_HandOpen_R.T_HandOpen_R
+/Game/UI/ObserverHands/T_HandCurl_L.T_HandCurl_L
+/Game/UI/ObserverHands/T_HandCurl_R.T_HandCurl_R
+/Game/UI/ObserverHands/T_HandFist_L.T_HandFist_L
+/Game/UI/ObserverHands/T_HandFist_R.T_HandFist_R
 /Game/Art/Decals/M_DecalBloodDrag.M_DecalBloodDrag
 /Game/Art/Decals/M_DecalBloodDrips.M_DecalBloodDrips
 /Game/Art/Decals/M_DecalBloodDryStain.M_DecalBloodDryStain
@@ -16,6 +22,8 @@
 /Game/Art/Decals/Megascans/M_MegaBloodStain.M_MegaBloodStain
 /Game/Art/Decals/Megascans/M_MegaHandSmear.M_MegaHandSmear
 /Game/Art/Materials/M_Asphalt025C.M_Asphalt025C
+/Game/Art/Materials/M_BulletGlow.M_BulletGlow
+/Game/Art/Materials/M_EnemyDebuffGlow.M_EnemyDebuffGlow
 /Game/Art/Materials/M_Concrete034.M_Concrete034
 /Game/Art/Materials/M_DryGrassTurf.M_DryGrassTurf
 /Game/Art/Materials/M_GroundPathWorld.M_GroundPathWorld

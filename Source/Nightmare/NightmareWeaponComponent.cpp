@@ -1,5 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 #include "NightmareWeaponComponent.h"
+#include "NightmareDevCharacter.h"
 #include "GameFramework/Pawn.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -186,6 +187,19 @@ UNightmareWeaponComponent::UNightmareWeaponComponent()
 	// its clip; default tick group would let the mesh overwrite it.
 	PrimaryComponentTick.TickGroup = TG_PostUpdateWork;
 	SetIsReplicatedByDefault(true);
+}
+
+void UNightmareWeaponComponent::SetPartsVisible(bool bVisible)
+{
+	for (UStaticMeshComponent* Part : Parts)
+	{
+		if (Part) { Part->SetVisibility(bVisible); }
+	}
+	if (!bVisible)
+	{
+		if (MuzzleFlash) { MuzzleFlash->SetVisibility(false); }
+		if (MuzzleLight) { MuzzleLight->SetIntensity(0.0f); }
+	}
 }
 
 void UNightmareWeaponComponent::AttachToHand(USkeletalMeshComponent* BodyMesh)
@@ -422,7 +436,79 @@ void UNightmareWeaponComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		const FVector AxisBase = ActorLoc + Right * 16.0f + FVector::UpVector * 58.0f;
 		const FVector Recoil = ComputeRecoilOffset(RecoilTime);
 		FVector Loc;
-		if (BodyMeshRef && RollAlpha < 0.0f)
+		// Death fall: the rifle is hidden, but this tick used to keep
+		// IK-ing both arms to the standing grip points (AxisBase is
+		// capsule-anchored at standing height) while the collapse
+		// clip sank the body to the floor -- hands ended up folded
+		// overhead/behind the back instead of clutching the belly.
+		// During dying/corpse, IK both wrists to the belly instead,
+		// tracking the pelvis/spine bones as the body collapses.
+		const ANightmareDevCharacter* DeathOwner =
+			Cast<ANightmareDevCharacter>(GetOwner());
+		const bool bDeathClutch = BodyMeshRef && DeathOwner
+			&& DeathOwner->IsDeathFallActive();
+		if (bDeathClutch)
+		{
+			BodyMeshRef->RefreshBoneTransforms();
+			const FVector PelvisLoc =
+				BodyMeshRef->GetBoneLocation(TEXT("pelvis"));
+			const FVector SpineLoc =
+				BodyMeshRef->GetBoneLocation(TEXT("spine_02"));
+			const FVector Belly = FMath::Lerp(PelvisLoc, SpineLoc, 0.4f)
+				+ Fwd * 16.0f;
+			const FVector LeftWrist = Belly - Right * 7.0f + Up * 2.0f;
+			const FVector RightWrist = Belly + Right * 7.0f - Up * 2.0f;
+			SolveArm(BodyMeshRef, TEXT("upperarm_l"), TEXT("lowerarm_l"),
+				LeftWrist, Belly - Fwd * 20.0f - Right * 55.0f - Up * 15.0f);
+			SolveArm(BodyMeshRef, TEXT("upperarm_r"), TEXT("lowerarm_r"),
+				RightWrist, Belly - Fwd * 20.0f + Right * 55.0f - Up * 15.0f);
+			const float CurlClutch[3] = {35.0f, 45.0f, 30.0f};
+			const float ThumbClutch[3] = {15.0f, 20.0f, 10.0f};
+			// Palms pressed to the belly, fingers across it.
+			PoseHand(BodyMeshRef, TEXT("l"), LeftWrist,
+				Right * 0.8f - Up * 0.4f, -Fwd, CurlClutch, ThumbClutch,
+				LeftWrist + Up * 3.0f, Up * 0.8f + Right * 0.3f);
+			PoseHand(BodyMeshRef, TEXT("r"), RightWrist,
+				-Right * 0.8f - Up * 0.4f, -Fwd, CurlClutch, ThumbClutch,
+				RightWrist + Up * 3.0f, Up * 0.8f - Right * 0.3f);
+			BodyMeshRef->MarkRenderTransformDirty();
+			BodyMeshRef->MarkRenderDynamicDataDirty();
+			// Sleeves follow leader pose; copy edited arm bones.
+			TArray<USkeletalMeshComponent*> Meshes;
+			GetOwner()->GetComponents<USkeletalMeshComponent>(Meshes);
+			for (USkeletalMeshComponent* Follower : Meshes)
+			{
+				if (!Follower || Follower == BodyMeshRef
+					|| Follower->LeaderPoseComponent != BodyMeshRef) { continue; }
+				auto CopyBone = [&](const FName& Bone)
+				{
+					const FTransform T = BodyMeshRef->GetBoneTransform(Bone);
+					SetBoneWorld(Follower, Bone, T.GetLocation(),
+						T.GetRotation(), T.GetScale3D());
+				};
+				for (const TCHAR* Bone : {TEXT("upperarm_r"), TEXT("lowerarm_r"),
+					TEXT("hand_r"), TEXT("upperarm_l"), TEXT("lowerarm_l"),
+					TEXT("hand_l")})
+				{
+					CopyBone(FName(Bone));
+				}
+				for (const TCHAR* Side : {TEXT("r"), TEXT("l")})
+				{
+					for (const TCHAR* Finger : {TEXT("thumb"), TEXT("index"),
+						TEXT("middle"), TEXT("ring"), TEXT("pinky")})
+					{
+						for (int32 Joint = 1; Joint <= 3; ++Joint)
+						{
+							CopyBone(FName(*FingerBone(Finger, Joint, Side)));
+						}
+					}
+				}
+				Follower->MarkRenderTransformDirty();
+				Follower->MarkRenderDynamicDataDirty();
+			}
+			Loc = Belly;
+		}
+		else if (BodyMeshRef && RollAlpha < 0.0f)
 		{
 			const FVector GripWrist = AxisBase + Fwd * 21.0f + Right * 5.0f - Up * 7.0f;
 			const FVector SupportWrist = AxisBase + Fwd * 45.0f - Right * 2.0f - Up * 14.0f;

@@ -104,6 +104,12 @@ private:
 	FVector HoverTargetLocation = FVector::ZeroVector;
 	FVector RollStartLocation = FVector::ZeroVector;
 	bool bSpectatorTurnSetup = false;
+	// Death fall observation (WaitSpectator): dying body seen,
+	// camera arm pulled back, corpse left behind.
+	bool bDeathFallSeen = false;
+	float DeathFallArmStart = -1.0f;
+	float DeathFallArmMax = -1.0f;
+	FString DeathFallClipName;
 	bool bSpectatorTurnMeasured = false;
 	float SpectatorMoveStartStepTime = 0.0f;
 	FVector SpectatorTurnStartLocation = FVector::ZeroVector;

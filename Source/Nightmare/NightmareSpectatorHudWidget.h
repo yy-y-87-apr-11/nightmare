@@ -9,6 +9,8 @@
 class UTextBlock;
 class UBorder;
 class UCanvasPanel;
+class UImage;
+class UTexture2D;
 
 /**
  * Persistent observer banner shown while the local player is dead but
@@ -59,6 +61,11 @@ public:
 	int32 GetPossessSignState() const { return PossessSignState; }
 	int32 GetBreakSignState() const { return BreakSignState; }
 	int32 GetPunchHitsShown() const { return PunchHitsShown; }
+	/** Hand-bone pose per side (0 open, 1 fingers curled, 2 fist):
+	 * grabbing curls the left hand, channeling possess curls the
+	 * right, punching an item fists both forward (2026-12-31). */
+	int32 GetHandPoseForHud(bool bRightHand) const
+	{ return bRightHand ? RightHandPose : LeftHandPose; }
 	float GetChannel01Shown() const { return Channel01Shown; }
 
 	/** Clamp a projected marker into the viewport edge (pure). */
@@ -89,6 +96,13 @@ private:
 	UPROPERTY() TArray<TObjectPtr<UTextBlock>> SignIcons;
 	UPROPERTY() TArray<TObjectPtr<UTextBlock>> SignWords;
 	UPROPERTY() TArray<TObjectPtr<UTextBlock>> SignKeys;
+	// Hand-bone images over the GRAB (left) / POSSESS (right) signs;
+	// highlight tint + pose sprite carry the sign state on the hand.
+	UPROPERTY() TArray<TObjectPtr<UImage>> HandImages;
+	UPROPERTY() TArray<TObjectPtr<UImage>> HandGlowImages; // tinted halo copy behind each hand
+	UPROPERTY() TArray<TObjectPtr<UTexture2D>> HandTextures; // [side][pose] flattened
+	int32 LeftHandPose = 0;
+	int32 RightHandPose = 0;
 	void RefreshSigns();
 	bool bGrabAvailableShown = false;
 	bool bPunchAvailableShown = false;
@@ -102,4 +116,5 @@ private:
 	bool bCanPossessShown = false;
 	int32 PunchHitsShown = 0;
 	int32 VisibleMarkerCount = 0;
+	FVector2D LastGeomSize = FVector2D(2560.0f, 1440.0f); // slate units, for hand sizing
 };

@@ -6,7 +6,9 @@
 #include "Components/Border.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/Image.h"
 #include "Components/TextBlock.h"
+#include "Engine/Texture2D.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "NightmareGothicFonts.h"
@@ -16,6 +18,7 @@
 #include "Camera/PlayerCameraManager.h"
 #include "NightmareCompanionActor.h"
 #include "NightmareDevCharacter.h"
+#include "NightmareStaminaComponent.h"
 
 namespace NightmareSpectatorHudPrivate
 {
@@ -192,27 +195,42 @@ TSharedRef<SWidget> UNightmareSpectatorHudWidget::RebuildWidget()
 		MarkerLabels.Add(Marker);
 	}
 
-	// Three-sign observer HUD (user 2026-12-30): GRAB left,
-	// POSSESS right, BREAK bottom-centre -- Soul Sacrifice
-	// save/sacrifice layout. Big pictogram + word + key teaches the
-	// verb by itself, so the bottom-right tutorial list is gone.
-	// Dim = cannot interact now, lit = in range, glow+shake = using.
-	// Side signs sit at 15%/85% width rather than hugging the
-	// viewport edges, reserving the outer margins for later art.
+	// Observer HUD (2026-12-31 user revision): two WHOLE hands,
+	// palms facing the screen centre, at least half the viewport
+	// tall, on a layer BELOW the rest of the HUD (ZOrder -10).
+	// GRAB left hand, POSSESS right hand; BREAK has NO centre
+	// hands -- both side hands fist to show punching an item,
+	// only the BREAK word/count remains bottom-centre.
 	SignPanels.Reset(); SignBacks.Reset(); SignIcons.Reset();
 	SignWords.Reset(); SignKeys.Reset();
+	// Hand-bone sprites (CC0 Mint Human Hand Bones, rendered by
+	// Scripts/make_observer_hand_sprites.py): palms face the SCREEN
+	// CENTRE (left palm right, right palm left), not the player's
+	// face -- side silhouettes framing the centre, Soul Sacrifice
+	// save/sacrifice layout (2026-12-31 user correction).
+	HandTextures.Reset();
+	for (const TCHAR* Side : { TEXT("L"), TEXT("R") })
+	{
+		for (const TCHAR* Pose : { TEXT("Open"), TEXT("Curl"), TEXT("Fist") })
+		{
+			HandTextures.Add(LoadObject<UTexture2D>(nullptr,
+				*FString::Printf(TEXT("/Game/UI/ObserverHands/T_Hand%s_%s.T_Hand%s_%s"),
+					Pose, Side, Pose, Side)));
+		}
+	}
+	HandImages.Reset(); HandGlowImages.Reset();
 	struct FSignDef { const TCHAR* Icon; const TCHAR* Word; const TCHAR* Key;
 		FAnchors Anchor; FVector2D Align; FVector2D Pos; FVector2D Size; };
 	const FSignDef Defs[3] = {
 		{ TEXT("><"), TEXT("GRAB"), TEXT("HOLD LMB"),
-			FAnchors(0.15f, 0.5f, 0.15f, 0.5f), FVector2D(0.5f, 0.5f),
-			FVector2D(0.0f, 118.0f), FVector2D(200.0f, 172.0f) },
+			FAnchors(0.0f, 1.0f, 0.0f, 1.0f), FVector2D(0.0f, 1.0f),
+			FVector2D(-30.0f, 0.0f), FVector2D(640.0f, 1080.0f) },
 		{ TEXT("<>"), TEXT("POSSESS"), TEXT("HOLD RMB"),
-			FAnchors(0.85f, 0.5f, 0.85f, 0.5f), FVector2D(0.5f, 0.5f),
-			FVector2D(0.0f, 118.0f), FVector2D(230.0f, 172.0f) },
+			FAnchors(1.0f, 1.0f, 1.0f, 1.0f), FVector2D(1.0f, 1.0f),
+			FVector2D(30.0f, 0.0f), FVector2D(640.0f, 1080.0f) },
 		{ TEXT("X"), TEXT("BREAK"), TEXT("LMB ITEM"),
 			FAnchors(0.5f, 1.0f, 0.5f, 1.0f), FVector2D(0.5f, 1.0f),
-			FVector2D(0.0f, -14.0f), FVector2D(210.0f, 156.0f) },
+			FVector2D(0.0f, -30.0f), FVector2D(360.0f, 112.0f) },
 	};
 	for (int32 i = 0; i < 3; ++i)
 	{
@@ -225,15 +243,51 @@ TSharedRef<SWidget> UNightmareSpectatorHudWidget::RebuildWidget()
 			PanelSlot->SetAlignment(Defs[i].Align);
 			PanelSlot->SetPosition(Defs[i].Pos);
 			PanelSlot->SetSize(Defs[i].Size);
+			// Hands below HUD text/markers; BREAK word above hands.
+			PanelSlot->SetZOrder(i < 2 ? -10 : 0);
 		}
 		UBorder* Back = WidgetTree->ConstructWidget<UBorder>(
 			UBorder::StaticClass(), *FString::Printf(TEXT("ObserverSignBack%d"), i));
-		Back->SetBrushColor(FLinearColor(0.02f, 0.02f, 0.02f, 0.45f));
-		Back->SetVisibility(ESlateVisibility::HitTestInvisible);
+		Back->SetBrushColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
+		Back->SetVisibility(ESlateVisibility::Collapsed); // no box frame: hands ARE the sign
 		if (UCanvasPanelSlot* BackSlot = Panel->AddChildToCanvas(Back))
 		{
 			BackSlot->SetAnchors(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
 			BackSlot->SetOffsets(FMargin(0.0f));
+		}
+		if (i < 2)
+		{
+			UImage* Glow = WidgetTree->ConstructWidget<UImage>(
+				UImage::StaticClass(), *FString::Printf(TEXT("ObserverHandGlow%d"), i));
+			Glow->SetVisibility(ESlateVisibility::HitTestInvisible);
+			if (UTexture2D* Tex = HandTextures.IsValidIndex(i * 3) ? HandTextures[i * 3].Get() : nullptr)
+			{ Glow->SetBrushFromTexture(Tex, false); }
+			if (UCanvasPanelSlot* GlowSlot = Panel->AddChildToCanvas(Glow))
+			{
+				GlowSlot->SetAnchors(FAnchors(0.5f, 1.0f, 0.5f, 1.0f));
+				GlowSlot->SetAlignment(FVector2D(0.5f, 1.0f));
+				// Hands hug the outer sides and the bottom edge
+				// (2026-12-31): little side margin, wrist cut hidden
+				// by the bottom edge so no forearm needs drawing.
+				GlowSlot->SetPosition(FVector2D(i == 0 ? -130.0f : 130.0f, 55.0f));
+				GlowSlot->SetSize(FVector2D(760.0f, 1040.0f));
+			}
+			HandGlowImages.Add(Glow);
+			UImage* Hand = WidgetTree->ConstructWidget<UImage>(
+				UImage::StaticClass(), *FString::Printf(TEXT("ObserverHand%d"), i));
+			Hand->SetVisibility(ESlateVisibility::HitTestInvisible);
+			if (UTexture2D* Tex = HandTextures.IsValidIndex(i * 3) ? HandTextures[i * 3].Get() : nullptr)
+			{
+				Hand->SetBrushFromTexture(Tex, false);
+			}
+			if (UCanvasPanelSlot* HandSlot = Panel->AddChildToCanvas(Hand))
+			{
+				HandSlot->SetAnchors(FAnchors(0.5f, 1.0f, 0.5f, 1.0f));
+				HandSlot->SetAlignment(FVector2D(0.5f, 1.0f));
+				HandSlot->SetPosition(FVector2D(i == 0 ? -130.0f : 130.0f, 55.0f)); // outer side + bottom edge, see glow slot
+				HandSlot->SetSize(FVector2D(710.0f, 980.0f));
+			}
+			HandImages.Add(Hand);
 		}
 		UTextBlock* Icon = MakeLabel(WidgetTree,
 			*FString::Printf(TEXT("ObserverSignIcon%d"), i), 64,
@@ -254,9 +308,9 @@ TSharedRef<SWidget> UNightmareSpectatorHudWidget::RebuildWidget()
 		Word->SetText(FText::FromString(Defs[i].Word));
 		if (UCanvasPanelSlot* WordSlot = Panel->AddChildToCanvas(Word))
 		{
-			WordSlot->SetAnchors(FAnchors(0.5f, 0.0f, 0.5f, 0.0f));
-			WordSlot->SetAlignment(FVector2D(0.5f, 0.0f));
-			WordSlot->SetPosition(FVector2D(0.0f, 88.0f));
+			WordSlot->SetAnchors(FAnchors(0.5f, i < 2 ? 1.0f : 0.0f, 0.5f, i < 2 ? 1.0f : 0.0f));
+			WordSlot->SetAlignment(FVector2D(0.5f, i < 2 ? 1.0f : 0.0f));
+			WordSlot->SetPosition(FVector2D(0.0f, i < 2 ? -96.0f : 0.0f));
 			WordSlot->SetSize(FVector2D(230.0f, 48.0f));
 		}
 		UTextBlock* Key = MakeLabel(WidgetTree,
@@ -266,11 +320,12 @@ TSharedRef<SWidget> UNightmareSpectatorHudWidget::RebuildWidget()
 		Key->SetText(FText::FromString(Defs[i].Key));
 		if (UCanvasPanelSlot* KeySlot = Panel->AddChildToCanvas(Key))
 		{
-			KeySlot->SetAnchors(FAnchors(0.5f, 0.0f, 0.5f, 0.0f));
-			KeySlot->SetAlignment(FVector2D(0.5f, 0.0f));
-			KeySlot->SetPosition(FVector2D(0.0f, 140.0f));
+			KeySlot->SetAnchors(FAnchors(0.5f, i < 2 ? 1.0f : 0.0f, 0.5f, i < 2 ? 1.0f : 0.0f));
+			KeySlot->SetAlignment(FVector2D(0.5f, i < 2 ? 1.0f : 0.0f));
+			KeySlot->SetPosition(FVector2D(0.0f, i < 2 ? -52.0f : 54.0f));
 			KeySlot->SetSize(FVector2D(230.0f, 28.0f));
 		}
+		Icon->SetVisibility(ESlateVisibility::Collapsed);
 		SignPanels.Add(Panel); SignBacks.Add(Back); SignIcons.Add(Icon);
 		SignWords.Add(Word); SignKeys.Add(Key);
 	}
@@ -311,6 +366,14 @@ void UNightmareSpectatorHudWidget::RefreshSigns()
 		: (bGrabFeedbackShown && bCanPossessShown ? 1 : 0);
 	BreakSignState = bPunchActiveShown ? 2 : (bPunchAvailableShown ? 1 : 0);
 	const int32 States[3] = { GrabSignState, PossessSignState, BreakSignState };
+	// Hand poses: grabbing curls the left fingers, channeling
+	// possess curls the right, punching an item fists BOTH hands
+	// forward (scale up + thrust toward centre in the panel loop).
+	const bool bPunchPose = bPunchActiveShown
+		|| (bPunchAvailableShown && !bGrabAvailableShown && !bGrabFeedbackShown);
+	LeftHandPose = bPunchPose ? 2 : (bGrabFeedbackShown ? 1 : 0);
+	RightHandPose = bPunchPose ? 2 : (bChanneling ? 1 : 0);
+	const int32 HandPoses[2] = { LeftHandPose, RightHandPose };
 	const FLinearColor LitColors[3] = {
 		FLinearColor(0.45f, 1.0f, 0.55f, 1.0f),   // GRAB green
 		FLinearColor(1.0f, 0.45f, 0.35f, 1.0f),   // POSSESS blood red
@@ -342,14 +405,117 @@ void UNightmareSpectatorHudWidget::RefreshSigns()
 				: FLinearColor(LitColors[i].R * 0.16f, LitColors[i].G * 0.16f,
 					LitColors[i].B * 0.16f, State == 2 ? 0.55f : 0.38f));
 		}
+		if (i < 2 && HandImages.IsValidIndex(i) && HandImages[i])
+		{
+			// Highlight lives on the hand: dim bone when the verb is
+			// unavailable, lit tint in range, glowing pulse in use.
+			const int32 TexIdx = i * 3 + HandPoses[i];
+			if (HandTextures.IsValidIndex(TexIdx) && HandTextures[TexIdx])
+			{
+				HandImages[i]->SetBrushFromTexture(HandTextures[TexIdx], false);
+			}
+			FLinearColor HandCol(0.42f, 0.40f, 0.38f, 0.55f);
+			if (bPunchPose)
+			{
+				// Both side fists glow amber with the BREAK sign.
+				HandCol = FLinearColor::White * (0.35f * Pulse)
+					+ LitColors[2] * (0.75f * Pulse);
+				HandCol.A = 1.0f;
+			}
+			if (State == 1)
+			{
+				HandCol = FLinearColor::White * 0.55f + LitColors[i] * 0.45f;
+				HandCol.A = 0.95f;
+			}
+			if (State == 2)
+			{
+				HandCol = FLinearColor::White * (0.35f * Pulse)
+					+ LitColors[i] * (0.75f * Pulse);
+				HandCol.A = 1.0f;
+			}
+			HandImages[i]->SetColorAndOpacity(HandCol);
+			// Size from viewport geometry (slate units), calibrated
+			// on steady-state captures (2026-12-31 merge check):
+			// slot/brush sizing renders at roughly half the
+			// requested height in this HUD, so request ~1.17x
+			// viewport height to land the visible open/curl hand
+			// at ~60% of screen height (>= half, user spec) and
+			// 0.85x for a ~43% fist. Earlier big-hand captures
+			// were a geometry-default timing artifact.
+			const float ViewH = LastGeomSize.Y > 10.0f ? LastGeomSize.Y : 1440.0f;
+			const float HandH = ViewH * (HandPoses[i] == 2 ? 0.85f : 1.17f);
+			// Sprite aspects (side-profile palms-to-centre render):
+			// fist 236x184, curl 271x279, open 219x350.
+			const float Aspect = HandPoses[i] == 2 ? 1.28f
+				: HandPoses[i] == 1 ? 0.97f : 0.63f;
+			// UImage draws at brush image size, not slot size, when
+			// the brush is re-set from texture every refresh -- set
+			// brush size + desired size explicitly (capture-proven:
+			// slot-only sizing rendered at native texture size).
+			const FVector2D HandSize(HandH * Aspect, HandH);
+			if (UCanvasPanelSlot* HS = Cast<UCanvasPanelSlot>(HandImages[i]->Slot))
+			{ HS->SetSize(HandSize); }
+			{
+				FSlateBrush Brush = HandImages[i]->GetBrush();
+				Brush.SetImageSize(HandSize);
+				HandImages[i]->SetBrush(Brush);
+				HandImages[i]->SetDesiredSizeOverride(HandSize);
+			}
+			if (HandGlowImages.IsValidIndex(i) && HandGlowImages[i])
+			{
+				if (UCanvasPanelSlot* GS = Cast<UCanvasPanelSlot>(HandGlowImages[i]->Slot))
+				{ GS->SetSize(HandSize * 1.07f); }
+			}
+			if (HandGlowImages.IsValidIndex(i) && HandGlowImages[i])
+			{
+				// Halo: same pose, lit colour, behind the bone.
+				if (HandTextures.IsValidIndex(TexIdx) && HandTextures[TexIdx])
+				{
+					HandGlowImages[i]->SetBrushFromTexture(HandTextures[TexIdx], false);
+					FSlateBrush GlowBrush = HandGlowImages[i]->GetBrush();
+					GlowBrush.SetImageSize(HandSize * 1.07f);
+					HandGlowImages[i]->SetBrush(GlowBrush);
+					HandGlowImages[i]->SetDesiredSizeOverride(HandSize * 1.07f);
+				}
+				FLinearColor GlowCol = (bPunchPose ? LitColors[2] : LitColors[i]);
+				GlowCol.A = State == 2 ? 0.55f * Pulse : (State == 1 ? 0.30f : 0.0f);
+				if (bPunchPose) { GlowCol.A = (bPunchActiveShown ? 0.55f * Pulse : 0.34f); }
+				HandGlowImages[i]->SetColorAndOpacity(GlowCol);
+				const float GlowScale = (HandPoses[i] == 2 ? 1.10f : 1.05f);
+				HandGlowImages[i]->SetRenderTransformPivot(FVector2D(0.5f, 0.95f));
+				HandGlowImages[i]->SetRenderScale(FVector2D(GlowScale, GlowScale));
+			}
+			// Fist thrusts forward: scale up around the wrist.
+			// Capture-proven: slot/brush sizing renders at ~half the
+			// requested height in this HUD, so scale around the wrist
+			// to land the visible hand at >=half the screen height.
+			const float HandScale = HandPoses[i] == 2 ? 1.10f : 1.05f;
+			HandImages[i]->SetRenderTransformPivot(FVector2D(0.5f, 0.95f));
+			HandImages[i]->SetRenderScale(FVector2D(HandScale, HandScale));
+			// Fingertips lean toward the screen centre; the sprite
+			// already bakes in 8deg (fist 45deg thrust), so only a
+			// small extra lean here.
+			const float Lean = HandPoses[i] == 2 ? 0.0f : 3.0f;
+			HandImages[i]->SetRenderTransformAngle(i == 0 ? Lean : -Lean);
+			if (HandGlowImages.IsValidIndex(i) && HandGlowImages[i])
+			{
+				HandGlowImages[i]->SetRenderTransformPivot(FVector2D(0.5f, 0.95f));
+				HandGlowImages[i]->SetRenderTransformAngle(i == 0 ? Lean : -Lean);
+			}
+		}
 		if (SignPanels.IsValidIndex(i) && SignPanels[i])
 		{
 			// Active sign shakes; others sit still. Possession hides
 			// the signs entirely (full player HUD takes over).
-			const FVector2D Shake = State == 2
+			FVector2D Shake = State == 2
 				? FVector2D(FMath::Sin(T * 67.0f + i * 2.1f) * 3.5f,
 					FMath::Cos(T * 83.0f + i * 1.3f) * 2.5f)
 				: FVector2D::ZeroVector;
+			if (bPunchActiveShown && i < 2)
+			{
+				// Both fists punch toward the screen centre.
+				Shake += FVector2D(i == 0 ? 34.0f : -34.0f, -16.0f);
+			}
 			SignPanels[i]->SetRenderTranslation(Shake);
 			SignPanels[i]->SetVisibility(bPossessionShown
 				? ESlateVisibility::Collapsed
@@ -368,7 +534,8 @@ void UNightmareSpectatorHudWidget::RefreshSigns()
 		}
 		if (SignKeys[2])
 		{
-			SignKeys[2]->SetText(FText::FromString(bPunchActiveShown
+			SignKeys[2]->SetText(FText::FromString(
+				(bPunchActiveShown || PunchHitsShown > 0)
 				? FString::Printf(TEXT("LMB ITEM [%d/3]"), PunchHitsShown)
 				: TEXT("LMB ITEM")));
 		}
@@ -393,12 +560,22 @@ FVector2D UNightmareSpectatorHudWidget::ClampMarkerToEdge(
 void UNightmareSpectatorHudWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (MyGeometry.GetLocalSize().Y > 10.0f
+		&& !MyGeometry.GetLocalSize().Equals(LastGeomSize, 1.0f))
+	{
+		LastGeomSize = MyGeometry.GetLocalSize();
+	}
 	RefreshSigns(); // active-sign glow pulse + shake
 	UpdateAllyMarkers(MyGeometry.GetLocalSize());
 }
 
 void UNightmareSpectatorHudWidget::UpdateAllyMarkers(FVector2D InGeomSize)
 {
+	if (InGeomSize.Y > 10.0f && !InGeomSize.Equals(LastGeomSize, 1.0f))
+	{
+		LastGeomSize = InGeomSize;
+		RefreshSigns();
+	}
 	if (bPossessionShown && !bPlayerMarkersShown)
 	{
 		VisibleMarkerCount = 0;
@@ -442,21 +619,45 @@ void UNightmareSpectatorHudWidget::UpdateAllyMarkers(FVector2D InGeomSize)
 	TArray<FAlly> Allies;
 	for (TActorIterator<ANightmareCompanionActor> It(World); It; ++It)
 	{
-		// Frozen or not: the marker exists so the observer can find
-		// the ally; capture harness freezes actors and PIE pauses
-		// must not blank it.
+		// Living allies only: a depleted companion is dead (its
+		// actor may linger), and a human-controlled slot is the
+		// player character below, not an NPC. Frozen or not, a
+		// living ally keeps its marker (capture harness freezes
+		// actors and PIE pauses must not blank it).
+		const UNightmareStaminaComponent* Stamina = It->GetStamina();
+		if (It->IsHumanControlled()
+			|| (Stamina && (Stamina->IsDepleted()
+				|| Stamina->GetCurrentStamina() <= 0.0f)))
+		{
+			continue;
+		}
 		Allies.Add({It->GetActorLocation(),
 			FString::Printf(TEXT("NPC %d"), It->GetSlotIndex())});
 	}
 	for (TActorIterator<ANightmareDevCharacter> It(World); It; ++It)
 	{
-		if (*It != PC->GetPawn())
+		if (*It == PC->GetPawn() || It->IsDeathFallActive())
 		{
-			// Hunting as a possessed enemy they are prey, not
-			// teammates: label them 玩家 (PIE 2026-12-30).
-			Allies.Add({It->GetActorLocation(),
-				bPlayerMarkersShown ? TEXT("玩家") : TEXT("隊友")});
+			continue;
 		}
+		// Living players only (PIE 2026-12-31: the dead player
+		// stayed marked 玩家 while hunting in a possessed enemy).
+		// Death leaves the body in the world (dying fall / corpse)
+		// with depleted stamina; it may not keep a marker. Note
+		// the controller's PlayerState is NOT the test: a living
+		// possessed-companion body is driven by an eliminated
+		// observer and must stay marked for everyone else.
+		const UNightmareStaminaComponent* Stamina =
+			It->GetNightmareStamina();
+		if (Stamina && (Stamina->IsDepleted()
+			|| Stamina->GetCurrentStamina() <= 0.0f))
+		{
+			continue;
+		}
+		// Hunting as a possessed enemy they are prey, not
+		// teammates: label them 玩家 (PIE 2026-12-30).
+		Allies.Add({It->GetActorLocation(),
+			bPlayerMarkersShown ? TEXT("玩家") : TEXT("隊友")});
 	}
 
 	for (int32 i = 0; i < MarkerLabels.Num(); ++i)

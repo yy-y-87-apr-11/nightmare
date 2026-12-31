@@ -62,6 +62,18 @@ public:
 	 */
 	static float ComputeSweepRadius(const FVector& InHalfExtents);
 
+	/**
+	 * Tracer visual scales (pure, unit-tested). The hit box is a chunky
+	 * 80x16x16cm gameplay volume; the visible bullet is a slim bright
+	 * core (3.5cm cross-section) inside a faint halo (8cm), both unlit
+	 * additive so the glow reads under the Low preset (BloomQuality=0)
+	 * without a per-bullet point light. Scales are for the 100cm
+	 * engine cube. Length follows HalfExtents.X so companion/player
+	 * tracers keep their proportions.
+	 */
+	static FVector ComputeTracerCoreScale(const FVector& InHalfExtents);
+	static FVector ComputeTracerHaloScale(const FVector& InHalfExtents);
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Projectile")
 	void ConfigureProjectile(
 		const FVector& InDirection,
@@ -106,6 +118,10 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<UStaticMeshComponent> GrayboxMesh;
 
+	/** Faint additive halo around the bright core (tracer glow). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	TObjectPtr<UStaticMeshComponent> HaloMesh;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Projectile")
 	bool bConsumed;
 
@@ -132,6 +148,7 @@ protected:
 	float Age;
 
 	void ApplyVisualFromHalfExtents();
+	void ApplyTracerGlowMaterial();
 	void TryResolveSweepHit(const FHitResult& Hit);
 
 	UFUNCTION()

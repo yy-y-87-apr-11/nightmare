@@ -221,7 +221,46 @@ void FNightmareSkeletalAnimSpec::Define()
 		});
 	});
 
-	Describe("enemy clip selection", [this]()
+		Describe("player death fall camera", [this]()
+	{
+		It("pulls the arm back monotonically to the wide framing", [this]()
+		{
+			using FDevChar = ANightmareDevCharacter;
+			TestTrue(TEXT("start arm kept"),
+				FMath::IsNearlyEqual(FDevChar::ComputeDeathArmLength(0.0f, 400.0f), 400.0f, 0.01f));
+			TestTrue(TEXT("end arm wide"),
+				FMath::IsNearlyEqual(FDevChar::ComputeDeathArmLength(1.0f, 400.0f),
+					FDevChar::DeathCameraEndArmLength, 0.01f));
+			TestTrue(TEXT("first person pulls out"),
+				FDevChar::ComputeDeathArmLength(1.0f, 0.0f) >= 700.0f);
+			float Previous = -1.0f;
+			bool bMonotonic = true;
+			for (int32 i = 0; i <= 10; ++i)
+			{
+				const float Arm = FDevChar::ComputeDeathArmLength(i / 10.0f, 400.0f);
+				if (Arm < Previous) { bMonotonic = false; }
+				Previous = Arm;
+			}
+			TestTrue(TEXT("monotonic pull-back"), bMonotonic);
+			TestTrue(TEXT("alpha clamps"),
+				FMath::IsNearlyEqual(FDevChar::ComputeDeathArmLength(2.0f, 400.0f),
+					FDevChar::DeathCameraEndArmLength, 0.01f));
+		});
+
+		It("eases pitch to the look-down framing and holds duration order", [this]()
+		{
+			using FDevChar = ANightmareDevCharacter;
+			TestTrue(TEXT("start pitch kept"),
+				FMath::IsNearlyEqual(FDevChar::ComputeDeathCameraPitch(0.0f, 10.0f), 10.0f, 0.01f));
+			TestTrue(TEXT("end pitch look-down"),
+				FMath::IsNearlyEqual(FDevChar::ComputeDeathCameraPitch(1.0f, 10.0f),
+					FDevChar::DeathCameraEndPitch, 0.01f));
+			TestTrue(TEXT("clip finishes before observer swap (pose hold)"),
+				FDevChar::DeathClipDuration < FDevChar::DeathFallDuration);
+		});
+	});
+
+Describe("enemy clip selection", [this]()
 	{
 		It("shambles while moving far away, reaches when close, attacks on swipe", [this]()
 		{

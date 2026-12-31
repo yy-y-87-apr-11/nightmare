@@ -54,6 +54,44 @@ public:
 	bool IsPossessedBody() const { return bPossessedBody; }
 	bool IsPossessionVeinsVisible() const;
 
+	/**
+	 * Player death fall (2026-12-31): the player's OWN body collapses
+	 * (MC Sample InjuredBelly DropToFloor retargeted onto the
+	 * survivor; GASP and MC both ship no death clip, this is the
+	 * closest existing fall-to-floor clip) while the camera locks
+	 * (no look/move input) and pulls back, then GameMode swaps the
+	 * controller to the observer spectator and this body stays as a
+	 * corpse. A possessed companion body NEVER takes this path:
+	 * BeginDeathFall refuses bPossessedBody, and its death returns
+	 * straight to observer via GameMode TickPossessedBodies.
+	 * Possessed enemies are EnemyActors driven by the spectator
+	 * pawn and never touch this code.
+	 */
+	static constexpr float DeathClipDuration = 2.2f;
+	static constexpr float DeathFallDuration = 2.8f;
+	static constexpr float DeathCameraEndArmLength = 760.0f;
+	static constexpr float DeathCameraEndPitch = -32.0f;
+	/** Camera pull-back arm length at Alpha 0..1 (smoothstep),
+	 *  from the arm length at death to the wide end framing.
+	 *  Pure, unit-tested. */
+	static float ComputeDeathArmLength(float Alpha, float StartArmLength);
+	/** Locked camera pitch at Alpha 0..1, easing to a look-down
+	 *  framing of the fallen body. Pure, unit-tested. */
+	static float ComputeDeathCameraPitch(float Alpha, float StartPitch);
+	/** Authority entry (GameMode EliminatePlayer). Returns false
+	 *  for a possessed companion body / already dying / corpse. */
+	bool BeginDeathFall();
+	/** GameMode: fall finished, controller leaves for observer;
+	 *  body remains in the world as a non-interactive corpse. */
+	void FinishDeathFallToCorpse();
+	bool IsDying() const { return bDying && !bDeathCorpse; }
+	bool IsDeathCorpse() const { return bDeathCorpse; }
+	bool IsDeathFallActive() const { return bDying || bDeathCorpse; }
+	float GetDeathElapsed() const { return DeathElapsed; }
+	FString GetDeathClipName() const;
+	UFUNCTION()
+	void OnRep_Dying();
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void TryCollectNearbyPickups();
 
@@ -368,6 +406,16 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UNightmareHudWidget> StatusHudWidget;
 	UPROPERTY(Replicated) bool bPossessedBody = false;
+	UPROPERTY(ReplicatedUsing = OnRep_Dying) bool bDying = false;
+	UPROPERTY(Replicated) bool bDeathCorpse = false;
+	float DeathElapsed = 0.0f;
+	float DeathStartArmLength = 400.0f;
+	float DeathStartPitch = 0.0f;
+	float DeathLockedYaw = 0.0f;
+	FVector DeathStartSocketOffset = FVector::ZeroVector;
+	bool bDeathPresentationStarted = false;
+	void StartDeathPresentation();
+	void UpdateDeathFall(float DeltaSeconds);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Projectile")
 	TSubclassOf<ANightmareProjectileActor> ProjectileClass;
@@ -491,6 +539,12 @@ protected:
 	float LastAirborneVelocityZ = 0.0f;
 	float CurrentJumpClipPosition = -1.0f;
 	UPROPERTY() TObjectPtr<UAnimSequence> AnimRoll; // RollTuck tucked-ball clip
+	// MC Sample InjuredBelly DropToFloor retargeted onto the
+	// survivor (agent-clone local, gitignored Fab-derived asset;
+	// Scripts/retarget_mc_death_clips.py). Nullable: without it
+	// the death fall scrubs the GASP land clip as a degraded
+	// fallback and logs DEATHFALL fallback=1.
+	UPROPERTY() TObjectPtr<UAnimSequence> AnimDeathFall;
 	float RollUntilTime = -1.0f;
 	float RollStartTime = -1.0f;
 	float RollCooldownUntilTime = -1.0f;
