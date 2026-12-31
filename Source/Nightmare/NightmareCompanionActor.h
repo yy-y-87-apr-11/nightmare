@@ -293,6 +293,10 @@ private:
 	int32 SeekStuckCount = 0;
 	int32 ConsecutiveStuckCount = 0;
 	float LastStuckTime = -100.0f;
+	// Net-displacement watchdog: indoor wedging can oscillate
+	// (moved>=30 each window) yet go nowhere for a whole round.
+	FVector WatchdogAnchor = FVector::ZeroVector;
+	float WatchdogTime = 0.0f;
 	TWeakObjectPtr<ANightmarePickupActor> BlacklistedPickup;
 	float BlacklistUntilTime = 0.0f;
 

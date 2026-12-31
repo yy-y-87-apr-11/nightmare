@@ -90,6 +90,11 @@ private:
 	bool bDeathFallShot = false;
 	int32 DeathFallStage = 0;
 	float DeathFallStageAt = 0.0f;
+	// NIGHTMARE_CAPTURE_GRENADE=1: _1_hud (stock 2) then throw at an
+	// enemy cluster, _2_blast at fuse detonation (stock 1).
+	bool bGrenadeShot = false;
+	int32 GrenadeStage = 0;
+	float GrenadeStageAt = 0.0f;
 	int32 PunchCaptureStage = 0;
 	bool bPossessGrabStarted = false;
 	bool bHudSetup = false;
@@ -169,6 +174,10 @@ private:
 	// -NoLight; SceneCapture fog follows the generic capture path).
 	bool bBulletShot = false;
 	bool bBulletRowSpawned = false;
+	bool bHoverHitShot = false;
+	bool bHoverHitSpawned = false;
+	bool bWeaponModesShot = false;
+	bool bWeaponModesSpawned = false;
 	bool bAnimSampled = false;
 	bool bCaptured = false;
 	float Elapsed = 0.0f;

@@ -80,7 +80,9 @@ public:
 		float InSpeed,
 		float InDamage,
 		ENightmareProjectileTrajectory InTrajectory,
-		const FVector& InHalfExtents);
+		const FVector& InHalfExtents,
+		float InMaxLifetime = 3.0f,
+		float InGravityScale = 0.0f);
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Projectile")
 	bool IsConsumed() const { return bConsumed; }
@@ -146,6 +148,9 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Projectile")
 	float Age;
+	/** Ballistic velocity (gravity drop reserved; scale 0 = straight). */
+	FVector Velocity = FVector::ZeroVector;
+	float GravityScale = 0.0f;
 
 	void ApplyVisualFromHalfExtents();
 	void ApplyTracerGlowMaterial();

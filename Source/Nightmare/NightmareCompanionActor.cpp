@@ -702,7 +702,7 @@ bool ANightmareCompanionActor::ShouldStuckRecover(int32 ConsecutiveStuck, float 
 	{
 		return true;
 	}
-	return ConsecutiveStuck >= 4;
+	return ConsecutiveStuck >= 3;
 }
 
 void ANightmareCompanionActor::RecoverToTeam(const TCHAR* Reason)
@@ -1310,7 +1310,7 @@ void ANightmareCompanionActor::Tick(float DeltaSeconds)
 		{
 			ConsecutiveStuckCount = 0; // genuinely travelling again
 		}
-		if (DistToTarget > 160.0f && Moved < 30.0f && DetourTimeRemaining <= 0.0f)
+		if (DistToTarget > 70.0f && Moved < 35.0f && DetourTimeRemaining <= 0.0f)
 		{
 			// Pinned against a floor edge / low obstacle: jump up/over
 			// first, detour as backup. Sidestep alone kept re-aiming at
@@ -1363,6 +1363,25 @@ void ANightmareCompanionActor::Tick(float DeltaSeconds)
 		}
 		StuckCheckLocation = GetActorLocation();
 		StuckCheckTime = 0.0f;
+		// Watchdog: 6s with <150cm net displacement while the
+		// leader is far away = wedged indoors (oscillating detours
+		// defeat the per-window moved check). Escalate to team.
+		WatchdogTime += 0.75f;
+		if (WatchdogTime >= 6.0f)
+		{
+			const float Net = FVector::Dist2D(GetActorLocation(), WatchdogAnchor);
+			if (Net < 150.0f && LeaderDist > 600.0f
+				&& Behavior != ENightmareCompanionBehavior::Attack)
+			{
+				UE_LOG(LogTemp, Warning,
+					TEXT("COMPANION_AI slot=%d WATCHDOG net=%.0f leaderDist=%.0f loc=%s"),
+					SlotIndex, Net, LeaderDist, *GetActorLocation().ToCompactString());
+				RecoverToTeam(TEXT("watchdog-indoor"));
+				return;
+			}
+			WatchdogAnchor = GetActorLocation();
+			WatchdogTime = 0.0f;
+		}
 	}
 	const bool bOnDetour = DetourTimeRemaining > 0.0f;
 	if (bOnDetour)

@@ -601,7 +601,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	// shove/topple but do not break. Loc.Z is the resting surface.
 	auto SpawnPhysicsModel = [&](const TCHAR* MeshPath, const FVector& Loc,
 		float Yaw, float MassKg, const FName& Tag = TEXT("MovableProp"),
-		float Health = 100000.0f) -> bool
+		float Health = 100000.0f, bool bAnchored = false) -> bool
 	{
 		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath);
 		if (!Mesh)
@@ -623,6 +623,7 @@ void UNightmareArtSubsystem::ApplyArtPass()
 			return false;
 		}
 		Prop->InitCrate(Mesh, 1.0f, Health, MassKg, Tag);
+		if (bAnchored) { Prop->SetAnchored(true); }
 		UE_LOG(LogNightmareArt, Display,
 			TEXT("PROPLOC movable-physics %s at (%.0f,%.0f,%.0f) mass=%.0f size=(%.0fx%.0fx%.0f) origin=(%.0f,%.0f,%.0f)"),
 			MeshPath, Loc.X, Loc.Y, Loc.Z, MassKg,
@@ -2627,8 +2628,12 @@ void UNightmareArtSubsystem::ApplyArtPass()
 	{
 		int32 DekogonPlaced = 0;
 		auto TryProp = [&](const TCHAR* Path, const FVector& Loc, float Yaw, bool bBlock) {
-			const bool bHeavy = FCString::Strstr(Path, TEXT("Outhouse")) != nullptr;
-			if (bHeavy ? SpawnModel(Path, Loc, 1.0f, Yaw, bBlock)
+			// Outhouse (2026-12-31): anchored sturdy destructible --
+			// 600hp (12 rifle hits), 1200kg, cannot be pushed or
+			// shot loose; sustained fire breaks it into debris.
+			const bool bOuthouse = FCString::Strstr(Path, TEXT("Outhouse")) != nullptr;
+			if (bOuthouse ? SpawnPhysicsModel(Path, Loc, Yaw, 1200.0f,
+					TEXT("OuthouseProp"), 600.0f, true)
 				: SpawnPhysicsModel(Path, Loc, Yaw,
 				FCString::Strstr(Path, TEXT("Bench")) ? 25.0f
 				: FCString::Strstr(Path, TEXT("Barrels")) ? 25.0f
@@ -2821,6 +2826,26 @@ void UNightmareArtSubsystem::ApplyArtPass()
 				TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Chest_05c.SM_Chest_05c"),
 					ChestSpots[i], ChestYaws[i], true);
 			}
+		}
+		// Weapon chests (2027-01-01): one each Hotel 2F room,
+		// backyard stable, under the water tower. Same ChestProp
+		// destructible (150hp), breaking drops a weapon pickup.
+		// Hotel 2F floor ~GroundZ+350 (item second-floor zone);
+		// stable centre (2050,2100); tower centre (-2150,2075).
+		{
+			const FVector WeaponChestSpots[] = {
+				FVector(-1100.0f, 1100.0f, GroundZ + 520.0f),
+				FVector(1900.0f, 2280.0f, GroundZ),
+				FVector(-2150.0f, 1900.0f, GroundZ),
+			};
+			const float WeaponChestYaws[] = { -20.0f, 180.0f, 35.0f };
+			for (int32 i = 0; i < 3; ++i)
+			{
+				TrySet(TEXT("/Game/OldWest/VOL5/Meshes/SM_Chest_05c.SM_Chest_05c"),
+					WeaponChestSpots[i], WeaponChestYaws[i], true);
+			}
+			UE_LOG(LogNightmareArt, Display,
+				TEXT("WEAPONCHESTS hotel2f=-1100,1100 stable=1900,2280 tower=-2150,1900"));
 		}
 		// VOL2 real assets (user added 2026-12-25): cart front
 		// yard, coffin backyard. Heavy movable physics props.

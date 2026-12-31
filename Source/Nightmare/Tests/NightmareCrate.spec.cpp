@@ -60,6 +60,20 @@ void FNightmareCrateSpec::Define()
 			const float CartShove = ANightmareDestructibleCrate::ComputeShoveDeltaV(450.0f);
 			TestTrue(TEXT("cart shove laborious but movable 45-60"), CartShove >= 45.0f && CartShove <= 60.0f);
 		});
+
+		It("anchored outhouse: 600hp/1200kg, shove does nothing, 12 hits break", [this]()
+		{
+			ANightmareDestructibleCrate* Outhouse =
+				NewObject<ANightmareDestructibleCrate>(GetTransientPackage());
+			Outhouse->InitCrate(nullptr, 1.0f, 600.0f, 1200.0f, TEXT("OuthouseProp"));
+			Outhouse->SetAnchored(true);
+			TestTrue(TEXT("anchored"), Outhouse->IsAnchored());
+			TestEqual(TEXT("shove delta-v zero"), Outhouse->ApplyPlayerShove(FVector(1,0,0)), 0.0f);
+			bool bEarly = false;
+			for (int32 I = 0; I < 11; ++I) { bEarly |= Outhouse->ApplyCrateDamage(50.0f, FVector(420,0,60)); }
+			TestFalse(TEXT("11 hits no break"), bEarly);
+			TestTrue(TEXT("12th hit breaks"), Outhouse->ApplyCrateDamage(50.0f, FVector(420,0,60)));
+		});
 	});
 }
 

@@ -41,6 +41,7 @@
 #include "NightmarePlayerEffectComponent.h"
 #include "NightmareProjectileActor.h"
 #include "NightmareAmmoComponent.h"
+#include "NightmareGrenadeActor.h"
 #include "NightmareCompanionActor.h"
 #include "NightmareSceneLayout.h"
 #include "NightmareDestructibleCrate.h"
@@ -800,6 +801,15 @@ void ANightmareDevCharacter::ResetForNewRound()
 		Ammo->ResetAmmo();
 	}
 	FireCooldownRemaining = 0.0f;
+	GrenadeCooldownRemaining = 0.0f;
+	bTriggerHeld = false;
+	BurstShotsRemaining = 0;
+	WeaponMode = ENightmareWeaponMode::Single;
+	if (Ammo)
+	{
+		const FNightmareWeaponParams P = NightmareWeapon::ParamsFor(WeaponMode);
+		Ammo->SetMagazineProfile(P.MagazineCapacity, P.ReloadDuration);
+	}
 	LastSafeGround = FVector::ZeroVector;
 	bHasLastSafeGround = false;
 	BoundsRecoveryCooldown = 0.0f;
@@ -1037,6 +1047,9 @@ void ANightmareDevCharacter::EnsureInputAssets()
 	ReloadAction = NewObject<UInputAction>(this, TEXT("IA_DevReload"), RF_Transient);
 	ReloadAction->ValueType = EInputActionValueType::Boolean;
 
+	GrenadeAction = NewObject<UInputAction>(this, TEXT("IA_DevGrenade"), RF_Transient);
+	GrenadeAction->ValueType = EInputActionValueType::Boolean;
+
 	MappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Dev"), RF_Transient);
 
 	auto AddAxis2DKey = [this](UInputAction* Action, const FKey& Key, bool bNegate, bool bSwizzleToY)
@@ -1071,6 +1084,7 @@ void ANightmareDevCharacter::EnsureInputAssets()
 	MappingContext->MapKey(RollAction, EKeys::LeftShift);
 	MappingContext->MapKey(RollAction, EKeys::C);
 	MappingContext->MapKey(ReloadAction, EKeys::RightMouseButton);
+	MappingContext->MapKey(GrenadeAction, EKeys::G);
 }
 
 void ANightmareDevCharacter::AddMappingContext()
@@ -1227,6 +1241,19 @@ void ANightmareDevCharacter::Tick(float DeltaSeconds)
 	}
 	ClampSelectedInventorySlot();
 	FireCooldownRemaining = FMath::Max(0.0f, FireCooldownRemaining - DeltaSeconds);
+	GrenadeCooldownRemaining = FMath::Max(0.0f, GrenadeCooldownRemaining - DeltaSeconds);
+	// n-shot state machine (burst/auto): owning pawn schedules,
+	// each shot is its own consume + RPC (auto = n until empty).
+	if ((BurstShotsRemaining > 0 || (bTriggerHeld
+			&& WeaponMode == ENightmareWeaponMode::Auto))
+		&& IsLocallyControlled())
+	{
+		BurstTimer -= DeltaSeconds;
+		if (BurstTimer <= 0.0f)
+		{
+			FireOneShot();
+		}
+	}
 	if (Ammo && HasAuthority())
 	{
 		// Reload timer is host-simulated; clients receive replicated
@@ -1314,11 +1341,42 @@ void ANightmareDevCharacter::ReloadAuthority()
 
 void ANightmareDevCharacter::TryFireProjectile()
 {
-	if (!IsGameplaySimulationActive() || FireCooldownRemaining > 0.0f || IsRolling() || IsDeathFallActive())
+	// Trigger press: start the n-shot state machine. Burst fires
+	// its 3 even if released; auto continues while held.
+	if (!IsGameplaySimulationActive() || IsRolling() || IsDeathFallActive()
+		|| FireCooldownRemaining > 0.0f || BurstShotsRemaining > 0)
 	{
 		return;
 	}
-	// Magazine gate: empty or reloading cannot fire; prompt reload.
+	bTriggerHeld = true;
+	const FNightmareWeaponParams Params = NightmareWeapon::ParamsFor(WeaponMode);
+	BurstShotsRemaining = Params.BurstCount; // 0 = auto until empty
+	BurstShotIndex = 0;
+	BurstTimer = 0.0f;
+	FireOneShot();
+}
+
+void ANightmareDevCharacter::StopFireProjectile()
+{
+	bTriggerHeld = false;
+	if (WeaponMode == ENightmareWeaponMode::Auto)
+	{
+		BurstShotsRemaining = 0;
+	}
+}
+
+void ANightmareDevCharacter::FireOneShot()
+{
+	const FNightmareWeaponParams Params = NightmareWeapon::ParamsFor(WeaponMode);
+	if (!IsGameplaySimulationActive() || IsRolling() || IsDeathFallActive())
+	{
+		BurstShotsRemaining = 0;
+		bTriggerHeld = false;
+		return;
+	}
+	// Magazine gate: every burst/auto shot consumes one round;
+	// shotgun consumes one round for all pellets. Reserve
+	// unlimited, empty magazine still needs a reload.
 	if (Ammo && !Ammo->TryConsumeRound())
 	{
 		if (Ammo->IsEmpty() && !Ammo->IsReloading())
@@ -1326,41 +1384,39 @@ void ANightmareDevCharacter::TryFireProjectile()
 			ShowHudToast(TEXT("彈匣已空 — 按滑鼠右鍵換彈匣"),
 				FLinearColor(1.0f, 0.55f, 0.15f, 1.0f));
 		}
+		BurstShotsRemaining = 0;
+		bTriggerHeld = false;
 		return;
 	}
-	FireCooldownRemaining = 0.32f; // bolt-action cadence
+	++ShotsFired;
+	const int32 ShotIndex = BurstShotIndex++;
+	if (BurstShotsRemaining > 0)
+	{
+		--BurstShotsRemaining;
+	}
+	const bool bMoreComing = BurstShotsRemaining > 0
+		|| (bTriggerHeld && WeaponMode == ENightmareWeaponMode::Auto
+			&& Ammo && !Ammo->IsEmpty());
+	BurstTimer = Params.ShotInterval;
+	FireCooldownRemaining = bMoreComing
+		? Params.ShotInterval : Params.PostBurstCooldown;
 
 	UWorld* World = GetWorld();
 	if (!World || !FollowCamera || !ProjectileClass)
 	{
 		return;
 	}
-
 	const FRotator AimRot = FollowCamera->GetComponentRotation();
 	const FVector CameraDirection = AimRot.Vector();
 	const FVector CameraLoc = FollowCamera->GetComponentLocation();
-	// Spawn at the rifle muzzle so tracer origin matches the held gun;
-	// fall back to camera-forward when the weapon asset is absent.
 	const FVector SpawnLoc = (Weapon && Weapon->IsAttached())
 		? Weapon->GetMuzzleLocation() + CameraDirection * 20.0f
 		: CameraLoc + CameraDirection * ProjectileSpawnForwardOffset;
-
-	// Crosshair convergence: the camera ray (screen centre) is offset
-	// ~70cm right / 55cm up from the pawn, the muzzle only ~16cm
-	// right, so a muzzle shot parallel to the camera ray passes ~54cm
-	// left of the crosshair point at any range — outside the enemy
-	// capsule (r=40) + projectile half-width (8). That is why centred
-	// shots at Hover enemies missed. Trace the crosshair ray and
-	// converge the muzzle ray onto its aim point (enemy capsule and
-	// level geometry block Visibility; pawns are skipped so a
-	// companion in front does not hijack the aim point). With no hit,
-	// converge on a far point so the correction fades with range.
+	// Crosshair convergence (see ComputeConvergedAimDirection):
+	// trace the camera ray, converge the muzzle ray onto it.
 	FVector AimPoint = CameraLoc + CameraDirection * 8000.0f;
 	{
 		FCollisionQueryParams AimParams(SCENE_QUERY_STAT(NightmareCrosshairAim), false, this);
-		// Ignore every pawn up front: a multi-trace stops at the first
-		// blocking hit, so a companion in front would otherwise hide
-		// the enemy/wall behind them from the aim point search.
 		for (TActorIterator<APawn> It(World); It; ++It)
 		{
 			if (APawn* PawnActor = *It)
@@ -1394,43 +1450,96 @@ void ANightmareDevCharacter::TryFireProjectile()
 		Weapon->PlayFireFX(Direction);
 	}
 	UNightmareSfxSubsystem::PlaySfxAtLocation(this, ENightmareSfx::RifleFire, SpawnLoc);
-	AddControllerPitchInput(-0.55f); // recoil kick (look pitch sign: up)
+	AddControllerPitchInput(-Params.RecoilPitchPerShot);
+	const int32 SpreadSeed = FMath::Rand();
+	UE_LOG(LogTemp, Display,
+		TEXT("WEAPONFIRE mode=%d shot=%d pellets=%d ammo=%d/%d"),
+		static_cast<int32>(WeaponMode), ShotIndex, Params.PelletsPerRound,
+		Ammo ? Ammo->GetAmmoInMagazine() : -1,
+		Ammo ? Ammo->MagazineCapacity : -1);
 	if (!HasAuthority())
 	{
-		ServerFireProjectile(FVector_NetQuantizeNormal(Direction), FVector_NetQuantize(SpawnLoc));
+		ServerFireProjectile(FVector_NetQuantizeNormal(Direction),
+			FVector_NetQuantize(SpawnLoc), SpreadSeed);
 		return;
 	}
+	SpawnProjectilesAuthority(Direction, SpawnLoc, SpreadSeed, ShotIndex);
+}
 
-	FActorSpawnParameters Params;
-	Params.Owner = this;
-	Params.Instigator = this;
-	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-
-	ANightmareProjectileActor* Projectile = World->SpawnActor<ANightmareProjectileActor>(
-		ProjectileClass,
-		SpawnLoc,
-		Direction.Rotation(),
-		Params);
-	if (!Projectile)
+void ANightmareDevCharacter::SpawnProjectilesAuthority(
+	const FVector& Direction, const FVector& SpawnLoc,
+	int32 SpreadSeed, int32 ShotIndex)
+{
+	UWorld* World = GetWorld();
+	if (!World || !ProjectileClass)
 	{
 		return;
 	}
-
-	Projectile->ConfigureProjectile(
-		Direction,
-		ProjectileSpeed,
-		ProjectileDamage,
-		ProjectileTrajectory,
-		ProjectileHalfExtents);
-
-	if (bTestModeHud && GEngine)
+	const FNightmareWeaponParams Params = NightmareWeapon::ParamsFor(WeaponMode);
+	const float SpreadDeg = Params.BaseSpreadDeg
+		+ Params.SpreadPerShotDeg * static_cast<float>(ShotIndex);
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.Owner = this;
+	SpawnParams.Instigator = this;
+	SpawnParams.SpawnCollisionHandlingOverride =
+		ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	for (int32 i = 0; i < FMath::Max(1, Params.PelletsPerRound); ++i)
 	{
-		GEngine->AddOnScreenDebugMessage(
-			203,
-			0.5f,
-			FColor::White,
-			FString::Printf(TEXT("Fire! spd=%.0f dmg=%.0f"), ProjectileSpeed, ProjectileDamage));
+		const FVector PelletDir = NightmareWeapon::ApplySpread(
+			Direction, SpreadDeg, SpreadSeed, i);
+		if (ANightmareProjectileActor* Projectile =
+			World->SpawnActor<ANightmareProjectileActor>(
+				ProjectileClass, SpawnLoc, PelletDir.Rotation(), SpawnParams))
+		{
+			Projectile->ConfigureProjectile(PelletDir, Params.BulletSpeed,
+				Params.DamagePerBullet, ProjectileTrajectory,
+				ProjectileHalfExtents, Params.ProjectileLifetime,
+				Params.GravityScale);
+		}
 	}
+}
+
+bool ANightmareDevCharacter::SwapWeaponModeAuthority(
+	ENightmareWeaponMode NewMode, bool bDropOld)
+{
+	if (!HasAuthority() || NewMode == ENightmareWeaponMode::None
+		|| NewMode == WeaponMode || IsDeathFallActive())
+	{
+		return false;
+	}
+	const ENightmareWeaponMode OldMode = WeaponMode;
+	WeaponMode = NewMode;
+	BurstShotsRemaining = 0;
+	bTriggerHeld = false;
+	FireCooldownRemaining = 0.0f;
+	const FNightmareWeaponParams Params = NightmareWeapon::ParamsFor(NewMode);
+	if (Ammo)
+	{
+		Ammo->SetMagazineProfile(Params.MagazineCapacity, Params.ReloadDuration);
+	}
+	if (bDropOld && GetWorld())
+	{
+		// Current weapon drops as a pickup: swap back by collecting it.
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride =
+			ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		const FVector DropLoc = GetActorLocation()
+			+ GetActorForwardVector() * 90.0f + FVector(0, 0, -40.0f);
+		if (ANightmarePickupActor* Drop =
+			GetWorld()->SpawnActor<ANightmarePickupActor>(
+				ANightmarePickupActor::StaticClass(), DropLoc,
+				FRotator::ZeroRotator, SpawnParams))
+		{
+			Drop->SetWeaponMode(OldMode);
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("WEAPONSWAP %d -> %d mag=%d"),
+		static_cast<int32>(OldMode), static_cast<int32>(NewMode),
+		Params.MagazineCapacity);
+	DeliverHudFeedback(FString::Printf(TEXT("換上 %s（彈匣 %d）"),
+		*NightmareWeapon::DisplayName(NewMode), Params.MagazineCapacity),
+		FLinearColor(1.0f, 0.72f, 0.32f, 1.0f), 1);
+	return true;
 }
 
 FNightmareHudBuildInput ANightmareDevCharacter::BuildHudInput() const
@@ -1478,6 +1587,8 @@ FNightmareHudBuildInput ANightmareDevCharacter::BuildHudInput() const
 	Input.AmmoInMagazine = Ammo ? Ammo->GetAmmoInMagazine() : 0;
 	Input.MagazineCapacity = Ammo ? Ammo->MagazineCapacity : 0;
 	Input.bReloading = Ammo && Ammo->IsReloading();
+	Input.GrenadesRemaining = Ammo ? Ammo->GetGrenadesRemaining() : 0;
+	Input.GrenadeCapacity = UNightmareAmmoComponent::GrenadeCapacity;
 	Input.ProjectileSpeed = ProjectileSpeed;
 	Input.ProjectileDamage = ProjectileDamage;
 
@@ -1563,6 +1674,7 @@ void ANightmareDevCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty
 	DOREPLIFETIME(ANightmareDevCharacter, bPossessedBody);
 	DOREPLIFETIME(ANightmareDevCharacter, bDying);
 	DOREPLIFETIME(ANightmareDevCharacter, bDeathCorpse);
+	DOREPLIFETIME(ANightmareDevCharacter, WeaponMode);
 }
 bool ANightmareDevCharacter::IsPossessionVeinsVisible() const
 {
@@ -1621,9 +1733,11 @@ void ANightmareDevCharacter::SetupPlayerInputComponent(UInputComponent* PlayerIn
 	EIC->BindAction(UseSlot1Action, ETriggerEvent::Started, this, &ANightmareDevCharacter::UseSlot1);
 	EIC->BindAction(UseSlot2Action, ETriggerEvent::Started, this, &ANightmareDevCharacter::UseSlot2);
 	EIC->BindAction(FireAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::TryFireProjectile);
+	EIC->BindAction(FireAction, ETriggerEvent::Completed, this, &ANightmareDevCharacter::StopFireProjectile);
 	EIC->BindAction(ToggleViewAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::ToggleCameraView);
 	EIC->BindAction(RollAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::StartRoll);
 	EIC->BindAction(ReloadAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::TryReload);
+	EIC->BindAction(GrenadeAction, ETriggerEvent::Started, this, &ANightmareDevCharacter::TryThrowGrenade);
 }
 
 void ANightmareDevCharacter::Move(const FInputActionValue& Value)
@@ -1704,6 +1818,17 @@ void ANightmareDevCharacter::CollectNearbyPickupsAuthority()
 		}
 
 		++NearbyUncollected;
+		if (Pickup->IsWeaponPickup())
+		{
+			// Weapon swap: collect-only, old mode drops at feet.
+			const ENightmareWeaponMode NewMode = Pickup->GetWeaponMode();
+			if (SwapWeaponModeAuthority(NewMode, true))
+			{
+				Pickup->MarkWeaponCollected();
+				++CollectedCount;
+			}
+			continue;
+		}
 		if (Pickup->GetItemDef().InteractMode != ENightmareItemInteractMode::HoldToUse)
 		{
 			++RejectedTouchOnly;
@@ -2084,25 +2209,25 @@ void ANightmareDevCharacter::NotifyProjectileHitEnemy()
 	}
 }
 
-void ANightmareDevCharacter::ServerFireProjectile_Implementation(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation)
+void ANightmareDevCharacter::ServerFireProjectile_Implementation(
+	FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation,
+	int32 SpreadSeed)
 {
-	// Host spawns the replicated projectile; client aim is only a request.
-	if (!IsGameplaySimulationActive() || IsDeathFallActive() || !ProjectileClass || !GetWorld())
+	// Host spawns replicated projectiles; client aim is a request.
+	// Each burst/auto shot arrives as its own RPC and consumes its
+	// own round; shotgun arrives once and spawns all pellets.
+	if (!IsGameplaySimulationActive() || IsDeathFallActive()
+		|| !ProjectileClass || !GetWorld())
 	{
 		return;
 	}
 	const FVector Dir = FVector(Direction).GetSafeNormal();
-	if (Dir.IsNearlyZero())
+	if (Dir.IsNearlyZero()
+		|| FVector::Dist(FVector(SpawnLocation), GetActorLocation()) > 600.0f)
 	{
 		return;
 	}
-	// Reject spawn points far from the shooter (basic anti-teleport-shot).
-	if (FVector::Dist(FVector(SpawnLocation), GetActorLocation()) > 600.0f)
-	{
-		return;
-	}
-	// Host validates cadence + magazine: the client's local consume
-	// is prediction only, replicated ammo corrects any divergence.
+	const FNightmareWeaponParams Params = NightmareWeapon::ParamsFor(WeaponMode);
 	if (FireCooldownRemaining > 0.0f || IsRolling())
 	{
 		return;
@@ -2111,23 +2236,85 @@ void ANightmareDevCharacter::ServerFireProjectile_Implementation(FVector_NetQuan
 	{
 		return;
 	}
-	FireCooldownRemaining = 0.32f;
+	++ShotsFired;
+	// Slight tolerance so network jitter cannot eat a burst shot.
+	FireCooldownRemaining = Params.ShotInterval * 0.75f;
 	if (Weapon)
 	{
-		Weapon->PlayFireFX(Dir); // authority: multicasts FX to other clients
+		Weapon->PlayFireFX(Dir);
+	}
+	UNightmareSfxSubsystem::PlaySfxAtLocation(
+		this, ENightmareSfx::RifleFire, FVector(SpawnLocation));
+	SpawnProjectilesAuthority(Dir, FVector(SpawnLocation), SpreadSeed,
+		BurstShotIndex++);
+}
+
+void ANightmareDevCharacter::TryThrowGrenade()
+{
+	if (!IsGameplaySimulationActive() || GrenadeCooldownRemaining > 0.0f
+		|| IsRolling() || IsDeathFallActive() || !FollowCamera)
+	{
+		return;
+	}
+	if (Ammo && !Ammo->TryConsumeGrenade())
+	{
+		ShowHudToast(TEXT("手榴彈已用完"),
+			FLinearColor(1.0f, 0.55f, 0.15f, 1.0f));
+		return;
+	}
+	GrenadeCooldownRemaining = 0.6f;
+	// Eject straight along the crosshair from just in front of the
+	// chest; no throw animation by design.
+	const FVector Direction = FollowCamera->GetComponentRotation().Vector();
+	const FVector SpawnLoc = GetActorLocation() + FVector(0.0f, 0.0f, 55.0f)
+		+ Direction * 70.0f;
+	if (!HasAuthority())
+	{
+		ServerThrowGrenade(FVector_NetQuantizeNormal(Direction),
+			FVector_NetQuantize(SpawnLoc));
+		return;
 	}
 	FActorSpawnParameters Params;
 	Params.Owner = this;
 	Params.Instigator = this;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	UNightmareSfxSubsystem::PlaySfxAtLocation(
-		this, ENightmareSfx::RifleFire, FVector(SpawnLocation));
-	ANightmareProjectileActor* Projectile = GetWorld()->SpawnActor<ANightmareProjectileActor>(
-		ProjectileClass, FVector(SpawnLocation), Dir.Rotation(), Params);
-	if (Projectile)
+	if (ANightmareGrenadeActor* Grenade = GetWorld()->SpawnActor<ANightmareGrenadeActor>(
+			ANightmareGrenadeActor::StaticClass(), SpawnLoc, Direction.Rotation(), Params))
 	{
-		Projectile->ConfigureProjectile(Dir, ProjectileSpeed, ProjectileDamage,
-			ProjectileTrajectory, ProjectileHalfExtents);
+		Grenade->Launch(Direction);
+	}
+}
+
+void ANightmareDevCharacter::ServerThrowGrenade_Implementation(
+	FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation)
+{
+	if (!IsGameplaySimulationActive() || IsDeathFallActive() || !GetWorld()
+		|| GrenadeCooldownRemaining > 0.0f || IsRolling())
+	{
+		return;
+	}
+	const FVector Dir = FVector(Direction).GetSafeNormal();
+	if (Dir.IsNearlyZero()
+		|| FVector::Dist(FVector(SpawnLocation), GetActorLocation()) > 600.0f)
+	{
+		return;
+	}
+	// Host validates the per-player stock; the client's local
+	// consume is prediction, replicated count corrects divergence.
+	if (Ammo && !Ammo->TryConsumeGrenade())
+	{
+		return;
+	}
+	GrenadeCooldownRemaining = 0.6f;
+	FActorSpawnParameters Params;
+	Params.Owner = this;
+	Params.Instigator = this;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	if (ANightmareGrenadeActor* Grenade = GetWorld()->SpawnActor<ANightmareGrenadeActor>(
+			ANightmareGrenadeActor::StaticClass(), FVector(SpawnLocation),
+			Dir.Rotation(), Params))
+	{
+		Grenade->Launch(Dir);
 	}
 }
 

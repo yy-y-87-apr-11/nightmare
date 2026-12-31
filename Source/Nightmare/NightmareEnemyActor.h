@@ -133,6 +133,15 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
 	static bool IsTouchHeightCompatible(float EnemyZ, float PlayerZ);
 
+	/** Eating a pickup needs the body at item height (centers within
+	 * 60cm): a Hover enemy at cruise altitude (center ~70cm above a
+	 * ground pickup) or possessed high overhead must descend first --
+	 * horizontal overlap alone used to eat ground items from the sky
+	 * (PIE 2026-12-31). The AI detour already descends to item+20. */
+	static bool IsPickupEatHeightCompatible(float EnemyZ, float PickupZ);
+	/** Hover prone-body hit capsule is enabled only for Hover. */
+	bool IsHoverHitCapsuleEnabled() const;
+
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
 	void SetInjectedGroundZ(float GroundZ);
 
@@ -244,6 +253,16 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<USphereComponent> TouchSphere;
+
+	// Hover only: horizontal hit capsule along the prone swimming
+	// body. The root capsule stays vertical (movement/ground snap),
+	// so crosshair shots at the trailing legs / leading head --
+	// visual body outside the vertical capsule -- used to sail
+	// through the model (PIE 2026-12-31). Query-only, blocks
+	// Visibility only: aim trace + projectile sweep see it, physics
+	// and touch never do.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
+	TObjectPtr<UCapsuleComponent> HoverHitCapsule;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<UNightmareEnemyHealthComponent> EnemyHealth;

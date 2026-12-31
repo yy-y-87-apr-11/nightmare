@@ -82,6 +82,26 @@ void FNightmarePieContractSpec::Define()
 			TestFalse(TEXT("enemy one floor above"), ANightmareEnemyActor::IsTouchHeightCompatible(590.0f, 190.0f));
 		});
 
+		It("pickup eat height gate: cruise/high altitude cannot eat ground items", [this]()
+		{
+			// Ground pickup centre 190: Walk 176 and descended Hover
+			// 210 eat; Hover cruise 260 and possessed-high 900 do not.
+			TestTrue(TEXT("walk eats"), ANightmareEnemyActor::IsPickupEatHeightCompatible(176.0f, 190.0f));
+			TestTrue(TEXT("descended hover eats"), ANightmareEnemyActor::IsPickupEatHeightCompatible(210.0f, 190.0f));
+			TestFalse(TEXT("cruise hover cannot eat"), ANightmareEnemyActor::IsPickupEatHeightCompatible(260.0f, 190.0f));
+			TestFalse(TEXT("high possessed cannot eat"), ANightmareEnemyActor::IsPickupEatHeightCompatible(900.0f, 190.0f));
+			TestFalse(TEXT("below floor cannot eat"), ANightmareEnemyActor::IsPickupEatHeightCompatible(190.0f, 590.0f));
+		});
+
+		It("hover prone-body hit capsule on for Hover, off for Walk", [this]()
+		{
+			ANightmareEnemyActor* Enemy = NewObject<ANightmareEnemyActor>(GetTransientPackage());
+			Enemy->SetLocomotionType(ENightmareEnemyLocomotionType::Hover);
+			TestTrue(TEXT("hover capsule on"), Enemy->IsHoverHitCapsuleEnabled());
+			Enemy->SetLocomotionType(ENightmareEnemyLocomotionType::Walk);
+			TestFalse(TEXT("walk capsule off"), Enemy->IsHoverHitCapsuleEnabled());
+		});
+
 		It("hover chasing second-floor target rises to that floor", [this]()
 		{
 			ANightmareEnemyActor* Enemy = NewObject<ANightmareEnemyActor>(GetTransientPackage());

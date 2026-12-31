@@ -13,6 +13,7 @@
 #include "Net/UnrealNetwork.h"
 #include "NightmareItemRoller.h"
 #include "NightmarePickupActor.h"
+#include "NightmareWeaponTypes.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNightmareCrate, Log, All);
 
@@ -53,6 +54,7 @@ void ANightmareDestructibleCrate::GetLifetimeReplicatedProps(TArray<FLifetimePro
 	DOREPLIFETIME(ANightmareDestructibleCrate, MassKg);
 	DOREPLIFETIME(ANightmareDestructibleCrate, Health);
 	DOREPLIFETIME(ANightmareDestructibleCrate, MaxHealth);
+	DOREPLIFETIME(ANightmareDestructibleCrate, bAnchored);
 }
 
 void ANightmareDestructibleCrate::OnRep_CrateInit()
@@ -125,6 +127,14 @@ void ANightmareDestructibleCrate::ApplyCrateInit()
 			MeshComp->SetSimulatePhysics(false);
 			return;
 		}
+		if (bAnchored)
+		{
+			// Anchored structure: static blocking body, never
+			// simulates -- pushes and bullet impulses cannot move
+			// it; damage still accumulates toward the break.
+			MeshComp->SetSimulatePhysics(false);
+			return;
+		}
 		MeshComp->SetSimulatePhysics(true);
 		MeshComp->SetEnableGravity(true);
 		MeshComp->SetMassOverrideInKg(NAME_None, MassKg, true);
@@ -165,6 +175,11 @@ void ANightmareDestructibleCrate::BeginPlay()
 			ApplyCrateInit();
 			ApplyExtraMesh();
 		}
+		return;
+	}
+	if (bAnchored)
+	{
+		MeshComp->SetSimulatePhysics(false);
 		return;
 	}
 	MeshComp->SetSimulatePhysics(true);
@@ -214,7 +229,7 @@ bool ANightmareDestructibleCrate::ApplyCrateDamage(float DamageAmount, const FVe
 		return false;
 	}
 	Health = FMath::Max(0.0f, Health - DamageAmount);
-	if (MeshComp && !Impulse.IsNearlyZero() && EnsureSimulatingPhysics())
+	if (!bAnchored && MeshComp && !Impulse.IsNearlyZero() && EnsureSimulatingPhysics())
 	{
 		MeshComp->AddImpulse(Impulse, NAME_None, true);
 	}
@@ -267,8 +282,9 @@ void ANightmareDestructibleCrate::BreakCrate(const FVector& Impulse)
 		MulticastBreakFX(FVector_NetQuantize(Impulse));
 	}
 	LastDebrisCount = SpawnDebris(Impulse);
-	// Chest loot (2026-12-30): breaking a chest drops one
-	// rolled pickup at its spot, authority only.
+	// Chest loot (2026-12-31): breaking a chest drops a weapon
+	// pickup (shotgun/burst/auto); collecting swaps fire mode and
+	// drops the current weapon. Authority only.
 	if (HasAuthority() && Tags.Contains(TEXT("ChestProp")) && GetWorld())
 	{
 		FActorSpawnParameters Params;
@@ -278,10 +294,12 @@ void ANightmareDestructibleCrate::BreakCrate(const FVector& Impulse)
 		if (ANightmarePickupActor* Pickup = GetWorld()->SpawnActor<ANightmarePickupActor>(
 			ANightmarePickupActor::StaticClass(), LootLoc, FRotator::ZeroRotator, Params))
 		{
-			UNightmareItemRoller* Roller = NewObject<UNightmareItemRoller>(this);
-			Pickup->SetItemDef(Roller->RollItemDef());
-			UE_LOG(LogNightmareCrate, Display, TEXT("CHESTLOOT dropped at %s"),
-				*LootLoc.ToCompactString());
+			const ENightmareWeaponMode Mode =
+				NightmareWeapon::ModeForChestRoll(FMath::Rand());
+			Pickup->SetWeaponMode(Mode);
+			UE_LOG(LogNightmareCrate, Display,
+				TEXT("CHESTLOOT weapon=%d dropped at %s"),
+				static_cast<int32>(Mode), *LootLoc.ToCompactString());
 		}
 	}
 	UE_LOG(LogNightmareCrate, Display,
@@ -334,7 +352,11 @@ int32 ANightmareDestructibleCrate::SpawnDebris(const FVector& Impulse)
 		const float LengthScale = ComputeDebrisLengthScale(LongestDim);
 		const float DebrisMass = ComputeDebrisMassKg(MassKg);
 		FRandomStream Rng(static_cast<int32>(BoundsOrigin.X * 7.0f + BoundsOrigin.Y * 13.0f));
-		for (int32 i = 0; Cube && i < 7; ++i)
+		// Structure-class props (outhouse 1200kg) break into twice
+		// the planks; coffin bounds exceed 220cm too, so mass --
+		// not dimension -- is the tier key.
+		const int32 DebrisTarget = MassKg >= 300.0f ? 14 : 7;
+		for (int32 i = 0; Cube && i < DebrisTarget; ++i)
 		{
 			FActorSpawnParameters P;
 			P.SpawnCollisionHandlingOverride =
@@ -422,7 +444,7 @@ float ANightmareDestructibleCrate::ComputeShoveDeltaV(float InMassKg)
 
 float ANightmareDestructibleCrate::ApplyPlayerShove(const FVector& Direction)
 {
-	if (bBroken || !MeshComp || !HasAuthority()) { return 0.0f; }
+	if (bBroken || bAnchored || !MeshComp || !HasAuthority()) { return 0.0f; }
 	FVector Dir = Direction; Dir.Z = 0.0f;
 	if (!Dir.Normalize()) { return 0.0f; }
 	const float DeltaV = ComputeShoveDeltaV(MassKg);
@@ -434,6 +456,15 @@ float ANightmareDestructibleCrate::ApplyPlayerShove(const FVector& Direction)
 		*GetActorLocation().ToCompactString(),
 		MeshComp->IsSimulatingPhysics() ? 1 : 0);
 	return DeltaV;
+}
+
+void ANightmareDestructibleCrate::SetAnchored(bool bInAnchored)
+{
+	bAnchored = bInAnchored;
+	if (bAnchored && MeshComp)
+	{
+		MeshComp->SetSimulatePhysics(false);
+	}
 }
 
 void ANightmareDestructibleCrate::SetStartStaticUntilShove()

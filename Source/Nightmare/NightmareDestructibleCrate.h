@@ -71,6 +71,11 @@ public:
 	 * simulate -- upright leaning coffins topple on their own
 	 * if simulated from spawn. */
 	void SetStartStaticUntilShove();
+	/** Anchored sturdy structure (outhouse, 2026-12-31): cannot be
+	 * pushed or shot loose -- player shove and projectile impulse
+	 * do nothing; only sustained damage breaks it into debris. */
+	void SetAnchored(bool bInAnchored);
+	bool IsAnchored() const { return bAnchored; }
 	bool IsBroken() const { return bBroken; }
 	UStaticMeshComponent* GetMeshComponent() const { return MeshComp; }
 
@@ -115,6 +120,8 @@ private:
 	float Health = 100.0f;
 	UPROPERTY(Replicated)
 	float MaxHealth = 100.0f;
+	UPROPERTY(ReplicatedUsing = OnRep_CrateInit)
+	bool bAnchored = false;
 	bool bBroken = false;
 	int32 LastDebrisCount = 0;
 	bool bExtraApplied = false;

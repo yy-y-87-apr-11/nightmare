@@ -218,8 +218,8 @@ void FNightmareCompanionSpec::Define()
 		It("recovers on repeated stuck or roof stuck, not ordinary pins", [this]()
 		{
 			TestFalse(TEXT("one pin detours"), ANightmareCompanionActor::ShouldStuckRecover(1, 90.0f));
-			TestFalse(TEXT("three pins still detour"), ANightmareCompanionActor::ShouldStuckRecover(3, 90.0f));
-			TestTrue(TEXT("four repeated recovers"), ANightmareCompanionActor::ShouldStuckRecover(4, 90.0f));
+			TestFalse(TEXT("two pins still detour"), ANightmareCompanionActor::ShouldStuckRecover(2, 90.0f));
+			TestTrue(TEXT("three repeated recovers (indoor wedge)"), ANightmareCompanionActor::ShouldStuckRecover(3, 90.0f));
 			TestTrue(TEXT("roof stuck twice recovers"), ANightmareCompanionActor::ShouldStuckRecover(2, 485.0f));
 			TestFalse(TEXT("roof once detours"), ANightmareCompanionActor::ShouldStuckRecover(1, 485.0f));
 		});

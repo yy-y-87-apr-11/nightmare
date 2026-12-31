@@ -15,6 +15,9 @@ void UNightmareAmmoComponent::GetLifetimeReplicatedProps(TArray<FLifetimePropert
 	DOREPLIFETIME(UNightmareAmmoComponent, AmmoInMagazine);
 	DOREPLIFETIME(UNightmareAmmoComponent, bReloading);
 	DOREPLIFETIME(UNightmareAmmoComponent, ReloadTimeRemaining);
+	DOREPLIFETIME(UNightmareAmmoComponent, GrenadesRemaining);
+	DOREPLIFETIME(UNightmareAmmoComponent, MagazineCapacity);
+	DOREPLIFETIME(UNightmareAmmoComponent, ReloadDurationSeconds);
 }
 
 bool UNightmareAmmoComponent::TryConsumeRound()
@@ -58,6 +61,24 @@ void UNightmareAmmoComponent::ResetAmmo()
 	bReloading = false;
 	ReloadTimeRemaining = 0.0f;
 	AmmoInMagazine = MagazineCapacity;
+	GrenadesRemaining = GrenadeCapacity;
+}
+
+bool UNightmareAmmoComponent::TryConsumeGrenade()
+{
+	if (GrenadesRemaining <= 0)
+	{
+		return false;
+	}
+	--GrenadesRemaining;
+	return true;
+}
+
+void UNightmareAmmoComponent::SetMagazineProfile(int32 InCapacity, float InReloadSeconds)
+{
+	MagazineCapacity = FMath::Max(1, InCapacity);
+	ReloadDurationSeconds = FMath::Max(0.1f, InReloadSeconds);
+	ResetAmmo();
 }
 
 float UNightmareAmmoComponent::GetReloadProgress() const

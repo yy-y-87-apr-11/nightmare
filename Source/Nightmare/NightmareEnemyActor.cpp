@@ -93,6 +93,25 @@ ANightmareEnemyActor::ANightmareEnemyActor()
 	TouchSphere->SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Overlap);
 	TouchSphere->SetGenerateOverlapEvents(true);
 
+	// Prone-body hit capsule (Hover only, toggled in
+	// RefreshVisualFromLocomotion): axis along actor forward,
+	// centred slightly back like the mesh (head leads near the
+	// capsule centre, legs trail). Radius 38 / half-height 78
+	// covers the ~170cm swimming silhouette without fattening
+	// the side profile past the visual torso.
+	HoverHitCapsule = CreateDefaultSubobject<UCapsuleComponent>(TEXT("HoverHitCapsule"));
+	HoverHitCapsule->SetupAttachment(BodyCollision);
+	HoverHitCapsule->SetMobility(EComponentMobility::Movable);
+	HoverHitCapsule->InitCapsuleSize(38.0f, 78.0f);
+	HoverHitCapsule->SetRelativeLocation(FVector(-10.0f, 0.0f, -6.0f));
+	HoverHitCapsule->SetRelativeRotation(FRotator(90.0f, 0.0f, 0.0f));
+	HoverHitCapsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	HoverHitCapsule->SetCollisionObjectType(ECC_WorldDynamic);
+	HoverHitCapsule->SetCollisionResponseToAllChannels(ECR_Ignore);
+	HoverHitCapsule->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+	HoverHitCapsule->SetGenerateOverlapEvents(false);
+	HoverHitCapsule->SetCanEverAffectNavigation(false);
+
 	EnemyHealth = CreateDefaultSubobject<UNightmareEnemyHealthComponent>(TEXT("EnemyHealth"));
 
 	// Hover bioluminescence (see header). Intensity follows the pickup
@@ -182,6 +201,10 @@ void ANightmareEnemyActor::Despawn()
 	{
 		BodyCollision->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	}
+	if (HoverHitCapsule)
+	{
+		HoverHitCapsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	}
 	if (GetWorld())
 	{
 		Destroy();
@@ -239,6 +262,11 @@ void ANightmareEnemyActor::RefreshVisualFromLocomotion()
 	//           and a procedural swim bob/sway (UpdateSkeletalAnimation).
 	// Capsule/touch collision and movement are unchanged.
 	const bool bHover = (LocomotionType == ENightmareEnemyLocomotionType::Hover);
+	if (HoverHitCapsule && !bDespawned)
+	{
+		HoverHitCapsule->SetCollisionEnabled(bHover
+			? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
+	}
 	if (HoverGlow)
 	{
 		// Set even on the static-mesh fallback path below, where both
@@ -601,6 +629,14 @@ bool ANightmareEnemyActor::TryEatDebuffPickupAtFeet()
 		{
 			continue;
 		}
+		// Height gate first (PIE 2026-12-31): horizontal overlap
+		// alone let a Hover body high overhead eat ground items.
+		if (!IsPickupEatHeightCompatible(
+				static_cast<float>(GetActorLocation().Z),
+				static_cast<float>(Pickup->GetActorLocation().Z)))
+		{
+			continue;
+		}
 		// 210cm touch radius (PIE 2026-12-29: 130 read as cannot
 		// pick up -- camera offset makes the body look closer to
 		// the item than the capsule centre is).
@@ -640,7 +676,10 @@ void ANightmareEnemyActor::UpdateDebuffSeeking(float DeltaSeconds)
 		{
 			DebuffTargetPickup.Reset();
 		}
-		else if (FVector::Dist2D(GetActorLocation(), Target->GetActorLocation())
+		else if (IsPickupEatHeightCompatible(
+				static_cast<float>(GetActorLocation().Z),
+				static_cast<float>(Target->GetActorLocation().Z))
+			&& FVector::Dist2D(GetActorLocation(), Target->GetActorLocation())
 			< 130.0f * DebuffScaleMultiplier(DebuffStacks))
 		{
 			if (Target->TryConsumeByEnemy())
@@ -792,6 +831,25 @@ float ANightmareEnemyActor::ComputeDesiredWorldZ(float GroundZ) const
 bool ANightmareEnemyActor::IsTouchHeightCompatible(float EnemyZ, float PlayerZ)
 {
 	return FMath::Abs(EnemyZ - PlayerZ) <= 180.0f;
+}
+
+bool ANightmareEnemyActor::IsPickupEatHeightCompatible(float EnemyZ, float PickupZ)
+{
+	// Ground pickup centre ~190, Walk centre ~176 (diff 14), Hover
+	// cruise centre 260 (diff 70, must descend), Hover detour
+	// descend target pickup+20 (diff 20, eats). 60 keeps cruise
+	// altitude from eating while the descend still connects.
+	return FMath::Abs(EnemyZ - PickupZ) <= 60.0f;
+}
+
+bool ANightmareEnemyActor::IsHoverHitCapsuleEnabled() const
+{
+	// Desired state, not BodyInstance readback: unregistered
+	// components (spec NewObject actors) do not retain the
+	// collision-enabled flag. RefreshVisualFromLocomotion applies
+	// QueryOnly/NoCollision from this same condition in-world.
+	return HoverHitCapsule && !bDespawned
+		&& LocomotionType == ENightmareEnemyLocomotionType::Hover;
 }
 
 bool ANightmareEnemyActor::TryResolveGroundZ(float& OutGroundZ) const

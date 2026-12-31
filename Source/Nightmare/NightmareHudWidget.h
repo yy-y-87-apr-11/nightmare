@@ -127,6 +127,11 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UTextBlock> AmmoCaptionText;
 	TArray<TObjectPtr<UBorder>> AmmoPipBorders;
+	/** Grenade cluster left of the magazine: drawn icon + stock pips. */
+	TArray<TObjectPtr<UBorder>> GrenadeIconBorders;
+	TArray<TObjectPtr<UBorder>> GrenadePipBorders;
+	UPROPERTY()
+	TObjectPtr<UTextBlock> GrenadeKeyText;
 	/** Left-side teammate ledger rows (max 3). */
 	UPROPERTY()
 	TObjectPtr<UBorder> TeammateBackdrop;

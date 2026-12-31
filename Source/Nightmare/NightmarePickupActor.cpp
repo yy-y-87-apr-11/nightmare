@@ -120,12 +120,19 @@ void ANightmarePickupActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(ANightmarePickupActor, ItemDef);
+	DOREPLIFETIME(ANightmarePickupActor, WeaponMode);
 	DOREPLIFETIME(ANightmarePickupActor, bCollected);
 	DOREPLIFETIME(ANightmarePickupActor, bGameplayFrozen);
 	DOREPLIFETIME(ANightmarePickupActor, ObserverPunchHits);
 }
 
 void ANightmarePickupActor::OnRep_ItemDef() { RefreshVisual(); }
+void ANightmarePickupActor::OnRep_WeaponMode() { RefreshVisual(); }
+void ANightmarePickupActor::SetWeaponMode(ENightmareWeaponMode InMode)
+{
+	WeaponMode = InMode;
+	RefreshVisual();
+}
 void ANightmarePickupActor::OnRep_Collected() { if (bCollected) { ApplyCollectedVisual(); } }
 void ANightmarePickupActor::OnRep_GameplayFrozen() { ApplyFrozenVisual(); }
 void ANightmarePickupActor::OnRep_ObserverPunchHits() { ApplyPunchFeedback(); }
@@ -285,8 +292,10 @@ void ANightmarePickupActor::SetItemDef(const FNightmareItemDef& InDef)
 void ANightmarePickupActor::RefreshVisual()
 {
 	const FNightmareItemPresentation Pres = NightmareItemPresentation::Describe(ItemDef);
-	BaseLabelText = FString::Printf(TEXT("%s\n%s"),
-		*NightmareItemPresentation::WorldItemNameFor(ItemDef.EffectType), *Pres.Label);
+	BaseLabelText = IsWeaponPickup()
+		? FString::Printf(TEXT("%s\nWEAPON"), *NightmareWeapon::WorldLabel(WeaponMode))
+		: FString::Printf(TEXT("%s\n%s"),
+			*NightmareItemPresentation::WorldItemNameFor(ItemDef.EffectType), *Pres.Label);
 	if (EffectLabel)
 	{
 		EffectLabel->SetText(FText::FromString(ObserverPunchHits > 0
@@ -296,7 +305,8 @@ void ANightmarePickupActor::RefreshVisual()
 		// capture exposure.
 		// Batch 1: muted parchment-signal colours, not neon debug
 		// text; green/red semantics unchanged.
-		EffectLabel->SetTextRenderColor(Pres.bBeneficial ? FColor(150, 235, 160)
+		EffectLabel->SetTextRenderColor(IsWeaponPickup() ? FColor(255, 190, 90)
+			: Pres.bBeneficial ? FColor(150, 235, 160)
 			: Pres.bHarmful ? FColor(255, 120, 95) : FColor(225, 215, 190));
 		EffectLabel->SetVisibility(!bCollected);
 		EffectLabel->SetHiddenInGame(bCollected);
@@ -304,7 +314,9 @@ void ANightmarePickupActor::RefreshVisual()
 	// Batch 4: muted signal colours shared by glow + ground ring
 	// (presentation colours are saturated neon; label text already
 	// muted in batch 1). Semantics unchanged: green/red/parchment.
-	const FLinearColor Signal = Pres.bBeneficial
+	const FLinearColor Signal = IsWeaponPickup()
+		? FLinearColor(1.0f, 0.62f, 0.18f)
+		: Pres.bBeneficial
 		? FLinearColor(0.32f, 0.82f, 0.40f)
 		: Pres.bHarmful ? FLinearColor(1.0f, 0.36f, 0.26f)
 		: FLinearColor(0.85f, 0.77f, 0.60f);
@@ -327,6 +339,29 @@ void ANightmarePickupActor::RefreshVisual()
 		GroundRing->SetVisibility(!bCollected);
 	}
 	if (!GrayboxMesh) { return; }
+	if (IsWeaponPickup())
+	{
+		// Weapon model unchanged for now; pickup reads as a long
+		// amber weapon crate (no fake gun model).
+		for (UStaticMeshComponent* Part : VisualPartComponents)
+		{
+			if (Part) { Part->DestroyComponent(); }
+		}
+		VisualPartComponents.Empty();
+		if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr,
+			TEXT("/Engine/BasicShapes/Cube.Cube")))
+		{
+			GrayboxMesh->SetForceDisableNanite(true);
+			GrayboxMesh->SetStaticMesh(Cube);
+			GrayboxMesh->SetMobility(EComponentMobility::Movable);
+			GrayboxMesh->SetRelativeScale3D(FVector(0.9f, 0.28f, 0.22f));
+			BaseMeshScale = FVector(0.9f, 0.28f, 0.22f);
+			GrayboxMesh->MarkRenderStateDirty();
+		}
+		GrayboxMesh->SetVisibility(!bCollected);
+		GrayboxMesh->SetHiddenInGame(bCollected);
+		return;
+	}
 	// Multi-part CC0 props: every part shares the glTF origin (bounds
 	// origins carry the offsets), so parts attach at identity under
 	// GrayboxMesh. Loading only the first part left a flat tray
@@ -451,7 +486,7 @@ void ANightmarePickupActor::RefreshVisual()
 
 bool ANightmarePickupActor::TryConsumeByEnemy()
 {
-	if (!HasAuthority() || bCollected || bGameplayFrozen)
+	if (!HasAuthority() || bCollected || bGameplayFrozen || IsWeaponPickup())
 	{
 		return false;
 	}
@@ -542,7 +577,7 @@ bool ANightmarePickupActor::TryCollectInto(UNightmareInventoryComponent* Invento
 	{
 		return false;
 	}
-	if (bCollected || bGameplayFrozen || !Inventory)
+	if (bCollected || bGameplayFrozen || !Inventory || IsWeaponPickup())
 	{
 		return false;
 	}
@@ -572,7 +607,7 @@ bool ANightmarePickupActor::TryTouchApply(
 	{
 		return false;
 	}
-	if (bCollected || bGameplayFrozen)
+	if (bCollected || bGameplayFrozen || IsWeaponPickup())
 	{
 		return false;
 	}

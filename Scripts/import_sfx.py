@@ -24,6 +24,7 @@ SOUNDS = [
     "sfx_round_horde",
     "sfx_round_last_stand",
     "sfx_round_settlement",
+    "sfx_grenade_explosion",
 ]
 
 failures = []

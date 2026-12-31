@@ -23,6 +23,7 @@ enum class ENightmareSfx : uint8
 	RoundHorde,      // round cue: horde surge (stereo, 2D)
 	RoundLastStand,  // round cue: final stand bell (stereo, 2D)
 	RoundSettlement, // round cue: settlement resolve (stereo, 2D)
+	GrenadeExplosion, // grenade blast (mono, positional)
 };
 
 /** Round-phase cues, for the round/match batch to trigger by phase. */

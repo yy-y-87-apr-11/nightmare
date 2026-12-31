@@ -16,6 +16,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "NightmarePickupActor.h"
+#include "NightmareWeaponTypes.h"
 #include "NightmareProjectileActor.h"
 #include "NightmareProjectileTypes.h"
 #include "NightmareItemPresentation.h"
@@ -23,6 +24,7 @@
 #include "NightmareStaminaComponent.h"
 #include "NightmareWeaponComponent.h"
 #include "NightmareDevCharacter.h"
+#include "NightmareAmmoComponent.h"
 #include "NightmareEnemyActor.h"
 #include "NightmareSpectatorPawn.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -228,6 +230,8 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	bActive = FParse::Param(FCommandLine::Get(), TEXT("NightmareCapture"));
 	bPickupRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PICKUPS")) == TEXT("1");
 	bBulletShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_BULLET")) == TEXT("1");
+	bHoverHitShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_HOVERHIT")) == TEXT("1");
+	bWeaponModesShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_WEAPON_MODES")) == TEXT("1");
 	bAnimRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_ANIM")) == TEXT("1");
 	bDebuffRow = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_DEBUFF_ENEMY")) == TEXT("1");
 	if (bDebuffRow) { bAnimRow = true; }
@@ -248,6 +252,7 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	if (bPossessEnemyShot) { bPossessShot = true; }
 	bPunchFeedbackShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PUNCH_FEEDBACK")) == TEXT("1");
 	bDeathFallShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_DEATHFALL")) == TEXT("1");
+	bGrenadeShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_GRENADE")) == TEXT("1");
 	if (bPunchFeedbackShot) { bSpectatorShot = true; }
 	if (bPossessShot) { bSpectatorShot = true; }
 	if (bSpectatorShot) { bHudShot = true; }
@@ -446,6 +451,190 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 			FVector(1.0f, 0.35f, 0.18f).GetSafeNormal());
 		UE_LOG(LogNightmareCapture, Display,
 			TEXT("BULLETCAP tracers=%d row y=-880 z=230"), Spawned);
+	}
+
+	if (bHoverHitShot && !bHoverHitSpawned && Elapsed >= 0.5f && GetWorld())
+	{
+		bHoverHitSpawned = true;
+		// Side profile: prone Hover body over a ground debuff pickup,
+		// frozen tracer through the trailing legs (outside the old
+		// vertical capsule, inside the new horizontal hit capsule).
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride =
+			ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ANightmareEnemyActor* Hover = GetWorld()->SpawnActor<ANightmareEnemyActor>(
+			ANightmareEnemyActor::StaticClass(),
+			FVector(400.0f, -880.0f, 260.0f), FRotator::ZeroRotator, Params);
+		if (Hover)
+		{
+			Hover->SetLocomotionType(ENightmareEnemyLocomotionType::Hover);
+			Hover->SetActorLocation(FVector(400.0f, -880.0f, 260.0f));
+			Hover->SetGameplayFrozen(true);
+		}
+		if (ANightmarePickupActor* Pickup = GetWorld()->SpawnActor<ANightmarePickupActor>(
+				ANightmarePickupActor::StaticClass(),
+				FVector(400.0f, -880.0f, 190.0f), FRotator::ZeroRotator, Params))
+		{
+			FNightmareItemDef Def;
+			Def.ItemId = TEXT("CaptureDebuff");
+			Def.DisplayName = TEXT("Debuff");
+			Def.MaxUses = 1;
+			Def.EffectType = ENightmareItemEffectType::Stamina;
+			Def.InteractMode = ENightmareItemInteractMode::HoldToUse;
+			Def.StaminaDeltaOnUse = -20.0f;
+			Pickup->SetItemDef(Def);
+			Pickup->SetGameplayFrozen(true);
+		}
+		if (ANightmareProjectileActor* P = GetWorld()->SpawnActor<ANightmareProjectileActor>(
+				ANightmareProjectileActor::StaticClass(),
+				FVector(500.0f, -925.0f, 254.0f), FRotator::ZeroRotator, Params))
+		{
+			P->ConfigureProjectile(FVector(1.0f, 0.0f, 0.0f), 0.0f, 50.0f,
+				ENightmareProjectileTrajectory::StraightLine,
+				FVector(40.0f, 8.0f, 8.0f));
+			P->SetActorTickEnabled(false);
+		}
+		UE_LOG(LogNightmareCapture, Display,
+			TEXT("HOVERHITCAP capsule=%d eatGateCruise=%d eatGateDescended=%d"),
+			Hover && Hover->IsHoverHitCapsuleEnabled() ? 1 : 0,
+			ANightmareEnemyActor::IsPickupEatHeightCompatible(260.0f, 190.0f) ? 1 : 0,
+			ANightmareEnemyActor::IsPickupEatHeightCompatible(210.0f, 190.0f) ? 1 : 0);
+	}
+	if (bGrenadeShot && GetWorld())
+	{
+		UWorld* World = GetWorld();
+		ANightmareFlowGameMode* FlowGM = Cast<ANightmareFlowGameMode>(World->GetAuthGameMode());
+		APlayerController* PC = World->GetFirstPlayerController();
+		auto ShotPath = [this](const TCHAR* Suffix)
+		{
+			FString Path = CapturePath;
+			if (Path.EndsWith(TEXT(".png"))) { Path.LeftChopInline(4); }
+			return Path + Suffix + TEXT(".png");
+		};
+		if (GrenadeStage == 0 && Elapsed >= 1.0f && FlowGM && PC)
+		{
+			FlowGM->SetCompanionCount(1);
+			FlowGM->StartGameplay(PC);
+			GrenadeStage = 1;
+			GrenadeStageAt = Elapsed;
+			return;
+		}
+		if (GrenadeStage == 1 && Elapsed >= GrenadeStageAt + 5.2f)
+		{
+			ANightmareDevCharacter* Player = PC
+				? Cast<ANightmareDevCharacter>(PC->GetPawn()) : nullptr;
+			if (Player)
+			{
+				Player->SetActorLocation(FVector(0.0f, -1950.0f, 220.0f));
+			}
+			for (TActorIterator<ANightmareCompanionActor> It(World); It; ++It)
+			{
+				It->SetActorLocation(FVector(-320.0f, -1900.0f, 220.0f));
+				It->SetGameplayFrozen(true);
+			}
+			// Enemy cluster on the lot pad north of the player.
+			int32 Cluster = 0;
+			for (TActorIterator<ANightmareEnemyActor> It(World); It; ++It)
+			{
+				It->SetActorLocation(FVector(-180.0f + Cluster * 180.0f, -1100.0f,
+					It->GetActorLocation().Z));
+				It->SetGameplayFrozen(true);
+				++Cluster;
+			}
+			if (PC) { PC->SetControlRotation(FRotator(-6.0f, 90.0f, 0.0f)); }
+			UE_LOG(LogNightmareCapture, Display,
+				TEXT("GRENADECAP hud stock=%d cluster=%d"),
+				Player && Player->GetAmmo()
+					? Player->GetAmmo()->GetGrenadesRemaining() : -1, Cluster);
+			FScreenshotRequest::RequestScreenshot(ShotPath(TEXT("_1_hud")), true, false);
+			GrenadeStage = 2;
+			GrenadeStageAt = Elapsed;
+			return;
+		}
+		if (GrenadeStage == 2 && Elapsed >= GrenadeStageAt + 0.6f)
+		{
+			if (ANightmareDevCharacter* Player = PC
+					? Cast<ANightmareDevCharacter>(PC->GetPawn()) : nullptr)
+			{
+				Player->TryThrowGrenade();
+			}
+			GrenadeStage = 3;
+			GrenadeStageAt = Elapsed;
+			return;
+		}
+		if (GrenadeStage == 3 && Elapsed >= GrenadeStageAt + 2.08f)
+		{
+			UE_LOG(LogNightmareCapture, Display, TEXT("GRENADECAP blast"));
+			FScreenshotRequest::RequestScreenshot(ShotPath(TEXT("_2_blast")), true, false);
+			GrenadeStage = 4;
+			GrenadeStageAt = Elapsed;
+			return;
+		}
+		if (GrenadeStage == 4 && Elapsed >= GrenadeStageAt + 1.2f)
+		{
+			UE_LOG(LogNightmareCapture, Display, TEXT("CAPTURE DONE path=%s"), *CapturePath);
+			bActive = false;
+			UKismetSystemLibrary::QuitGame(World, nullptr, EQuitPreference::Quit, false);
+		}
+		return;
+	}
+	if (bWeaponModesShot && !bWeaponModesSpawned && Elapsed >= 0.5f && GetWorld())
+	{
+		bWeaponModesSpawned = true;
+		// Three frozen tracer rows (capture-only, tick disabled):
+		// shotgun cone of 8, burst 3 spaced, auto stream of 10,
+		// plus the three chest weapon pickups with world labels.
+		int32 Spawned = 0;
+		auto SpawnTracer = [&](const FVector& At, const FVector& Dir)
+		{
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride =
+				ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			if (ANightmareProjectileActor* P = GetWorld()->SpawnActor<ANightmareProjectileActor>(
+				ANightmareProjectileActor::StaticClass(), At, Dir.Rotation(), Params))
+			{
+				P->ConfigureProjectile(Dir, 0.0f, 50.0f,
+					ENightmareProjectileTrajectory::StraightLine,
+					FVector(40.0f, 8.0f, 8.0f));
+				P->SetActorTickEnabled(false);
+				++Spawned;
+			}
+		};
+		const FVector Origin(0.0f, -880.0f, 0.0f);
+		for (int32 I = 0; I < 8; ++I) // shotgun cone, top row
+		{
+			const FVector Dir = NightmareWeapon::ApplySpread(
+				FVector(1, 0, 0), 4.5f, 42, I);
+			SpawnTracer(Origin + FVector(150.0f, 0, 430.0f) + Dir * 420.0f, Dir);
+		}
+		for (int32 I = 0; I < 3; ++I) // burst, middle row
+		{
+			SpawnTracer(Origin + FVector(250.0f + I * 220.0f, 0, 320.0f),
+				FVector(1, 0, 0));
+		}
+		for (int32 I = 0; I < 10; ++I) // auto stream, bottom row
+		{
+			SpawnTracer(Origin + FVector(80.0f + I * 85.0f, 0, 215.0f),
+				FVector(1, 0, 0));
+		}
+		const ENightmareWeaponMode Modes[3] = {
+			ENightmareWeaponMode::Shotgun, ENightmareWeaponMode::Burst,
+			ENightmareWeaponMode::Auto };
+		for (int32 I = 0; I < 3; ++I)
+		{
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride =
+				ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			if (ANightmarePickupActor* Pickup = GetWorld()->SpawnActor<ANightmarePickupActor>(
+				ANightmarePickupActor::StaticClass(),
+				Origin + FVector(180.0f + I * 260.0f, 60.0f, 150.0f),
+				FRotator::ZeroRotator, Params))
+			{
+				Pickup->SetWeaponMode(Modes[I]);
+			}
+		}
+		UE_LOG(LogNightmareCapture, Display,
+			TEXT("WEAPONMODESCAP tracers=%d pickups=3"), Spawned);
 	}
 	if (bDeathFallShot && GetWorld())
 	{

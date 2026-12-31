@@ -12,6 +12,8 @@ param(
     [switch]$Pickups,
     # Frozen tracer row on the lot (bullet glow verification).
     [switch]$BulletGlow,
+    [switch]$HoverHit,
+    [switch]$WeaponModes,
     # Spawn walk/run players + shamble/attack enemies in a row and log
     # ANIMCAP limb-bone samples proving skeletal animation playback.
     [switch]$Anim,
@@ -59,6 +61,7 @@ param(
     [switch]$CoffinBreak,
     # Player death fall sequence: _1_before/_2_falling/_3_pullback/_4_observer.
     [switch]$DeathFall,
+    [switch]$Grenade,
     [switch]$FurnitureBreak,
     [int]$ResX = 0,
     [int]$ResY = 0,
@@ -99,6 +102,20 @@ if ($BulletGlow) {
     if ($Rot -eq "-30,45,0") { $Rot = "-8,90,0" }
 } else {
     Remove-Item Env:NIGHTMARE_CAPTURE_BULLET -ErrorAction SilentlyContinue
+}
+if ($HoverHit) {
+    $env:NIGHTMARE_CAPTURE_HOVERHIT = "1"
+    if ($Loc -eq "-2500,-2500,1500") { $Loc = "400,-1180,280" }
+    if ($Rot -eq "-30,45,0") { $Rot = "-4,90,0" }
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_HOVERHIT -ErrorAction SilentlyContinue
+}
+if ($WeaponModes) {
+    $env:NIGHTMARE_CAPTURE_WEAPON_MODES = "1"
+    if ($Loc -eq "-2500,-2500,1500") { $Loc = "450,-1250,340" }
+    if ($Rot -eq "-30,45,0") { $Rot = "-6,90,0" }
+} else {
+    Remove-Item Env:NIGHTMARE_CAPTURE_WEAPON_MODES -ErrorAction SilentlyContinue
 }
 if ($NoFog) {
     $env:NIGHTMARE_CAPTURE_NOFOG = "1"
@@ -228,6 +245,7 @@ if ($Perf) { $env:NIGHTMARE_CAPTURE_PERF = "1" } else { Remove-Item Env:NIGHTMAR
 if ($Props) { $env:NIGHTMARE_CAPTURE_PROPS = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_PROPS -ErrorAction SilentlyContinue }
 if ($CoffinBreak) { $env:NIGHTMARE_CAPTURE_COFFIN_BREAK = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_COFFIN_BREAK -ErrorAction SilentlyContinue }
 if ($DeathFall) { $env:NIGHTMARE_CAPTURE_DEATHFALL = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_DEATHFALL -ErrorAction SilentlyContinue }
+if ($Grenade) { $env:NIGHTMARE_CAPTURE_GRENADE = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_GRENADE -ErrorAction SilentlyContinue }
 if ($FurnitureBreak) { $env:NIGHTMARE_CAPTURE_FURNITURE_BREAK = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_FURNITURE_BREAK -ErrorAction SilentlyContinue }
 $env:NIGHTMARE_CAPTURE_DELAY = "$Delay"
 $env:NIGHTMARE_CAPTURE_ROLL_OFFSET = "$RollOffset"
@@ -248,7 +266,15 @@ if (-not $Proc.WaitForExit($TimeoutSeconds * 1000)) {
     exit 1
 }
 if ((Test-Path $LogPath)) {
-    Select-String -Path $LogPath -Pattern "DEATHFALLCAP|DEATHFALL|PROPCAP|PROPSHOVE|FLOORTRACE|PROPLOC|PICKUPCAP|ANIMCAP|DEBUFFCAP|ENEMY_DEBUFF|JUMPCAP|COMPANIONCAP|COMPANION_RECOVERY|RECOVERYCAP|PLAYER_RECOVERY|PLAYERRECOVERYCAP|HUDCAP|HUDTOAST|SPECTATORCAP|SPECTATOR|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
+    Select-String -Path $LogPath -Pattern "GRENADECAP|GRENADE|DEATHFALLCAP|DEATHFALL|PROPCAP|PROPSHOVE|FLOORTRACE|PROPLOC|PICKUPCAP|ANIMCAP|DEBUFFCAP|ENEMY_DEBUFF|JUMPCAP|COMPANIONCAP|COMPANION_RECOVERY|RECOVERYCAP|PLAYER_RECOVERY|PLAYERRECOVERYCAP|HUDCAP|HUDTOAST|SPECTATORCAP|SPECTATOR|CAPTURE|FENCE|PICKUP visual|WEAPONCAP|WEAPON|MENUCAP|SETTLEMENTCAP|WESTERN|FOGCAP|LABELCAP|DISPERSEDCAP|FACECAP|PERFCAP|WESTERN fog" | ForEach-Object { Write-Host $_.Line }
+}
+if ($Grenade) {
+    $SeqPath = $OutPath -replace '\.png$', '_2_blast.png'
+    if (Test-Path $SeqPath) {
+        $Item = Get-Item $SeqPath
+        Write-Host "CAPTURE OK $($Item.FullName) $($Item.Length) bytes"
+        exit 0
+    }
 }
 if ($DeathFall) {
     $SeqPath = $OutPath -replace '\.png$', '_4_observer.png'

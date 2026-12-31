@@ -124,6 +124,8 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 	StatusGlyphTexts.Reset();
 	StatusCaptionTexts.Reset();
 	AmmoPipBorders.Reset();
+	GrenadeIconBorders.Reset();
+	GrenadePipBorders.Reset();
 	TeammateRowBorders.Reset();
 	TeammateNameTexts.Reset();
 	TeammateBars.Reset();
@@ -565,9 +567,74 @@ TSharedRef<SWidget> UNightmareHudWidget::RebuildWidget()
 		AmmoSlot->SetAutoSize(true);
 	}
 	{
+		// Bottom-right weapon cluster, iconographic and terse:
+		// [grenade icon + stock pips + G] | [magazine count + pips].
+		// No captions in the steady state; the reload prompt only
+		// appears when it is actionable.
+		UHorizontalBox* WeaponRow = WidgetTree->ConstructWidget<UHorizontalBox>(
+			UHorizontalBox::StaticClass(), TEXT("WeaponRow"));
+		AmmoBackdrop->AddChild(DressPanel(WidgetTree, TEXT("AmmoDress"), WeaponRow, FMargin(18.0f, 9.0f)));
+		{
+			UVerticalBox* GrenadeStack = WidgetTree->ConstructWidget<UVerticalBox>(
+				UVerticalBox::StaticClass(), TEXT("GrenadeStack"));
+			// Drawn grenade: oval body, neck cap, pin ring.
+			UOverlay* Icon = WidgetTree->ConstructWidget<UOverlay>(
+				UOverlay::StaticClass(), TEXT("GrenadeIcon"));
+			auto AddIconPart = [&](const TCHAR* Name, float W, float H,
+				const FMargin& Pad, float Radius)
+			{
+				USizeBox* Box = MakeSizedBox(WidgetTree, Name, W, H);
+				UBorder* Part = MakeColorBorder(WidgetTree,
+					*FString::Printf(TEXT("%sPart"), Name), GothicBrass());
+				ApplyGothicBrush(Part, GothicBrass(), GothicBrass(), 0.0f, Radius);
+				Box->AddChild(Part);
+				GrenadeIconBorders.Add(Part);
+				if (UOverlaySlot* Slot = Icon->AddChildToOverlay(Box))
+				{
+					Slot->SetPadding(Pad);
+					Slot->SetHorizontalAlignment(HAlign_Center);
+					Slot->SetVerticalAlignment(VAlign_Top);
+				}
+			};
+			AddIconPart(TEXT("GrenadePin"), 10.0f, 10.0f, FMargin(9.0f, 0.0f, 0.0f, 0.0f), 5.0f);
+			AddIconPart(TEXT("GrenadeCap"), 12.0f, 7.0f, FMargin(0.0f, 8.0f, 0.0f, 0.0f), 2.0f);
+			AddIconPart(TEXT("GrenadeBody"), 24.0f, 30.0f, FMargin(0.0f, 14.0f, 0.0f, 0.0f), 11.0f);
+			if (UVerticalBoxSlot* IconSlot = GrenadeStack->AddChildToVerticalBox(Icon))
+			{
+				IconSlot->SetHorizontalAlignment(HAlign_Center);
+			}
+			UHorizontalBox* GrenadePipRow = WidgetTree->ConstructWidget<UHorizontalBox>(
+				UHorizontalBox::StaticClass(), TEXT("GrenadePipRow"));
+			if (UVerticalBoxSlot* PipRowSlot = GrenadeStack->AddChildToVerticalBox(GrenadePipRow))
+			{
+				PipRowSlot->SetPadding(FMargin(0.0f, 5.0f, 0.0f, 2.0f));
+				PipRowSlot->SetHorizontalAlignment(HAlign_Center);
+			}
+			for (int32 Index = 0; Index < 2; ++Index)
+			{
+				USizeBox* PipBox = MakeSizedBox(WidgetTree,
+					*FString::Printf(TEXT("GrenadePipBox_%d"), Index), 9.0f, 9.0f);
+				UBorder* Pip = MakeColorBorder(WidgetTree,
+					*FString::Printf(TEXT("GrenadePip_%d"), Index), GothicBrass());
+				ApplyGothicBrush(Pip, GothicBrass(), GothicBrass(), 0.0f, 4.5f);
+				PipBox->AddChild(Pip);
+				GrenadePipBorders.Add(Pip);
+				AddRowChild(GrenadePipRow, PipBox,
+					FMargin(0.0f, 0.0f, Index < 1 ? 5.0f : 0.0f, 0.0f), VAlign_Center);
+			}
+			GrenadeKeyText = MakeHudText(WidgetTree, TEXT("GrenadeKey"), 13);
+			GrenadeKeyText->SetText(FText::FromString(TEXT("G")));
+			GrenadeKeyText->SetColorAndOpacity(FSlateColor(GothicMuted()));
+			GrenadeStack->AddChildToVerticalBox(GrenadeKeyText);
+			AddRowChild(WeaponRow, GrenadeStack, FMargin(0.0f, 0.0f, 14.0f, 0.0f), VAlign_Bottom);
+			USizeBox* DividerBox = MakeSizedBox(WidgetTree, TEXT("WeaponDividerBox"), 1.0f, 64.0f);
+			DividerBox->AddChild(MakeColorBorder(WidgetTree, TEXT("WeaponDivider"),
+				NightmareGothicStyle::Hairline()));
+			AddRowChild(WeaponRow, DividerBox, FMargin(0.0f, 0.0f, 14.0f, 0.0f), VAlign_Bottom);
+		}
 		UVerticalBox* AmmoStack = WidgetTree->ConstructWidget<UVerticalBox>(
 			UVerticalBox::StaticClass(), TEXT("AmmoStack"));
-		AmmoBackdrop->AddChild(DressPanel(WidgetTree, TEXT("AmmoDress"), AmmoStack, FMargin(22.0f, 11.0f)));
+		AddRowChild(WeaponRow, AmmoStack, FMargin(0.0f), VAlign_Bottom);
 		AmmoText = MakeHudText(WidgetTree, TEXT("AmmoText"), 34);
 		{
 			FSlateFontInfo AmmoFont = NightmareGothicFonts::SerifFont(34);
@@ -807,7 +874,7 @@ void UNightmareHudWidget::ApplySnapshot(const FNightmareHudSnapshot& Snapshot)
 	{
 		AmmoCaptionText->SetText(FText::FromString(
 			(Snapshot.bReloading || Snapshot.AmmoInMagazine <= 0)
-				? Snapshot.AmmoText : FString(TEXT("彈匣"))));
+				? Snapshot.AmmoText : FString()));
 		AmmoCaptionText->SetColorAndOpacity(FSlateColor(Snapshot.AmmoColor));
 	}
 	for (int32 Index = 0; Index < AmmoPipBorders.Num(); ++Index)
@@ -828,6 +895,31 @@ void UNightmareHudWidget::ApplySnapshot(const FNightmareHudSnapshot& Snapshot)
 		AmmoPipBorders[Index]->SetVisibility(
 			Index < FMath::Max(1, Snapshot.MagazineCapacity)
 				? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+	}
+	// Grenade stock: icon + pips dim to near-invisible at zero so
+	// "none left" reads without a number or caption.
+	{
+		const bool bHasGrenade = Snapshot.GrenadesRemaining > 0;
+		const FLinearColor IconColor = bHasGrenade
+			? FLinearColor(0.72f, 0.55f, 0.25f, 1.0f)
+			: FLinearColor(0.16f, 0.14f, 0.12f, 0.85f);
+		for (UBorder* Part : GrenadeIconBorders)
+		{
+			if (Part) { Part->SetBrushColor(IconColor); }
+		}
+		for (int32 Index = 0; Index < GrenadePipBorders.Num(); ++Index)
+		{
+			if (!GrenadePipBorders[Index]) { continue; }
+			GrenadePipBorders[Index]->SetBrushColor(
+				Index < Snapshot.GrenadesRemaining
+					? FLinearColor(0.85f, 0.62f, 0.28f, 1.0f)
+					: FLinearColor(0.10f, 0.09f, 0.08f, 0.85f));
+		}
+		if (GrenadeKeyText)
+		{
+			GrenadeKeyText->SetColorAndOpacity(FSlateColor(bHasGrenade
+				? NightmareGothicStyle::ParchmentDim() : FLinearColor(0.25f, 0.23f, 0.20f, 0.9f)));
+		}
 	}
 	// Teammate ledger rows.
 	if (TeammateBackdrop)

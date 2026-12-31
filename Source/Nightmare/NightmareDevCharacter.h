@@ -8,6 +8,7 @@
 #include "NightmareCameraViewTypes.h"
 #include "NightmareHudTypes.h"
 #include "NightmareProjectileTypes.h"
+#include "NightmareWeaponTypes.h"
 #include "NightmareDevCharacter.generated.h"
 
 class UNightmareStaminaComponent;
@@ -271,11 +272,28 @@ public:
 	 * Consumes one magazine round; empty/reloading cannot fire. */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void TryFireProjectile();
+	/** Trigger release: stops auto fire (burst finishes its 3). */
+	void StopFireProjectile();
+	ENightmareWeaponMode GetWeaponMode() const { return WeaponMode; }
+	/** Authority: swap fire mode (chest weapon pickup); the old
+	 *  mode drops as a pickup at the player's feet. */
+	bool SwapWeaponModeAuthority(ENightmareWeaponMode NewMode, bool bDropOld = true);
+	/** Capture/acceptance: set mode without dropping. */
+	void SetWeaponModeForTest(ENightmareWeaponMode NewMode)
+	{
+		SwapWeaponModeAuthority(NewMode, false);
+	}
+	int32 GetShotsFired() const { return ShotsFired; }
 	/** Right mouse button: reload magazine (reserve unlimited). */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
 	void TryReload();
+	/** G: eject a grenade along the crosshair (timed fuse, no throw
+	 *  animation). Per-player stock of 2, refilled each round. */
+	UFUNCTION(BlueprintCallable, Category = "Nightmare|Dev")
+	void TryThrowGrenade();
 	UNightmareAmmoComponent* GetAmmo() const { return Ammo; }
-	UFUNCTION(Server, Reliable) void ServerFireProjectile(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation);
+	UFUNCTION(Server, Reliable) void ServerThrowGrenade(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation);
+	UFUNCTION(Server, Reliable) void ServerFireProjectile(FVector_NetQuantizeNormal Direction, FVector_NetQuantize SpawnLocation, int32 SpreadSeed);
 	// Host-authority gameplay requests (2026-12-27 net batch): clients
 	// ask, the listen-server host validates and mutates replicated
 	// state (inventory slots, pickup collected, ammo, effects).
@@ -486,12 +504,25 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UInputAction> ReloadAction;
 
+	UPROPERTY()
+	TObjectPtr<UInputAction> GrenadeAction;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Weapon")
 	TObjectPtr<UNightmareWeaponComponent> Weapon;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Weapon")
 	TObjectPtr<UNightmareAmmoComponent> Ammo;
 	float FireCooldownRemaining = 0.0f;
+	float GrenadeCooldownRemaining = 0.0f;
+	UPROPERTY(Replicated) ENightmareWeaponMode WeaponMode = ENightmareWeaponMode::Single;
+	bool bTriggerHeld = false;
+	int32 BurstShotsRemaining = 0;
+	int32 BurstShotIndex = 0;
+	float BurstTimer = 0.0f;
+	int32 ShotsFired = 0;
+	void FireOneShot();
+	void SpawnProjectilesAuthority(const FVector& Direction,
+		const FVector& SpawnLoc, int32 SpreadSeed, int32 ShotIndex);
 	int32 HudFeedbackCount = 0;
 	// Bounds recovery state: last grounded in-bounds location
 	// (recorded every Tick while standing inside the fence with

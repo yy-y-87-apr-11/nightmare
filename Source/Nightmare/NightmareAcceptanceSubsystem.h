@@ -36,6 +36,7 @@ private:
 		WaitMainMenu,
 		StartGame,
 		WaitPlaying,
+		GrenadeBlast,
 		EnemyDebuff,
 		WaitCompanionItem,
 		WaitCompanionJump,
@@ -89,6 +90,11 @@ private:
 	FVector FrozenEnemyLocation = FVector::ZeroVector;
 	bool bHasFrozenEnemy = false;
 	bool bCompanionItemSetup = false;
+	int32 GrenadePhase = 0;
+	float GrenadePhaseTime = 0.0f;
+	TWeakObjectPtr<ANightmareEnemyActor> GrenadeEnemy;
+	float GrenadeEnemyHealthBaseline = 0.0f;
+	float GrenadeCompanionStaminaBaseline = 0.0f;
 	int32 CompanionCollectedBaseline = 0;
 	int32 CompanionUsedBaseline = 0;
 	bool bCompanionJumpSetup = false;

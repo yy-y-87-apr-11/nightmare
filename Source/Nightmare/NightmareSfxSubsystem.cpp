@@ -44,6 +44,8 @@ const TCHAR* UNightmareSfxSubsystem::AssetPathFor(ENightmareSfx Sfx)
 		return TEXT("/Game/Audio/Sfx/sfx_round_last_stand.sfx_round_last_stand");
 	case ENightmareSfx::RoundSettlement:
 		return TEXT("/Game/Audio/Sfx/sfx_round_settlement.sfx_round_settlement");
+	case ENightmareSfx::GrenadeExplosion:
+		return TEXT("/Game/Audio/Sfx/sfx_grenade_explosion.sfx_grenade_explosion");
 	default:
 		return nullptr;
 	}
@@ -64,6 +66,7 @@ const TCHAR* UNightmareSfxSubsystem::NameFor(ENightmareSfx Sfx)
 	case ENightmareSfx::RoundHorde: return TEXT("round_horde");
 	case ENightmareSfx::RoundLastStand: return TEXT("round_last_stand");
 	case ENightmareSfx::RoundSettlement: return TEXT("round_settlement");
+	case ENightmareSfx::GrenadeExplosion: return TEXT("grenade_explosion");
 	default: return TEXT("none");
 	}
 }
@@ -85,6 +88,7 @@ float UNightmareSfxSubsystem::VolumeFor(ENightmareSfx Sfx)
 	case ENightmareSfx::RoundHorde: return 0.95f;
 	case ENightmareSfx::RoundLastStand: return 0.95f;
 	case ENightmareSfx::RoundSettlement: return 0.90f;
+	case ENightmareSfx::GrenadeExplosion: return 1.0f;
 	default: return 0.0f;
 	}
 }
@@ -93,6 +97,7 @@ bool UNightmareSfxSubsystem::IsPositional(ENightmareSfx Sfx)
 {
 	switch (Sfx)
 	{
+	case ENightmareSfx::GrenadeExplosion:
 	case ENightmareSfx::RifleFire:
 	case ENightmareSfx::RollCloth:
 	case ENightmareSfx::EnemyGrowl:
@@ -111,6 +116,7 @@ float UNightmareSfxSubsystem::MaxDistanceFor(ENightmareSfx Sfx)
 	case ENightmareSfx::RollCloth: return 1800.0f;
 	case ENightmareSfx::EnemyGrowl: return 4500.0f;
 	case ENightmareSfx::EnemyHit: return 3500.0f;
+	case ENightmareSfx::GrenadeExplosion: return 8000.0f;
 	default: return 0.0f;
 	}
 }
@@ -126,6 +132,7 @@ float UNightmareSfxSubsystem::CooldownFor(ENightmareSfx Sfx)
 	case ENightmareSfx::PlayerHurt: return 0.35f;
 	case ENightmareSfx::EnemyGrowl: return 1.10f;
 	case ENightmareSfx::EnemyHit: return 0.05f;
+	case ENightmareSfx::GrenadeExplosion: return 0.10f;
 	case ENightmareSfx::RoundEscalation:
 	case ENightmareSfx::RoundHorde:
 	case ENightmareSfx::RoundLastStand:
@@ -146,6 +153,7 @@ FVector2D UNightmareSfxSubsystem::PitchRangeFor(ENightmareSfx Sfx)
 	case ENightmareSfx::PlayerHurt: return FVector2D(0.95f, 1.05f);
 	case ENightmareSfx::EnemyGrowl: return FVector2D(0.85f, 1.10f);
 	case ENightmareSfx::EnemyHit: return FVector2D(0.92f, 1.08f);
+	case ENightmareSfx::GrenadeExplosion: return FVector2D(0.94f, 1.04f);
 	default: return FVector2D(1.0f, 1.0f); // round cues stay in tune with music
 	}
 }

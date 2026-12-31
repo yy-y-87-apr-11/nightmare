@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "NightmareItemTypes.h"
+#include "NightmareWeaponTypes.h"
 #include "NightmarePickupActor.generated.h"
 
 class UNightmareInventoryComponent;
@@ -72,6 +73,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Pickup")
 	FNightmareItemDef GetItemDef() const { return ItemDef; }
 
+	/** Weapon-mode pickup (chest drop / swapped-out weapon):
+	 *  collect-only, never touch/inventory/enemy-eaten. */
+	void SetWeaponMode(ENightmareWeaponMode InMode);
+	bool IsWeaponPickup() const { return WeaponMode != ENightmareWeaponMode::None; }
+	ENightmareWeaponMode GetWeaponMode() const { return WeaponMode; }
+	/** Authority: mark collected after a weapon swap. */
+	void MarkWeaponCollected() { MarkCollectedAndHide(false); }
+
 protected:
 	void MarkCollectedAndHide(bool bRecordRoundPickup = true);
 	void ApplyCollectedVisual();
@@ -79,6 +88,7 @@ protected:
 	void RefreshVisual();
 
 	UFUNCTION() void OnRep_ItemDef();
+	UFUNCTION() void OnRep_WeaponMode();
 	UFUNCTION() void OnRep_Collected();
 	UFUNCTION() void OnRep_GameplayFrozen();
 	UFUNCTION() void OnRep_ObserverPunchHits();
@@ -122,6 +132,9 @@ protected:
 	// without this clients showed the constructor default item.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_ItemDef, Category = "Nightmare|Pickup")
 	FNightmareItemDef ItemDef;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, ReplicatedUsing = OnRep_WeaponMode, Category = "Nightmare|Pickup")
+	ENightmareWeaponMode WeaponMode = ENightmareWeaponMode::None;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_Collected, Category = "Nightmare|Pickup")
 	bool bCollected;

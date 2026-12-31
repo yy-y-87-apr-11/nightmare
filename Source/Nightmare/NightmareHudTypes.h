@@ -259,6 +259,13 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	bool bReloading;
 
+	/** Per-player grenade stock (G to eject). */
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	int32 GrenadesRemaining;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
+	int32 GrenadeCapacity;
+
 	UPROPERTY(BlueprintReadWrite, Category = "Nightmare|HUD")
 	float ProjectileSpeed;
 
@@ -305,6 +312,8 @@ struct NIGHTMARE_API FNightmareHudBuildInput
 		, AmmoInMagazine(0)
 		, MagazineCapacity(0)
 		, bReloading(false)
+		, GrenadesRemaining(0)
+		, GrenadeCapacity(0)
 		, ProjectileSpeed(0.0f)
 		, ProjectileDamage(0.0f)
 		, bTestMode(false)
@@ -387,6 +396,12 @@ struct NIGHTMARE_API FNightmareHudSnapshot
 
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
 	bool bReloading = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	int32 GrenadesRemaining = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")
+	int32 GrenadeCapacity = 0;
 
 	/** Round progress 0..1; drives the blood-moon medallion shadow. */
 	UPROPERTY(BlueprintReadOnly, Category = "Nightmare|HUD")

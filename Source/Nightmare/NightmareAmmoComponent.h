@@ -19,11 +19,16 @@ public:
 	UNightmareAmmoComponent();
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Weapon", meta = (ClampMin = "1"))
+	// Replicated: weapon-mode swap changes capacity per player.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "Nightmare|Weapon", meta = (ClampMin = "1"))
 	int32 MagazineCapacity = 8;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|Weapon", meta = (ClampMin = "0.1"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Replicated, Category = "Nightmare|Weapon", meta = (ClampMin = "0.1"))
 	float ReloadDurationSeconds = 1.6f;
+
+	/** Weapon swap: new magazine profile, refilled (reserve
+	 *  unlimited; magazine still needs reload when emptied). */
+	void SetMagazineProfile(int32 InCapacity, float InReloadSeconds);
 
 	/** Consume one round. False when empty or reloading (no shot). */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Weapon")
@@ -49,6 +54,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Weapon")
 	bool IsEmpty() const { return AmmoInMagazine <= 0; }
 
+	/** Grenades: per-player stock (not global), refilled each round. */
+	static constexpr int32 GrenadeCapacity = 2;
+	bool TryConsumeGrenade();
+	int32 GetGrenadesRemaining() const { return GrenadesRemaining; }
+
 	/** 0..1 reload completion (1 when not reloading). */
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Weapon")
 	float GetReloadProgress() const;
@@ -62,4 +72,6 @@ private:
 	bool bReloading = false;
 	UPROPERTY(Replicated, VisibleAnywhere, Category = "Nightmare|Weapon")
 	float ReloadTimeRemaining = 0.0f;
+	UPROPERTY(Replicated, VisibleAnywhere, Category = "Nightmare|Weapon")
+	int32 GrenadesRemaining = GrenadeCapacity;
 };

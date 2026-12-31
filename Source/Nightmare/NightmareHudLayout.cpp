@@ -445,6 +445,8 @@ FNightmareHudSnapshot UNightmareHudLayout::BuildSnapshot(const FNightmareHudBuil
 	Snapshot.AmmoInMagazine = FMath::Max(0, Input.AmmoInMagazine);
 	Snapshot.MagazineCapacity = FMath::Max(0, Input.MagazineCapacity);
 	Snapshot.bReloading = Input.bReloading;
+	Snapshot.GrenadesRemaining = FMath::Max(0, Input.GrenadesRemaining);
+	Snapshot.GrenadeCapacity = FMath::Max(0, Input.GrenadeCapacity);
 	Snapshot.RoundProgress = RoundDuration > 0.0f
 		? FMath::Clamp(Input.RoundElapsedSeconds / RoundDuration, 0.0f, 1.0f) : 0.0f;
 	Snapshot.bUrgent = IsHudUrgent(Input, Snapshot.StaminaRatio);

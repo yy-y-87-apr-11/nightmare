@@ -33,6 +33,7 @@
 #include "NightmareInventoryComponent.h"
 #include "NightmareWeaponComponent.h"
 #include "NightmareProjectileActor.h"
+#include "NightmareGrenadeActor.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNightmareAcceptance, Log, All);
 
@@ -249,7 +250,7 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 					TEXT("HUD countdown starts at 5:00 in exploration phase"));
 			}
 			TakeShot(TEXT("acceptance_02_playing"));
-			Advance(EStep::EnemyDebuff);
+			Advance(EStep::GrenadeBlast);
 		}
 		else if (bTimedOut)
 		{
@@ -258,6 +259,95 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 		}
 		break;
 
+
+	case EStep::GrenadeBlast:
+	{
+		// Per-player stock + timed fuse + friendly fire: throw one
+		// (stock 2 -> 1), then a grenade detonates over an enemy and
+		// the companion; both must take blast damage.
+		ANightmareDevCharacter* DevChar = FlowPC
+			? Cast<ANightmareDevCharacter>(FlowPC->GetPawn()) : nullptr;
+		UWorld* World = GetWorld();
+		if (!DevChar || !World)
+		{
+			Report(false, TEXT("grenade blast (no player/world)"));
+			Advance(EStep::EnemyDebuff);
+			break;
+		}
+		GrenadePhaseTime += DeltaTime;
+		if (GrenadePhase == 0)
+		{
+			DevChar->SetActorLocation(FVector(-2400.0f, 2200.0f, 220.0f));
+			if (FlowPC) { FlowPC->SetControlRotation(FRotator(-35.0f, 0.0f, 0.0f)); }
+			const int32 Before = DevChar->GetAmmo()
+				? DevChar->GetAmmo()->GetGrenadesRemaining() : -1;
+			DevChar->TryThrowGrenade();
+			const int32 After = DevChar->GetAmmo()
+				? DevChar->GetAmmo()->GetGrenadesRemaining() : -1;
+			Report(Before == 2 && After == 1,
+				TEXT("grenade stock per player 2 -> 1 on G throw"));
+			const FVector Base(600.0f, -1200.0f, 190.0f);
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride =
+				ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			ANightmareEnemyActor* Enemy = World->SpawnActor<ANightmareEnemyActor>(
+				ANightmareEnemyActor::StaticClass(), Base, FRotator::ZeroRotator, Params);
+			if (Enemy)
+			{
+				FNightmareEnemyStats Stats;
+				Stats.MoveSpeed = 0.0f;
+				Enemy->ApplyStats(Stats);
+				// Not frozen: frozen enemies reject projectile hits.
+				GrenadeEnemy = Enemy;
+				GrenadeEnemyHealthBaseline = Enemy->GetEnemyHealth()
+					? Enemy->GetEnemyHealth()->GetCurrentHealth() : 0.0f;
+			}
+			for (TActorIterator<ANightmareCompanionActor> It(World); It; ++It)
+			{
+				It->SetActorLocation(Base + FVector(150.0f, 0.0f, 0.0f));
+				It->SetGameplayFrozen(true);
+				if (UNightmareStaminaComponent* Stamina = It->GetStamina())
+				{
+					Stamina->SetStaminaDrainPerSecond(0.0f);
+					Stamina->ResetStamina();
+					GrenadeCompanionStaminaBaseline = Stamina->GetCurrentStamina();
+				}
+			}
+			if (ANightmareGrenadeActor* Grenade = World->SpawnActor<ANightmareGrenadeActor>(
+					ANightmareGrenadeActor::StaticClass(),
+					Base + FVector(0.0f, 0.0f, 120.0f), FRotator::ZeroRotator, Params))
+			{
+				Grenade->LaunchWithVelocity(FVector(0.0f, 0.0f, 60.0f));
+			}
+			GrenadePhase = 1;
+			GrenadePhaseTime = 0.0f;
+		}
+		else if (GrenadePhaseTime >= ANightmareGrenadeActor::FuseSeconds + 0.8f)
+		{
+			const bool bEnemyHurt = !GrenadeEnemy.IsValid()
+				|| GrenadeEnemy->IsDespawned()
+				|| (GrenadeEnemy->GetEnemyHealth()
+					&& GrenadeEnemy->GetEnemyHealth()->GetCurrentHealth()
+						< GrenadeEnemyHealthBaseline - 50.0f);
+			Report(bEnemyHurt, TEXT("grenade blast damages enemy hard"));
+			float CompanionNow = GrenadeCompanionStaminaBaseline;
+			for (TActorIterator<ANightmareCompanionActor> It(World); It; ++It)
+			{
+				if (UNightmareStaminaComponent* Stamina = It->GetStamina())
+				{
+					CompanionNow = Stamina->GetCurrentStamina();
+				}
+				It->SetGameplayFrozen(false);
+			}
+			Report(CompanionNow < GrenadeCompanionStaminaBaseline - 5.0f,
+				TEXT("grenade blast friendly fire hurts companion"));
+			UE_LOG(LogNightmareAcceptance, Display,
+				TEXT("GRENADECAP enemy_baseline=%.0f companion %.0f -> %.0f"),
+				GrenadeEnemyHealthBaseline, GrenadeCompanionStaminaBaseline, CompanionNow);
+			Advance(EStep::EnemyDebuff);
+		}
+		break;
+	}
 
 	case EStep::EnemyDebuff:
 	{
@@ -838,11 +928,29 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 					FActorSpawnParameters TargetParams;
 					TargetParams.SpawnCollisionHandlingOverride =
 						ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+					const FVector RayPoint = CamLoc + CamDir * 700.0f;
 					if (ANightmareEnemyActor* Target = World->SpawnActor<ANightmareEnemyActor>(
 							ANightmareEnemyActor::StaticClass(),
-							CamLoc + CamDir * 700.0f, FRotator::ZeroRotator, TargetParams))
+							RayPoint, FRotator::ZeroRotator, TargetParams))
 					{
+						// Pin the hover altitude to the ray: without
+						// this, SetLocomotionType -> ApplyLocomotionHeight
+						// snaps Z to ground+160, moving the target off
+						// the crosshair ray before the shot -- the
+						// intermittent hover-hit flake (depends on
+						// camera pitch/height that run).
+						Target->SetInjectedGroundZ(
+							static_cast<float>(RayPoint.Z) - Target->GetHoverHeight());
 						Target->SetLocomotionType(ENightmareEnemyLocomotionType::Hover);
+						Target->SetActorLocation(RayPoint);
+						Report(Target->IsHoverHitCapsuleEnabled(),
+							TEXT("hover prone-body hit capsule enabled"));
+						Report(!ANightmareEnemyActor::IsPickupEatHeightCompatible(
+								static_cast<float>(RayPoint.Z) + 600.0f,
+								static_cast<float>(RayPoint.Z))
+							&& ANightmareEnemyActor::IsPickupEatHeightCompatible(
+								210.0f, 190.0f),
+							TEXT("pickup eat height gate rejects high altitude"));
 						// Drift slowly away along the ray so it cannot
 						// touch-despawn on the player before the check.
 						Target->SetMoveMode(ENightmareEnemyMoveMode::Wander);
@@ -881,6 +989,56 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 					UE_LOG(LogNightmareAcceptance, Display,
 						TEXT("AMMOCAP capacity=%d reloading=%d"),
 						Ammo->MagazineCapacity, Ammo->IsReloading() ? 1 : 0);
+				}
+				// Weapon modes: shotgun 1 round -> 8 pellets mag 4,
+				// burst mag 24, auto mag 16, swap drops old weapon.
+				{
+					Pawn->SetWeaponModeForTest(ENightmareWeaponMode::Shotgun);
+					const int32 PelletsBefore = CountActorsOfClass(
+						ANightmareProjectileActor::StaticClass());
+					Pawn->TryFireProjectile();
+					Pawn->StopFireProjectile();
+					const int32 Pellets = CountActorsOfClass(
+						ANightmareProjectileActor::StaticClass()) - PelletsBefore;
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("WEAPON_ACCEPT shotgun pellets=%d ammo=%d/%d"),
+						Pellets, Ammo ? Ammo->GetAmmoInMagazine() : -1,
+						Ammo ? Ammo->MagazineCapacity : -1);
+					Report(Pellets == 8 && Ammo
+						&& Ammo->MagazineCapacity == 4
+						&& Ammo->GetAmmoInMagazine() == 3,
+						TEXT("shotgun: 1 round, 8 pellets, magazine 4"));
+					Pawn->SetWeaponModeForTest(ENightmareWeaponMode::Burst);
+					Report(Ammo && Ammo->MagazineCapacity == 24
+						&& Ammo->GetAmmoInMagazine() == 24,
+						TEXT("burst magazine 24 (most)"));
+					Pawn->SetWeaponModeForTest(ENightmareWeaponMode::Auto);
+					Report(Ammo && Ammo->MagazineCapacity == 16
+						&& Ammo->GetAmmoInMagazine() == 16,
+						TEXT("auto magazine 16 (middle)"));
+					// Swap via pickup: old auto drops, single equipped.
+					FActorSpawnParameters WParams;
+					WParams.SpawnCollisionHandlingOverride =
+						ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+					if (ANightmarePickupActor* WP = GetWorld()->SpawnActor<ANightmarePickupActor>(
+						ANightmarePickupActor::StaticClass(),
+						Pawn->GetActorLocation(), FRotator::ZeroRotator, WParams))
+					{
+						WP->SetWeaponMode(ENightmareWeaponMode::Single);
+					}
+					Pawn->TryCollectNearbyPickups();
+					bool bOldDropped = false;
+					for (TActorIterator<ANightmarePickupActor> It(GetWorld()); It; ++It)
+					{
+						if (It->IsWeaponPickup() && !It->IsCollected()
+							&& It->GetWeaponMode() == ENightmareWeaponMode::Auto)
+						{
+							bOldDropped = true;
+						}
+					}
+					Report(Pawn->GetWeaponMode() == ENightmareWeaponMode::Single
+						&& bOldDropped,
+						TEXT("weapon pickup swap drops old weapon"));
 				}
 			}
 			// Roll starts after the hover-hit check below so the roll
@@ -1444,7 +1602,8 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 				for (const FTier& T : { FTier{TEXT("ChestProp"),150.f,30.f},
 					FTier{TEXT("ChairProp"),50.f,12.f}, FTier{TEXT("ArmchairProp"),100.f,35.f},
 					FTier{TEXT("PokerTableProp"),150.f,60.f}, FTier{TEXT("TableProp"),100.f,40.f},
-					FTier{TEXT("BenchProp"),100.f,25.f} })
+					FTier{TEXT("BenchProp"),100.f,25.f},
+					FTier{TEXT("OuthouseProp"),600.f,1200.f} })
 				{
 					ANightmareDestructibleCrate* Prop = FindTagged(FName(T.Tag));
 					UE_LOG(LogNightmareAcceptance, Display,
@@ -1454,6 +1613,23 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 					Report(Prop && FMath::IsNearlyEqual(Prop->GetMaxHealth(), T.Hp)
 						&& FMath::IsNearlyEqual(Prop->GetMassKg(), T.Mass),
 						*FString::Printf(TEXT("destructible tier %s"), T.Tag));
+				}
+				{
+					// Weapon chests: Hotel 2F / stable / water tower.
+					const FVector Spots[] = { FVector(-1100.f,1100.f,620.f),
+						FVector(1900.f,2280.f,100.f), FVector(-2150.f,1900.f,100.f) };
+					int32 Found = 0;
+					for (const FVector& S : Spots)
+					{
+						for (TActorIterator<ANightmareDestructibleCrate> It(GetWorld()); It; ++It)
+						{
+							if (It->ActorHasTag(TEXT("ChestProp"))
+								&& FVector::Dist2D(It->GetActorLocation(), S) < 250.f) { ++Found; break; }
+						}
+					}
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("WEAPONCHEST_ACCEPT found=%d/3"), Found);
+					Report(Found == 3, TEXT("weapon chests hotel2f stable tower"));
 				}
 				if (ANightmareDestructibleCrate* Chest = FindTagged(TEXT("ChestProp")))
 				{
@@ -1471,6 +1647,30 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 				{
 					Report(Chair->ApplyCrateDamage(50.f, FVector(300.f,0.f,60.f)),
 						TEXT("chair breaks on first hit"));
+				}
+				if (ANightmareDestructibleCrate* Outhouse = FindTagged(TEXT("OuthouseProp")))
+				{
+					// Anchored sturdy (2026-12-31): shove does
+					// nothing, position holds through 11 rifle
+					// hits, breaks on the 12th (600hp / 50dmg).
+					const FVector Before = Outhouse->GetActorLocation();
+					const float ShoveV = Outhouse->ApplyPlayerShove(FVector(1.f,0.f,0.f));
+					bool bEarlyBreak = false;
+					for (int32 I = 0; I < 11; ++I)
+					{
+						bEarlyBreak |= Outhouse->ApplyCrateDamage(50.f, FVector(420.f,0.f,60.f));
+					}
+					const FVector After11 = Outhouse->GetActorLocation();
+					const bool b12 = Outhouse->ApplyCrateDamage(50.f, FVector(420.f,0.f,60.f));
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("OUTHOUSE_ACCEPT anchored=%d shoveV=%.0f earlyBreak=%d break12=%d moved=%.1f debris=%d"),
+						Outhouse->IsAnchored()?1:0, ShoveV, bEarlyBreak?1:0, b12?1:0,
+						FVector::Dist(Before, After11), Outhouse->GetLastDebrisCount());
+					Report(Outhouse->IsAnchored() && ShoveV == 0.0f
+						&& FVector::Dist(Before, After11) < 1.0f,
+						TEXT("outhouse anchored: cannot be pushed or shot loose"));
+					Report(!bEarlyBreak && b12,
+						TEXT("outhouse breaks on twelfth rifle hit (600hp)"));
 				}
 			}
 			ObserverCompanionStaminaBaseline = Companion->GetStamina()

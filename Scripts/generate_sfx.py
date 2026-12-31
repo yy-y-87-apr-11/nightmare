@@ -555,6 +555,28 @@ def round_settlement():
         place_pan(buf, pluck(midi, 1.55, tau=0.62), start, gain, pan=pan)
     return np.tanh(buf * 1.06), 0.80
 
+def grenade_explosion():
+    """Grenade blast: crack + deep pressure thump + debris tail (mono)."""
+    rng = rng_for(777)
+    dur = 1.60
+    buf = np.zeros(int(SR * dur))
+    crack = lowpass(highpass(rng.standard_normal(int(SR*0.25)), 700), 14000)
+    place(buf, crack * exp_env(0.25, 0.012, attack=0.0003), 0.0, 1.0)
+    body = bandpass(rng.standard_normal(int(SR*0.70)), 120, 2400)
+    place(buf, body * exp_env(0.70, 0.11, attack=0.0005), 0.0, 1.0)
+    place(buf, sweep_sine(120, 32, 0.65) * exp_env(0.65, 0.16, attack=0.001), 0.0, 1.1)
+    tail = lowpass(rng.standard_normal(int(SR*1.55)), 800)
+    place(buf, tail * exp_env(1.55, 0.38, attack=0.004), 0.02, 0.38)
+    for delay, gain in [(0.14,0.22),(0.31,0.14),(0.55,0.08)]:
+        refl = lowpass(rng.standard_normal(int(SR*0.4)), 900)
+        place(buf, refl * exp_env(0.4, 0.09, attack=0.002), delay, gain)
+    # debris ticks
+    for start in [0.08,0.17,0.29,0.44,0.63]:
+        tick = bandpass(rng.standard_normal(int(SR*0.06)), 1800, 7000)
+        place(buf, tick * exp_env(0.06, 0.014, attack=0.0004), start, 0.18)
+    return lowpass(np.tanh(buf*1.5), 12000), 0.89
+
+
 SOUNDS = [
     ("sfx_rifle_fire", rifle_fire),
     ("sfx_roll_cloth", roll_cloth),
@@ -567,6 +589,7 @@ SOUNDS = [
     ("sfx_round_horde", round_horde),
     ("sfx_round_last_stand", round_last_stand),
     ("sfx_round_settlement", round_settlement),
+    ("sfx_grenade_explosion", grenade_explosion),
 ]
 
 

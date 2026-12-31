@@ -198,7 +198,9 @@ void ANightmareProjectileActor::ConfigureProjectile(
 	float InSpeed,
 	float InDamage,
 	ENightmareProjectileTrajectory InTrajectory,
-	const FVector& InHalfExtents)
+	const FVector& InHalfExtents,
+	float InMaxLifetime,
+	float InGravityScale)
 {
 	FVector Dir = InDirection;
 	if (!Dir.Normalize())
@@ -210,6 +212,9 @@ void ANightmareProjectileActor::ConfigureProjectile(
 	Damage = FMath::Max(0.0f, InDamage);
 	Trajectory = InTrajectory;
 	HalfExtents = InHalfExtents.ComponentMax(FVector::ZeroVector);
+	MaxLifetime = FMath::Max(0.05f, InMaxLifetime);
+	GravityScale = FMath::Max(0.0f, InGravityScale);
+	Velocity = FlightDirection * Speed;
 	ApplyVisualFromHalfExtents();
 	SetActorRotation(Dir.Rotation());
 }
@@ -264,16 +269,14 @@ FVector ANightmareProjectileActor::TickFlight(float DeltaSeconds)
 		return FVector::ZeroVector;
 	}
 
-	FVector Delta = FVector::ZeroVector;
-	switch (Trajectory)
+	// Gravity drop interface: scale 0 keeps settled straight flight.
+	Velocity += FVector(0, 0, -980.0f * GravityScale) * DeltaSeconds;
+	if (!Velocity.IsNearlyZero())
 	{
-	case ENightmareProjectileTrajectory::StraightLine:
-		Delta = FlightDirection * (Speed * DeltaSeconds);
-		break;
-	default:
-		Delta = FlightDirection * (Speed * DeltaSeconds);
-		break;
+		FlightDirection = Velocity.GetSafeNormal();
+		SetActorRotation(FlightDirection.Rotation());
 	}
+	const FVector Delta = Velocity * DeltaSeconds;
 
 	const FVector Before = GetActorLocation();
 	const FVector Target = Before + Delta;
