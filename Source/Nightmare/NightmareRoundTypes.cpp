@@ -28,18 +28,18 @@ namespace
 
 	// Anchor curve. Enemy pressure rises steeply (interval shrinks,
 	// cap grows): mean spawn interval 12s -> 2.4s and alive cap
-	// 4 -> 18 across the round, so the back half is a visibly denser
+	// 6 -> 27 (1.5x, 2027-01-01) across the round, so the back half is a visibly denser
 	// horde, not a slightly busier trickle (2026-12-22 PIE: the old
 	// 17s->6s / cap 3->10 curve made the frenzy imperceptible).
 	// Fog thickening is extinction 4 -> 6 plus a shallow-red inscattering
 	// lerp; density stays frozen because 0.50 already saturates. Enemy /
 	// stamina / blur anchors are unchanged.
 	const FAnchor Anchors[] = {
-		{ 0.0f,   MakeTuning(10.0f, 14.0f, 4,  0.30f, 4.0f, 0.00f, 0.00f) },
-		{ 60.0f,  MakeTuning(7.0f,  10.0f, 6,  0.40f, 4.4f, 0.20f, 0.15f) },
-		{ 150.0f, MakeTuning(4.0f,  6.0f,  10, 0.52f, 5.0f, 0.50f, 0.35f) },
-		{ 240.0f, MakeTuning(2.5f,  4.0f,  14, 0.70f, 5.6f, 0.80f, 0.60f) },
-		{ 300.0f, MakeTuning(1.8f,  3.0f,  18, 0.90f, 6.0f, 1.00f, 0.85f) },
+		{ 0.0f,   MakeTuning(10.0f, 14.0f, 6,  0.30f, 4.0f, 0.00f, 0.00f) },
+		{ 60.0f,  MakeTuning(7.0f,  10.0f, 9,  0.40f, 4.4f, 0.20f, 0.15f) },
+		{ 150.0f, MakeTuning(4.0f,  6.0f,  15, 0.52f, 5.0f, 0.50f, 0.35f) },
+		{ 240.0f, MakeTuning(2.5f,  4.0f,  21, 0.70f, 5.6f, 0.80f, 0.60f) },
+		{ 300.0f, MakeTuning(1.8f,  3.0f,  27, 0.90f, 6.0f, 1.00f, 0.85f) },
 	};
 
 	const FNightmareSurgeEvent Surges[] = {

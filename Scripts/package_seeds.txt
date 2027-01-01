@@ -134,3 +134,9 @@
 /Game/WesterTown/Models/Props/SM_Milk_Container_Set1.SM_Milk_Container_Set1
 /Game/WesterTown/Models/Props/SM_Supply_Box_Set1.SM_Supply_Box_Set1
 /Game/WesterTown/Models/Structure/Outside/SM_Well.SM_Well
+/Game/Art/Characters/MCDeathRetargeted/SVM_am_InjuredBelly_DropToFloor.SVM_am_InjuredBelly_DropToFloor
+/Game/Audio/Sfx/sfx_grenade_explosion.sfx_grenade_explosion
+/Game/Art/Characters/Fab/Enemy_Entity_from_Spa/
+/Game/Art/Characters/Fab/Alien_Apparition/
+/Game/Art/Characters/Fab/Enemy_Entity_from_SpaRun/
+/Game/Art/Characters/Fab/Alien_ApparitionRun/

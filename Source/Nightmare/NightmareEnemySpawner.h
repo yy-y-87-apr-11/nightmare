@@ -87,6 +87,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Nightmare|EnemySpawn")
 	int32 GetAliveEnemyCount() const;
 
+	/** Guarantee: with no special alive, the next spawn is the special
+	 *  (at least one special alive whenever spawning can occur). */
+	static bool ShouldSpawnSpecial(int32 SpecialAliveCount)
+	{
+		return SpecialAliveCount <= 0;
+	}
+
 	UFUNCTION(BlueprintPure, Category = "Nightmare|EnemySpawn")
 	int32 GetInitialSpawnCount() const { return InitialSpawnCount; }
 
@@ -124,6 +131,7 @@ protected:
 	/** PIE smoke: spawn this many on BeginPlay so edges are immediately testable. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|EnemySpawn", meta = (ClampMin = "0"))
 	int32 InitialSpawnCount;
+	int32 TotalSpawned = 0;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Nightmare|EnemySpawn")
 	bool bSpawningEnabled;

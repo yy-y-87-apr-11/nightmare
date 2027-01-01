@@ -48,6 +48,10 @@ public:
 	void GrabCompleted();
 	void PossessStarted();
 	void PossessCompleted();
+	// Possessed special: hold Space charges leap, release launches.
+	void ChargeStarted();
+	void ChargeCompleted();
+	UFUNCTION(Server, Reliable) void ServerSetChargeHeld(bool bHeld, float ViewYawDegrees);
 	UFUNCTION(Server, Reliable) void ServerSetGrabHeld(bool bHeld);
 	UFUNCTION(Server, Reliable) void ServerSetPossessHeld(bool bHeld);
 	UFUNCTION(Server, Reliable) void ServerStruggleInput();
@@ -62,6 +66,10 @@ public:
 	float GetPossessedMaxHealthForHud() const { return PossessedMaxHealthRep; }
 	int32 GetPossessedStacksForHud() const { return PossessedStacksRep; }
 	bool IsPossessedHoverForHud() const { return bPossessedHoverRep; }
+	bool IsPossessedSpecialForHud() const { return bPossessedSpecialRep; }
+	float GetLeapChargeForHud() const { return LeapChargeRep; }
+	float GetLeapCooldownForHud() const { return LeapCooldownRep; }
+	float GetLeapPreviewCmForHud() const { return LeapPreviewCmRep; }
 	bool IsGrabbingForHud() const { return bGrabbingRep; }
 	float GetPossessChannel01ForHud() const { return PossessChannel01Rep; }
 	float GetHoldRemaining01ForHud() const { return HoldRemaining01Rep; }
@@ -112,6 +120,10 @@ protected:
 	UPROPERTY(Replicated) float PossessedMaxHealthRep = 0.0f;
 	UPROPERTY(Replicated) int32 PossessedStacksRep = 0;
 	UPROPERTY(Replicated) bool bPossessedHoverRep = false;
+	UPROPERTY(Replicated) bool bPossessedSpecialRep = false;
+	UPROPERTY(Replicated) float LeapChargeRep = 0.0f;
+	UPROPERTY(Replicated) float LeapCooldownRep = 0.0f;
+	UPROPERTY(Replicated) float LeapPreviewCmRep = 0.0f;
 	UPROPERTY(ReplicatedUsing=OnRep_Grabbing) bool bGrabbingRep = false;
 	UPROPERTY(Replicated) float PossessChannel01Rep = 0.0f;
 	UPROPERTY(Replicated) float HoldRemaining01Rep = 0.0f;
@@ -138,4 +150,5 @@ protected:
 	UPROPERTY() TObjectPtr<UInputAction> LookAction;
 	UPROPERTY() TObjectPtr<UInputAction> GrabAction;
 	UPROPERTY() TObjectPtr<UInputAction> PossessAction;
+	UPROPERTY() TObjectPtr<UInputAction> ChargeAction;
 };

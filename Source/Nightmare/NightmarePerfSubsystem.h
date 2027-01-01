@@ -8,6 +8,7 @@
 
 class IConsoleObject;
 class UNightmareLoadingGateWidget;
+class UPrimitiveComponent;
 
 /** Scalable quality preset. Auto resolves once at startup. */
 enum class ENightmarePerfPreset : uint8
@@ -59,6 +60,31 @@ public:
 	ENightmarePerfPreset GetResolvedPreset() const { return ResolvedPreset; }
 	bool IsLoadingGateDone() const { return bGateDone; }
 
+	/**
+	 * Settlement downscale (2027-01-01): behind the settlement panel
+	 * the late-phase world (dense fog, full enemy/pickup draws) kept
+	 * rendering at full rate -- 28-32ms frames on the RTX 3060 Laptop
+	 * baseline for a dimmed backdrop. While the panel is up, this
+	 * client only: caps t.MaxFPS at 30, drops render scale / fog
+	 * froxel grid / view distance / shadow resolution (never raising
+	 * a value the player already set lower), and hides enemy /
+	 * pickup / projectile / grenade primitive components locally
+	 * (component visibility is not replicated) and freezes those
+	 * actors' + components' tick (round is over; on a listen-server
+	 * host this also stops enemy movement replication, which is the
+	 * frozen backdrop every client should see, and restore on exit
+	 * re-enables exactly what was ticking).
+	 * Leaving settlement restores the exact saved console values and
+	 * component visibility. Idempotent both ways.
+	 * NIGHTMARE_DISABLE_SETTLEMENT_DOWNSCALE=1 skips applying (PERFCAP
+	 * A/B baseline only).
+	 */
+	void SetSettlementDownscale(bool bEnable, UWorld* World);
+	bool IsSettlementDownscaleActive() const
+	{
+		return bSettlementDownscaleActive;
+	}
+
 	// --- Pure helpers (unit-tested in NightmarePerf.spec.cpp) ---
 
 	/** Auto heuristic: Low for integrated / GTX16 / RTX3050/3060 class. */
@@ -67,6 +93,18 @@ public:
 	/** Console-variable table for a resolved preset (Low or High). */
 	static TArray<TPair<FString, FString>> GetPresetValues(
 		ENightmarePerfPreset Resolved);
+
+	/** Settlement caps (see SetSettlementDownscale). */
+	static TArray<TPair<FString, FString>> GetSettlementValues();
+
+	/**
+	 * Clamp a current console value toward the settlement cap:
+	 * cheaper-only, so a player value already below the cap (or, for
+	 * the fog grid pixel size, already coarser) is kept as-is.
+	 * t.MaxFPS 0 means uncapped and becomes the 30 cap.
+	 */
+	static float ClampSettlementValue(const FString& Name, float Current,
+		float Cap);
 
 	static const TCHAR* PresetName(ENightmarePerfPreset Preset);
 	static bool ParsePresetName(const FString& Text, ENightmarePerfPreset& Out);
@@ -90,4 +128,15 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UNightmareLoadingGateWidget> GateWidget;
+
+	// Settlement downscale state: exact pre-settlement console
+	// values (restored verbatim) + locally hidden components.
+	bool bSettlementDownscaleActive = false;
+	TArray<TPair<FString, FString>> SavedSettlementValues;
+	TArray<TWeakObjectPtr<UPrimitiveComponent>> HiddenSettlementComponents;
+	// Actors/components whose tick we froze (only those that were
+	// ticking), restored on exit.
+	TArray<TWeakObjectPtr<AActor>> FrozenSettlementActors;
+	TArray<TWeakObjectPtr<UPrimitiveComponent>>
+		FrozenSettlementComponents;
 };

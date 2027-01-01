@@ -156,11 +156,11 @@ void FNightmareRoundSpec::Define()
 			const FNightmareRoundTuning Frenzy = TuningForElapsed(150.0f);
 			const FNightmareRoundTuning End = TuningForElapsed(300.0f);
 			TestEqual(TEXT("start interval min"), Start.EnemySpawnIntervalMin, 10.0f);
-			TestEqual(TEXT("start cap"), Start.MaxAliveEnemies, 4);
+			TestEqual(TEXT("start cap"), Start.MaxAliveEnemies, 6);
 			TestEqual(TEXT("frenzy interval max"), Frenzy.EnemySpawnIntervalMax, 6.0f);
-			TestEqual(TEXT("frenzy cap"), Frenzy.MaxAliveEnemies, 10);
+			TestEqual(TEXT("frenzy cap"), Frenzy.MaxAliveEnemies, 15);
 			TestEqual(TEXT("end interval min"), End.EnemySpawnIntervalMin, 1.8f);
-			TestEqual(TEXT("end cap"), End.MaxAliveEnemies, 18);
+			TestEqual(TEXT("end cap"), End.MaxAliveEnemies, 27);
 			TestEqual(TEXT("fog extinction start"), Start.FogExtinctionScale, 4.0f);
 			TestEqual(TEXT("fog extinction frenzy"), Frenzy.FogExtinctionScale, 5.0f);
 			TestEqual(TEXT("fog extinction end"), End.FogExtinctionScale, 6.0f);
@@ -174,6 +174,14 @@ void FNightmareRoundSpec::Define()
 			const float EndMean = (End.EnemySpawnIntervalMin + End.EnemySpawnIntervalMax) * 0.5f;
 			TestTrue(TEXT("mean interval quartered"), EndMean * 4.0f < StartMean);
 			TestTrue(TEXT("cap quadrupled"), End.MaxAliveEnemies >= Start.MaxAliveEnemies * 4);
+			// 1.5x caps at every anchor (2027-01-01).
+			TestEqual(TEXT("60s cap"), TuningForElapsed(60.0f).MaxAliveEnemies, 9);
+			TestEqual(TEXT("240s cap"), TuningForElapsed(240.0f).MaxAliveEnemies, 21);
+			// Special guarantee: none alive -> next spawn is special.
+			TestTrue(TEXT("special guaranteed when none alive"),
+				ANightmareEnemySpawner::ShouldSpawnSpecial(0));
+			TestFalse(TEXT("no second special while one lives"),
+				ANightmareEnemySpawner::ShouldSpawnSpecial(1));
 		});
 
 		It("surge schedule fires felt waves through the round", [this]()

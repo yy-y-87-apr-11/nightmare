@@ -20,6 +20,13 @@ enum class ENightmareEnemyLocomotionType : uint8
 	Walk UMETA(DisplayName = "Walk")
 };
 
+UENUM(BlueprintType)
+enum class ENightmareEnemyArchetype : uint8
+{
+	Basic UMETA(DisplayName = "Basic"),
+	Special UMETA(DisplayName = "Special")
+};
+
 /** Per-enemy stats assigned at spawn (P5). AttackPower is consumed by P6. */
 USTRUCT(BlueprintType)
 struct NIGHTMARE_API FNightmareEnemyStats

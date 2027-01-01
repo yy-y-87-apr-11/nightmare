@@ -20,6 +20,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Net/UnrealNetwork.h"
 #include "NightmareDevCharacter.h"
+#include "NightmareCompanionActor.h"
 #include "NightmareEnemyHealthComponent.h"
 #include "NightmareGameState.h"
 #include "NightmareEnemyRoller.h"
@@ -112,6 +113,23 @@ ANightmareEnemyActor::ANightmareEnemyActor()
 	HoverHitCapsule->SetGenerateOverlapEvents(false);
 	HoverHitCapsule->SetCanEverAffectNavigation(false);
 
+	// Special tentacle: stretched cylinder from body to dragged
+	// victim, body keeps ~320cm distance (no hug, no clipping).
+	TentacleMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TentacleMesh"));
+	TentacleMesh->SetupAttachment(BodyCollision);
+	TentacleMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	TentacleMesh->SetVisibility(false);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CylMesh(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	if (CylMesh.Succeeded()) { TentacleMesh->SetStaticMesh(CylMesh.Object); }
+	// Leap landing preview ring (flattened cylinder, no collision):
+	// shown while charging/windup so distance is readable.
+	LandingMarkerMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("LandingMarkerMesh"));
+	LandingMarkerMesh->SetupAttachment(BodyCollision);
+	LandingMarkerMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	LandingMarkerMesh->SetVisibility(false);
+	LandingMarkerMesh->SetAbsolute(false, true, true);
+	if (CylMesh.Succeeded()) { LandingMarkerMesh->SetStaticMesh(CylMesh.Object); }
+
 	EnemyHealth = CreateDefaultSubobject<UNightmareEnemyHealthComponent>(TEXT("EnemyHealth"));
 
 	// Hover bioluminescence (see header). Intensity follows the pickup
@@ -160,6 +178,8 @@ void ANightmareEnemyActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>&
 	DOREPLIFETIME(ANightmareEnemyActor, Stats);
 	DOREPLIFETIME(ANightmareEnemyActor, bGameplayFrozen);
 	DOREPLIFETIME(ANightmareEnemyActor, DebuffStacks);
+	DOREPLIFETIME(ANightmareEnemyActor, Archetype);
+	DOREPLIFETIME(ANightmareEnemyActor, DragVictim);
 }
 
 void ANightmareEnemyActor::OnRep_Stats() { RefreshVisualFromStats(); }
@@ -179,6 +199,514 @@ void ANightmareEnemyActor::OnRep_LocomotionType()
 	RefreshVisualFromLocomotion();
 	ApplyDebuffStackVisual();
 }
+void ANightmareEnemyActor::OnRep_Archetype()
+{
+	bSkeletalVisual = false; // force visual reload for new archetype
+	RefreshBodyCollisionForArchetype();
+	RefreshVisualFromLocomotion();
+}
+void ANightmareEnemyActor::RefreshBodyCollisionForArchetype()
+{
+	if (!BodyCollision) { return; }
+	// Special = anchored solid body, like the outhouse
+	// (ANightmareDestructibleCrate bAnchored): WorldDynamic,
+	// blocks every channel including Pawn, never simulates
+	// physics, so neither side can push it and its own swept
+	// movement stops at the survivor capsule instead of
+	// penetrating and depenetrating onto their head. No
+	// min-distance position refresh: contact is just contact
+	// (PIE 2027-01-01: the 320cm floor pushed the special out
+	// through the fence when the player walked at it).
+	// Basic/hover keep ignoring Pawn so their suicide touch
+	// can reach the capsule.
+	BodyCollision->SetSimulatePhysics(false);
+	BodyCollision->SetCollisionResponseToChannel(ECC_Pawn,
+		IsSpecial() ? ECR_Block : ECR_Ignore);
+}
+void ANightmareEnemyActor::SetArchetype(ENightmareEnemyArchetype InType)
+{
+	Archetype = InType;
+	if (IsSpecial())
+	{
+		SetLocomotionType(ENightmareEnemyLocomotionType::Walk);
+		ApplyRolledHealth(SpecialMaxHealth);
+		Stats.MoveSpeed = FMath::Max(Stats.MoveSpeed, SpecialMinMoveSpeed);
+	}
+	bSkeletalVisual = false;
+	RefreshBodyCollisionForArchetype();
+	RefreshVisualFromLocomotion();
+}
+ANightmareEnemyActor::ESpecialAction ANightmareEnemyActor::ChooseSpecialAction(
+	float DistanceCm, bool bLeapReady, bool bGrabReady)
+{
+	if (bGrabReady && DistanceCm <= 550.0f) { return ESpecialAction::Grab; }
+	if (bLeapReady && DistanceCm > 900.0f && DistanceCm <= 1800.0f) { return ESpecialAction::Leap; }
+	return ESpecialAction::Chase;
+}
+float ANightmareEnemyActor::SpecialDragRemaining(float Elapsed, float StruggleInputs)
+{
+	// 4s drag; every 3 directional presses cut 1s (observer rule).
+	return 4.0f - Elapsed - FMath::FloorToFloat(StruggleInputs / 3.0f);
+}
+FVector ANightmareEnemyActor::ComputeSpecialDragVictimTarget(
+	const FVector& EnemyLocation, const FVector& VictimLocation,
+	const FVector& FallbackDragDirection)
+{
+	FVector Radial = VictimLocation - EnemyLocation;
+	Radial.Z = 0.0f;
+	if (Radial.SizeSquared() < 1.0f)
+	{
+		// Stacked directly overhead: the horizontal direction is
+		// undefined, so put the victim back on the side it was
+		// grabbed from (DragDirection points enemy-away-from-victim).
+		Radial = -FallbackDragDirection;
+		Radial.Z = 0.0f;
+	}
+	if (Radial.SizeSquared() < 1.0f) { Radial = FVector::ForwardVector; }
+	const FVector Dir = Radial.GetSafeNormal();
+	return FVector(EnemyLocation.X + Dir.X * SpecialDragDistanceCm,
+		EnemyLocation.Y + Dir.Y * SpecialDragDistanceCm,
+		VictimLocation.Z);
+}
+void ANightmareEnemyActor::SetDragCollisionIgnore(AActor* Victim, bool bIgnore)
+{
+	if (!Victim) { return; }
+	// Mutual movement ignore for the drag pair only: the victim's
+	// capsule blocks WorldDynamic, so walking into the special used
+	// to step up / depenetrate onto its head. World collision for
+	// both actors is untouched.
+	if (BodyCollision) { BodyCollision->IgnoreActorWhenMoving(Victim, bIgnore); }
+	if (TouchSphere) { TouchSphere->IgnoreActorWhenMoving(Victim, bIgnore); }
+	UPrimitiveComponent* VictimRoot = nullptr;
+	if (ACharacter* Character = Cast<ACharacter>(Victim))
+	{
+		VictimRoot = Character->GetCapsuleComponent();
+	}
+	if (!VictimRoot)
+	{
+		VictimRoot = Cast<UPrimitiveComponent>(Victim->GetRootComponent());
+	}
+	if (VictimRoot) { VictimRoot->IgnoreActorWhenMoving(this, bIgnore); }
+}
+void ANightmareEnemyActor::RefreshDragCollisionIgnore()
+{
+	AActor* Desired = DragVictim.Get();
+	if (DragCollisionVictim.Get() == Desired) { return; }
+	if (AActor* Previous = DragCollisionVictim.Get())
+	{
+		SetDragCollisionIgnore(Previous, false);
+	}
+	DragCollisionVictim = Desired;
+	if (Desired) { SetDragCollisionIgnore(Desired, true); }
+}
+void ANightmareEnemyActor::OnRep_DragVictim()
+{
+	// Clients never run TickSpecial, but their locally predicted
+	// victim movement needs the same pair ignore as the host.
+	RefreshDragCollisionIgnore();
+}
+void ANightmareEnemyActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (AActor* Previous = DragCollisionVictim.Get())
+	{
+		SetDragCollisionIgnore(Previous, false);
+	}
+	DragCollisionVictim.Reset();
+	Super::EndPlay(EndPlayReason);
+}
+void ANightmareEnemyActor::EnforceSpecialDragSeparation()
+{
+	if (!DragVictim) { return; }
+	// Tentacle constraint is swept movement only, never a
+	// teleport/refresh: if a fence or prop blocks the correction
+	// the victim stays put and the tentacle stretches until the
+	// drag timer ends. The pair ignores each other for movement
+	// while dragging, so closing in cannot stack either body.
+	const FVector Target = ComputeSpecialDragVictimTarget(
+		GetActorLocation(), DragVictim->GetActorLocation(), DragDirection);
+	FVector Correction = Target - DragVictim->GetActorLocation();
+	Correction.Z = 0.0f;
+	if (!Correction.IsNearlyZero(0.5f))
+	{
+		FHitResult Hit;
+		DragVictim->AddActorWorldOffset(Correction, true, &Hit);
+		if (Hit.bBlockingHit && !Hit.bStartPenetrating)
+		{
+			// Slide around the blocking prop/fence instead of
+			// stopping dead short of tentacle length.
+			const FVector Slide = FVector::VectorPlaneProject(
+				Correction * (1.0f - Hit.Time), Hit.ImpactNormal);
+			if (!Slide.IsNearlyZero())
+			{
+				DragVictim->AddActorWorldOffset(Slide, true);
+			}
+		}
+	}
+}
+AActor* ANightmareEnemyActor::FindNearestSurvivor(float& OutDistance) const
+{
+	OutDistance = TNumericLimits<float>::Max();
+	AActor* Best = nullptr;
+	if (!GetWorld()) { return nullptr; }
+	for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+	{
+		APawn* Pawn = It->Get() ? It->Get()->GetPawn() : nullptr;
+		if (!Pawn || !Pawn->IsA<ANightmareDevCharacter>()
+			|| Cast<ANightmareDevCharacter>(Pawn)->IsDeathFallActive()) { continue; }
+		const float D = FVector::Dist2D(GetActorLocation(), Pawn->GetActorLocation());
+		if (D < OutDistance) { OutDistance = D; Best = Pawn; }
+	}
+	return Best;
+}
+void ANightmareEnemyActor::ReleaseDrag(bool bInterrupted)
+{
+	if (SpecialState != ESpecialState::Dragging) { return; }
+	UE_LOG(LogTemp, Display, TEXT("SPECIAL drag release interrupted=%d struggle=%.0f elapsed=%.2f"),
+		bInterrupted ? 1 : 0, DragStruggleInputs, DragElapsed);
+	SpecialState = bInterrupted ? ESpecialState::Staggered : ESpecialState::None;
+	SpecialStateTime = 0.0f;
+	DragVictim = nullptr;
+	RefreshDragCollisionIgnore();
+	GrabCooldown = 6.0f;
+	if (TentacleMesh) { TentacleMesh->SetVisibility(false); }
+}
+void ANightmareEnemyActor::RegisterStruggle(AActor* Victim)
+{
+	if (SpecialState == ESpecialState::Dragging && DragVictim == Victim)
+	{
+		DragStruggleInputs += 1.0f;
+	}
+}
+void ANightmareEnemyActor::ForceSpecialGrabForTest(AActor* Victim)
+{
+	if (!Victim) { return; }
+	FVector Away = GetActorLocation() - Victim->GetActorLocation(); Away.Z = 0.0f;
+	if (!Away.GetSafeNormal().IsNearlyZero())
+	{
+		DragDirection = Away.GetSafeNormal();
+	}
+	if (DragDirection.IsNearlyZero()) { DragDirection = FVector::ForwardVector; }
+	// No pre-grab push-out: the anchored body collision already
+	// keeps the capsules apart, so the grab starts at whatever
+	// contact distance the tentacle reached.
+	DragVictim = Victim;
+	RefreshDragCollisionIgnore();
+	DragElapsed = 0.0f; DragStruggleInputs = 0.0f;
+	SpecialState = ESpecialState::Dragging; SpecialStateTime = 0.0f;
+	UE_LOG(LogTemp, Display, TEXT("SPECIAL grab start dist=%.0f"),
+		FVector::Dist2D(GetActorLocation(), Victim->GetActorLocation()));
+}
+void ANightmareEnemyActor::ForceSpecialLeapForTest(const FVector& TargetLocation)
+{
+	LeapStart = GetActorLocation(); LeapTarget = SanitizeLeapLanding(TargetLocation);
+	LeapWindupDuration = 0.6f; LeapDuration = 0.7f; bPossessedLeapCharge = false;
+	SpecialState = ESpecialState::LeapWindup; SpecialStateTime = 0.0f;
+	UE_LOG(LogTemp, Display, TEXT("SPECIAL leap windup dist=%.0f"),
+		FVector::Dist2D(LeapStart, LeapTarget));
+}
+
+float ANightmareEnemyActor::PossessedLeapDistanceForCharge(float Charge01)
+{
+	return FMath::Lerp(PossessedLeapMinDistanceCm, PossessedLeapMaxDistanceCm,
+		FMath::Clamp(Charge01, 0.0f, 1.0f));
+}
+float ANightmareEnemyActor::GetPossessedLeapCharge01() const
+{
+	return bPossessedLeapCharge
+		? FMath::Clamp(SpecialStateTime / PossessedLeapChargeMaxSeconds, 0.0f, 1.0f) : 0.0f;
+}
+bool ANightmareEnemyActor::BeginPossessedLeapCharge(float ViewYawDegrees)
+{
+	if (!IsSpecial() || !bPossessedDrive || SpecialState != ESpecialState::None
+		|| LeapCooldown > 0.0f) { return false; }
+	bPossessedLeapCharge = true;
+	PossessedLeapYaw = ViewYawDegrees;
+	LeapWindupDuration = PossessedLeapChargeMaxSeconds;
+	SpecialState = ESpecialState::LeapWindup; SpecialStateTime = 0.0f;
+	SetActorRotation(FRotator(0.0f, ViewYawDegrees, 0.0f));
+	UE_LOG(LogTemp, Display, TEXT("SPECIAL possessed charge start yaw=%.0f"), ViewYawDegrees);
+	return true;
+}
+void ANightmareEnemyActor::LaunchSpecialLeap()
+{
+	const float Charge01 = bPossessedLeapCharge ? GetPossessedLeapCharge01() : 1.0f;
+	if (bPossessedLeapCharge)
+	{
+		const FVector Dir = FRotator(0.0f, PossessedLeapYaw, 0.0f).Vector();
+		LeapStart = GetActorLocation();
+		LeapTarget = SanitizeLeapLanding(LeapStart + Dir * PossessedLeapDistanceForCharge(Charge01));
+		LeapDuration = FMath::Lerp(0.45f, 0.95f, Charge01);
+	}
+	bPossessedLeapCharge = false;
+	SpecialState = ESpecialState::Leaping; SpecialStateTime = 0.0f;
+	UE_LOG(LogTemp, Display, TEXT("SPECIAL leap launch charge=%.2f dist=%.0f"),
+		Charge01, FVector::Dist2D(LeapStart, LeapTarget));
+}
+bool ANightmareEnemyActor::ReleasePossessedLeapCharge(float ViewYawDegrees)
+{
+	if (!bPossessedLeapCharge || SpecialState != ESpecialState::LeapWindup) { return false; }
+	PossessedLeapYaw = ViewYawDegrees;
+	SetActorRotation(FRotator(0.0f, ViewYawDegrees, 0.0f));
+	LaunchSpecialLeap();
+	return true;
+}
+void ANightmareEnemyActor::CancelPossessedLeapCharge()
+{
+	if (bPossessedLeapCharge)
+	{
+		bPossessedLeapCharge = false;
+		SpecialState = ESpecialState::None; SpecialStateTime = 0.0f;
+	}
+}
+bool ANightmareEnemyActor::TryPossessedSpecialGrab()
+{
+	if (!IsSpecial() || !bPossessedDrive || SpecialState != ESpecialState::None
+		|| GrabCooldown > 0.0f) { return false; }
+	// Nearest survivor incl. NPC companions within tentacle range.
+	AActor* Best = nullptr; float BestDist = 550.0f;
+	for (TActorIterator<ANightmareDevCharacter> It(GetWorld()); It; ++It)
+	{
+		if (It->IsDeathFallActive()) { continue; }
+		const float D = FVector::Dist2D(GetActorLocation(), It->GetActorLocation());
+		if (D < BestDist && IsTouchHeightCompatible((float)GetActorLocation().Z, (float)It->GetActorLocation().Z))
+		{ BestDist = D; Best = *It; }
+	}
+	for (TActorIterator<ANightmareCompanionActor> It(GetWorld()); It; ++It)
+	{
+		if (!It->GetStamina() || It->GetStamina()->IsDepleted()) { continue; }
+		const float D = FVector::Dist2D(GetActorLocation(), It->GetActorLocation());
+		if (D < BestDist && IsTouchHeightCompatible((float)GetActorLocation().Z, (float)It->GetActorLocation().Z))
+		{ BestDist = D; Best = *It; }
+	}
+	if (!Best) { return false; }
+	ForceSpecialGrabForTest(Best);
+	UE_LOG(LogTemp, Display, TEXT("SPECIAL possessed grab dist=%.0f"), BestDist);
+	return true;
+}
+void ANightmareEnemyActor::UpdateTentacleVisual()
+{
+	if (!TentacleMesh) { return; }
+	const bool bShow = (SpecialState == ESpecialState::Dragging && DragVictim);
+	TentacleMesh->SetVisibility(bShow);
+	if (!bShow) { return; }
+	const FVector From = GetActorLocation() + FVector(0,0,30);
+	const FVector To = DragVictim->GetActorLocation() + FVector(0,0,20);
+	const FVector Mid = (From + To) * 0.5f;
+	const FVector Dir = To - From;
+	const float Len = FMath::Max(Dir.Size(), 1.0f);
+	TentacleMesh->SetWorldLocation(Mid);
+	TentacleMesh->SetWorldRotation(FRotationMatrix::MakeFromZ(Dir.GetSafeNormal()).Rotator());
+	TentacleMesh->SetWorldScale3D(FVector(0.09f, 0.09f, Len / 100.0f));
+}
+FVector ANightmareEnemyActor::ClampLeapLandingToPlayArea(const FVector& Landing)
+{
+	namespace Layout = NightmareSceneLayout;
+	constexpr float Margin = 320.0f; // clear of fence/boundary wall
+	return FVector(
+		FMath::Clamp(Landing.X, -Layout::PlayHalfExtentX + Margin,
+			Layout::PlayHalfExtentX - Margin),
+		FMath::Clamp(Landing.Y, Layout::PlayMinY + Margin,
+			Layout::PlayMaxY - Margin),
+		Landing.Z);
+}
+bool ANightmareEnemyActor::IsLandingFree(const FVector& Candidate) const
+{
+	if (!GetWorld()) { return true; }
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(NightmareLeapLanding), false, this);
+	// Sphere at body centre height: walls/fences/furniture block,
+	// ground below does not (centre ~90cm over the floor).
+	return !GetWorld()->OverlapBlockingTestByChannel(
+		Candidate + FVector(0.0f, 0.0f, 10.0f), FQuat::Identity,
+		ECC_WorldStatic, FCollisionShape::MakeSphere(46.0f), Params);
+}
+FVector ANightmareEnemyActor::SanitizeLeapLanding(const FVector& Desired) const
+{
+	const FVector Start = GetActorLocation();
+	const FVector Clamped = ClampLeapLandingToPlayArea(Desired);
+	if (IsLandingFree(Clamped)) { return Clamped; }
+	// Shorten / sidestep until a free spot: never land wedged in a
+	// fence, wall or furniture pile (PIE 2027-01-01).
+	FVector Dir = Clamped - Start; Dir.Z = 0.0f;
+	const float Dist = Dir.Size();
+	Dir = Dist > 1.0f ? Dir / Dist : FVector::ForwardVector;
+	const FVector Side(-Dir.Y, Dir.X, 0.0f);
+	for (float Scale : {0.85f, 0.7f, 0.55f, 0.4f, 0.25f})
+	{
+		for (float Lateral : {0.0f, 180.0f, -180.0f, 360.0f, -360.0f})
+		{
+			FVector Cand = ClampLeapLandingToPlayArea(
+				Start + Dir * (Dist * Scale) + Side * Lateral);
+			Cand.Z = Desired.Z;
+			if (IsLandingFree(Cand)) { return Cand; }
+		}
+	}
+	return ClampLeapLandingToPlayArea(Start + Dir * 200.0f);
+}
+FVector ANightmareEnemyActor::GetLeapLandingPreview(float ViewYawDegrees) const
+{
+	const FVector Dir = FRotator(0.0f, ViewYawDegrees, 0.0f).Vector();
+	return SanitizeLeapLanding(GetActorLocation()
+		+ Dir * PossessedLeapDistanceForCharge(GetPossessedLeapCharge01()));
+}
+float ANightmareEnemyActor::GetLeapPreviewDistanceCm(float ViewYawDegrees) const
+{
+	return FVector::Dist2D(GetActorLocation(),
+		GetLeapLandingPreview(ViewYawDegrees));
+}
+void ANightmareEnemyActor::UpdateLandingMarker()
+{
+	if (!LandingMarkerMesh) { return; }
+	const bool bShow = IsSpecial()
+		&& SpecialState == ESpecialState::LeapWindup;
+	LandingMarkerMesh->SetVisibility(bShow);
+	if (!bShow) { return; }
+	const FVector Landing = bPossessedLeapCharge
+		? GetLeapLandingPreview(PossessedLeapYaw) : LeapTarget;
+	LandingMarkerMesh->SetWorldLocation(FVector(Landing.X, Landing.Y,
+		NightmareSceneLayout::GroundZ + 8.0f));
+	LandingMarkerMesh->SetWorldRotation(FRotator::ZeroRotator);
+	const float Pulse = 2.6f + 0.35f * FMath::Sin(
+		(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f) * 10.0f);
+	LandingMarkerMesh->SetWorldScale3D(FVector(Pulse, Pulse, 0.08f));
+}
+bool ANightmareEnemyActor::ShouldRecoverFromStuck(float NetDisplacementCm,
+	float IntendedSeconds, float WindowSeconds)
+{
+	return WindowSeconds >= 5.0f && IntendedSeconds >= 3.5f
+		&& NetDisplacementCm < 220.0f;
+}
+bool ANightmareEnemyActor::RecoverFromStuck(const TCHAR* Reason)
+{
+	if (!HasAuthority() || bDespawned) { return false; }
+	const FVector From = GetActorLocation();
+	namespace Layout = NightmareSceneLayout;
+	const FVector Centre(0.0f, 300.0f, From.Z);
+	FVector ToCentre = Centre - From; ToCentre.Z = 0.0f;
+	ToCentre = ToCentre.GetSafeNormal();
+	if (ToCentre.IsNearlyZero()) { ToCentre = FVector::ForwardVector; }
+	const FVector Side(-ToCentre.Y, ToCentre.X, 0.0f);
+	// Candidates: pulled inside the fence, then toward centre,
+	// then lateral rings -- first free capsule spot wins.
+	TArray<FVector> Candidates;
+	Candidates.Add(ClampLeapLandingToPlayArea(From + ToCentre * 500.0f));
+	Candidates.Add(ClampLeapLandingToPlayArea(From + ToCentre * 1000.0f));
+	for (float Lateral : {500.0f, -500.0f, 1000.0f, -1000.0f})
+	{
+		Candidates.Add(ClampLeapLandingToPlayArea(
+			From + ToCentre * 700.0f + Side * Lateral));
+	}
+	Candidates.Add(FVector(0.0f, -950.0f, From.Z));
+	FVector Dest = Candidates.Last();
+	for (const FVector& Cand : Candidates)
+	{
+		FVector C = Cand; C.Z = From.Z;
+		if (IsLandingFree(C)) { Dest = C; break; }
+	}
+	SetActorLocation(Dest, false);
+	ApplyLocomotionHeight();
+	StuckWatchAnchor = GetActorLocation();
+	StuckWatchTime = 0.0f; StuckWatchIntended = 0.0f;
+	StuckAccumSeconds = 0.0f; UnstuckBurstRemaining = 0.0f;
+	++StuckRecoveries;
+	UE_LOG(LogTemp, Display,
+		TEXT("ENEMY_STUCK_RECOVER reason=%s from=(%.0f,%.0f) to=(%.0f,%.0f) count=%d"),
+		Reason, From.X, From.Y, Dest.X, Dest.Y, StuckRecoveries);
+	return true;
+}
+void ANightmareEnemyActor::TickSpecial(float DeltaSeconds)
+{
+	LeapCooldown = FMath::Max(0.0f, LeapCooldown - DeltaSeconds);
+	GrabCooldown = FMath::Max(0.0f, GrabCooldown - DeltaSeconds);
+	SpecialStateTime += DeltaSeconds;
+	switch (SpecialState)
+	{
+	case ESpecialState::LeapWindup:
+		if (SpecialStateTime >= LeapWindupDuration)
+		{
+			LaunchSpecialLeap(); // full charge auto-launches
+		}
+		return;
+	case ESpecialState::Leaping:
+	{
+		const float T = FMath::Clamp(SpecialStateTime / LeapDuration, 0.0f, 1.0f);
+		FVector Pos = FMath::Lerp(LeapStart, LeapTarget, T);
+		Pos.Z += FMath::Sin(T * PI) * 260.0f;
+		SetActorLocation(Pos, false);
+		if (T >= 1.0f)
+		{
+			float Dist = 0.0f; AActor* Victim = FindNearestSurvivor(Dist);
+			UE_LOG(LogTemp, Display, TEXT("SPECIAL leap land dist=%.0f dmgMult=%.1f"), Dist, SpecialLeapDamageMultiplier);
+			if (Victim && Dist <= 220.0f)
+			{
+				// Landed on the player: suicide attack like basic.
+				if (UNightmareStaminaComponent* St = Victim->FindComponentByClass<UNightmareStaminaComponent>())
+				{
+					TryAttackPlayer(St, Cast<ACharacter>(Victim), SpecialLeapDamageMultiplier);
+					return;
+				}
+			}
+			SpecialState = ESpecialState::LeapRecovery; SpecialStateTime = 0.0f;
+			LeapCooldown = SpecialLeapCooldownSeconds;
+		}
+		return;
+	}
+	case ESpecialState::LeapRecovery:
+		if (SpecialStateTime >= 1.0f) { SpecialState = ESpecialState::None; }
+		return;
+	case ESpecialState::Staggered:
+		if (SpecialStateTime >= 0.8f) { SpecialState = ESpecialState::None; }
+		return;
+	case ESpecialState::Dragging:
+	{
+		DragElapsed += DeltaSeconds;
+		if (!DragVictim || SpecialDragRemaining(DragElapsed, DragStruggleInputs) <= 0.0f)
+		{
+			ReleaseDrag(false);
+			return;
+		}
+		// Drag away: AI retreats along DragDirection; a possessed
+		// special is driven by the observer's WASD instead. The
+		// tentacle holds exactly 320cm in both directions: pull in
+		// when farther, push back when the victim walks (or is
+		// driven) closer. The pair ignores each other for movement
+		// (RefreshDragCollisionIgnore), so neither capsule can step
+		// up / depenetrate onto the other's head while closing in.
+		RefreshDragCollisionIgnore();
+		if (!bPossessedDrive)
+		{
+			AddActorWorldOffset(DragDirection * 260.0f * DeltaSeconds, true);
+			ApplyLocomotionHeight();
+			SetActorRotation(FRotator(0.0f, DragDirection.Rotation().Yaw, 0.0f));
+		}
+		EnforceSpecialDragSeparation();
+		return;
+	}
+	default:
+		break;
+	}
+	if (bPossessedDrive)
+	{
+		// Observer drives; the swept drive offset stops at the
+		// survivor capsule because the special blocks Pawn.
+		return;
+	}
+	// None: decide by distance to nearest survivor. Chase
+	// contact is ordinary collision now (anchored body), so
+	// during grab cooldown it just stands against the capsule.
+	float Dist = 0.0f;
+	AActor* Victim = FindNearestSurvivor(Dist);
+	if (!Victim) { return; }
+	const ESpecialAction Action = ChooseSpecialAction(Dist, LeapCooldown <= 0.0f, GrabCooldown <= 0.0f);
+	if (Action == ESpecialAction::Grab
+		&& IsTouchHeightCompatible((float)GetActorLocation().Z, (float)Victim->GetActorLocation().Z))
+	{
+		ForceSpecialGrabForTest(Victim);
+	}
+	else if (Action == ESpecialAction::Leap)
+	{
+		ForceSpecialLeapForTest(Victim->GetActorLocation());
+	}
+}
 
 void ANightmareEnemyActor::Despawn()
 {
@@ -191,6 +719,15 @@ void ANightmareEnemyActor::Despawn()
 		return;
 	}
 	bDespawned = true;
+	// Killed mid-drag: free the victim and undo the pair ignore
+	// before the actor goes away.
+	if (SpecialState == ESpecialState::Dragging)
+	{
+		SpecialState = ESpecialState::None;
+		DragVictim = nullptr;
+		RefreshDragCollisionIgnore();
+		if (TentacleMesh) { TentacleMesh->SetVisibility(false); }
+	}
 	SetActorHiddenInGame(true);
 	SetActorEnableCollision(false);
 	if (TouchSphere)
@@ -262,6 +799,63 @@ void ANightmareEnemyActor::RefreshVisualFromLocomotion()
 	//           and a procedural swim bob/sway (UpdateSkeletalAnimation).
 	// Capsule/touch collision and movement are unchanged.
 	const bool bHover = (LocomotionType == ENightmareEnemyLocomotionType::Hover);
+	// Fab archetype models (corrected 2027-01-01): Special =
+	// Enemy_Entity_from_Spa (slender, leaps + long-arm grab),
+	// Basic = Alien_Apparition (hunched tentacle, walks).
+	// Standard License, free. Imported under /Game/Art/Characters/Fab/;
+	// if absent in this clone, fall through to the Polyy zombie visual
+	// and log it -- never silently claim the Fab model is in.
+	if (!bHover && CharacterMesh)
+	{
+		const TCHAR* FabName = IsSpecial() ? TEXT("Enemy_Entity_from_Spa") : TEXT("Alien_Apparition");
+		const FString FabBase = FString::Printf(TEXT("/Game/Art/Characters/Fab/%s"), FabName);
+		USkeletalMesh* FabMesh = LoadObject<USkeletalMesh>(nullptr, *(FabBase + TEXT("/") + FabName + TEXT(".") + FabName));
+		if (!FabMesh)
+		{
+			FabMesh = LoadObject<USkeletalMesh>(nullptr,
+				*(FabBase + TEXT("/SkeletalMeshes/") + FabName + TEXT(".") + FabName));
+		}
+		if (FabMesh)
+		{
+			CharacterMesh->SetSkeletalMesh(FabMesh);
+			CharacterMesh->SetVisibility(true);
+			MeshBaseLocation = FVector(0.0f, 0.0f, -72.0f);
+			MeshBaseRotation = FRotator(0, -90, 0);
+			CharacterMesh->SetRelativeLocation(MeshBaseLocation);
+			CharacterMesh->SetRelativeRotation(MeshBaseRotation);
+			CharacterMesh->SetRelativeScale3D(FVector(IsSpecial() ? 1.05f : 1.0f));
+			NightmareSkeletalAnim::ApplyTint(CharacterMesh,
+				IsSpecial() ? FLinearColor(0.45f, 0.55f, 0.40f) : FLinearColor(0.55f, 0.60f, 0.42f));
+			if (GrayboxMesh) { GrayboxMesh->SetVisibility(false); }
+			// Fab clips: Walking (<Name>_Anim) + Running
+			// (<Name>_Running_Anim), imported by
+			// Scripts/import_fab_enemies.py. Map onto the existing
+			// clip slots so UpdateSkeletalAnimation plays them:
+			// idle/shamble/drag = walk, reach/attack = run.
+			UAnimSequence* FabWalk = NightmareSkeletalAnim::LoadAnim(
+				*(FabBase + TEXT("/") + FabName + TEXT("_Anim.") + FabName + TEXT("_Anim")));
+			UAnimSequence* FabRun = NightmareSkeletalAnim::LoadAnim(
+				*(FabBase + TEXT("Run/") + FabName + TEXT("_Running_Anim.") + FabName + TEXT("_Running_Anim")));
+			AnimIdle = FabWalk;
+			AnimShamble = FabWalk;
+			AnimDrag = FabWalk;
+			AnimReach = FabRun ? FabRun : FabWalk;
+			AnimAttack = FabRun ? FabRun : FabWalk;
+			CurrentAnim = nullptr;
+			bSkeletalVisual = true;
+			bSkeletalForHover = false;
+			UE_LOG(LogTemp, Display, TEXT("SPECIAL visual fab=%s archetype=%d walk=%d run=%d"),
+				FabName, (int32)Archetype, FabWalk ? 1 : 0, FabRun ? 1 : 0);
+			return;
+		}
+		static bool bLoggedFabMissing = false;
+		if (!bLoggedFabMissing)
+		{
+			bLoggedFabMissing = true;
+			UE_LOG(LogTemp, Warning,
+				TEXT("SPECIAL visual fab model missing in clone (%s); using zombie fallback"), FabName);
+		}
+	}
 	if (HoverHitCapsule && !bDespawned)
 	{
 		HoverHitCapsule->SetCollisionEnabled(bHover
@@ -333,7 +927,9 @@ void ANightmareEnemyActor::RefreshVisualFromLocomotion()
 				CharacterMesh->SetRelativeRotation(MeshBaseRotation);
 				CharacterMesh->SetRelativeScale3D(FVector(1.08f));
 				// Warm decayed olive-brown L4D2 infected tint.
-				NightmareSkeletalAnim::ApplyTint(CharacterMesh, FLinearColor(0.66f, 0.58f, 0.38f));
+				NightmareSkeletalAnim::ApplyTint(CharacterMesh,
+					IsSpecial() ? FLinearColor(0.40f, 0.62f, 0.38f) : FLinearColor(0.55f, 0.62f, 0.42f));
+				if (IsSpecial()) { CharacterMesh->SetRelativeScale3D(FVector(1.18f)); }
 			}
 			GrayboxMesh->SetVisibility(false);
 			return;
@@ -951,7 +1547,7 @@ bool ANightmareEnemyActor::IsDebugTextEnabled() const
 	return Player && Player->IsTestModeHud();
 }
 
-bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, ACharacter* KnockbackCharacter)
+bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, ACharacter* KnockbackCharacter, float DamageMultiplier)
 {
 	if (GetWorld() && GetWorld()->GetNetMode() == NM_Client && !HasAuthority())
 	{
@@ -972,7 +1568,7 @@ bool ANightmareEnemyActor::TryAttackPlayer(UNightmareStaminaComponent* Stamina, 
 	}
 
 	AttackAnimTime = 1.2f;
-	const float EffectiveAttack = GetEffectiveAttackPower();
+	const float EffectiveAttack = GetEffectiveAttackPower() * FMath::Max(0.0f, DamageMultiplier);
 	Stamina->ApplyDelta(-EffectiveAttack);
 	if (DebuffStacks > 0 && KnockbackCharacter)
 	{
@@ -1040,6 +1636,10 @@ bool ANightmareEnemyActor::TryTakeProjectileHit(float DamageAmount)
 
 	EnemyHealth->ApplyDamage(DamageAmount);
 	HitReactionTime = 0.35f;
+	if (SpecialState == ESpecialState::Dragging)
+	{
+		ReleaseDrag(true); // teammate shot breaks the tentacle grip
+	}
 	UNightmareSfxSubsystem::PlaySfxAtLocation(
 		this, ENightmareSfx::EnemyHit, GetActorLocation());
 	if (GetWorld() && GetWorld()->GetNetMode() != NM_Standalone)
@@ -1177,6 +1777,20 @@ FVector ANightmareEnemyActor::ComputeUnstuckDirection(const FVector& ObstacleNor
 	return Dir;
 }
 
+bool ANightmareEnemyActor::IsSpecialHeldByContact() const
+{
+	// Capsule contact (enemy radius 40 + survivor 34 = ~74cm,
+	// plus slide margin): chase intent with no net movement
+	// here is the anchored body doing its job during grab
+	// cooldown, not wedging -- watchdog/unstuck must not
+	// teleport or sidestep it away before the next grab.
+	if (!IsSpecial()) { return false; }
+	float Dist = 0.0f;
+	AActor* Victim = FindNearestSurvivor(Dist);
+	return Victim && Dist <= 120.0f
+		&& IsTouchHeightCompatible((float)GetActorLocation().Z,
+			(float)Victim->GetActorLocation().Z);
+}
 FVector ANightmareEnemyActor::TickMovement(float DeltaSeconds)
 {
 	if (bDespawned || DeltaSeconds <= 0.0f || Stats.MoveSpeed <= 0.0f)
@@ -1278,7 +1892,7 @@ FVector ANightmareEnemyActor::TickMovement(float DeltaSeconds)
 	// that mostly did not happen, sustained, means wedged. Trigger a
 	// tangent sidestep burst; alternate side so a corner that defeats
 	// one direction gets tried from the other next time.
-	if (bWalk && UnstuckBurstRemaining <= 0.0f)
+	if (bWalk && UnstuckBurstRemaining <= 0.0f && !IsSpecialHeldByContact())
 	{
 		const float IntendedDist = FVector(Delta.X, Delta.Y, 0.0f).Size();
 		const float ActualDist = FVector(ActualDelta.X, ActualDelta.Y, 0.0f).Size();
@@ -1306,6 +1920,62 @@ FVector ANightmareEnemyActor::TickMovement(float DeltaSeconds)
 		}
 	}
 
+	// Net-displacement watchdog (all locomotion): sidesteps that
+	// never free the enemy (fence/boundary piles) escalate to a
+	// teleport back inside the play area. Out-of-bounds recovers
+	// immediately. Possessed/special-busy bodies never reach here
+	// (TickMovement is AI-only), so no false positives on drags.
+	if (HasAuthority() && !bGameplayFrozen && IsSpecialHeldByContact())
+	{
+		// Held by capsule contact during grab cooldown: intended
+		// chase with ~no net movement is the design, not wedged.
+		// Without this the 5s watchdog teleported the special
+		// away before the 6s grab cooldown expired (acceptance
+		// SPECIAL_RECLOSE regrab never fired).
+		StuckWatchAnchor = GetActorLocation();
+		StuckWatchTime = 0.0f;
+		StuckWatchIntended = 0.0f;
+		bStuckWatchInit = true;
+	}
+	else if (HasAuthority() && !bGameplayFrozen)
+	{
+		const FVector Loc = GetActorLocation();
+		namespace Layout = NightmareSceneLayout;
+		const bool bOutside = Loc.X < -Layout::PlayHalfExtentX
+			|| Loc.X > Layout::PlayHalfExtentX
+			|| Loc.Y < Layout::PlayMinY || Loc.Y > Layout::PlayMaxY;
+		if (bOutside)
+		{
+			RecoverFromStuck(TEXT("outside-bounds"));
+		}
+		else
+		{
+			if (!bStuckWatchInit)
+			{
+				bStuckWatchInit = true;
+				StuckWatchAnchor = Loc;
+			}
+			StuckWatchTime += DeltaSeconds;
+			if (FVector(Delta.X, Delta.Y, 0.0f).Size() > 0.05f)
+			{
+				StuckWatchIntended += DeltaSeconds;
+			}
+			if (StuckWatchTime >= 5.0f)
+			{
+				const float Net = FVector::Dist2D(Loc, StuckWatchAnchor);
+				if (ShouldRecoverFromStuck(Net, StuckWatchIntended, StuckWatchTime))
+				{
+					RecoverFromStuck(TEXT("net-displacement"));
+				}
+				else
+				{
+					StuckWatchAnchor = Loc;
+					StuckWatchTime = 0.0f;
+					StuckWatchIntended = 0.0f;
+				}
+			}
+		}
+	}
 	return ActualDelta;
 }
 
@@ -1320,8 +1990,15 @@ void ANightmareEnemyActor::Tick(float DeltaSeconds)
 
 	if (bPossessedDrive)
 	{
-		// Animation only: AI/movement stay frozen, the observer
-		// drives the body by actor offset (PIE 2026-12-29).
+		// AI stays frozen, observer drives by actor offset; a
+		// possessed special still runs its leap/drag state machine
+		// (charge timing, arc, tentacle) on authority.
+		if (HasAuthority() && IsSpecial())
+		{
+			TickSpecial(DeltaSeconds);
+			UpdateTentacleVisual();
+			UpdateLandingMarker();
+		}
 		if (bSkeletalVisual) { UpdateSkeletalAnimation(DeltaSeconds); }
 		return;
 	}
@@ -1341,7 +2018,18 @@ void ANightmareEnemyActor::Tick(float DeltaSeconds)
 		GrayboxMesh->SetRelativeLocation(FVector(-Recoil, 0, 18 + FMath::Sin(Phase) * 12.0f + Recoil * 0.3f));
 		GrayboxMesh->SetRelativeRotation(FRotator(8 + FMath::Sin(Phase * 0.5f) * 10.0f - Recoil * 0.8f, 90, 3 + FMath::Sin(Phase * 0.5f) * 12.0f + Recoil * 0.5f));
 	}
+	UpdateTentacleVisual();
+	UpdateLandingMarker();
 	if (!HasAuthority()) { return; } // Host simulates AI/movement; clients replicate.
+	if (IsSpecial() && !bGameplayFrozen && !bPossessedDrive)
+	{
+		TickSpecial(DeltaSeconds);
+		if (SpecialState != ESpecialState::None)
+		{
+			UpdateTentacleVisual();
+			return; // leap/drag/recovery own movement this tick
+		}
+	}
 	const bool bAggro = UpdateAggroPriority();
 	if (!bAggro)
 	{
@@ -1417,6 +2105,20 @@ void ANightmareEnemyActor::OnTouchBeginOverlap(
 	{
 		return;
 	}
+	if (IsSpecial())
+	{
+		// Special never suicide-touches: contact range is grab range.
+		if (SpecialState == ESpecialState::None
+			&& Character->IsA<ANightmareDevCharacter>())
+		{
+			if (GrabCooldown <= 0.0f)
+			{
+				ForceSpecialGrabForTest(Character);
+			}
+			// Grab cooldown: contact collision holds it here.
+		}
+		return;
+	}
 
 	UNightmareStaminaComponent* Stamina = Character->FindComponentByClass<UNightmareStaminaComponent>();
 	TryAttackPlayer(Stamina, Character);
@@ -1479,7 +2181,6 @@ void ANightmareEnemyActor::UpdateSkeletalAnimation(float DeltaSeconds)
 	}
 
 	const bool bHover = (LocomotionType == ENightmareEnemyLocomotionType::Hover);
-
 	// Mesh transform on top of the skeletal pose, from the per-locomotion
 	// origin (prone Hover is recentered): small hit recoil for both, plus
 	// a Hover-only swim bob/sway. The vertical undulation is the motion

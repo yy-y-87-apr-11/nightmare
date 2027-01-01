@@ -3,6 +3,7 @@
 #include "NightmareAcceptanceSubsystem.h"
 
 #include "Camera/PlayerCameraManager.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -344,6 +345,164 @@ void UNightmareAcceptanceSubsystem::Tick(float DeltaTime)
 			UE_LOG(LogNightmareAcceptance, Display,
 				TEXT("GRENADECAP enemy_baseline=%.0f companion %.0f -> %.0f"),
 				GrenadeEnemyHealthBaseline, GrenadeCompanionStaminaBaseline, CompanionNow);
+			// Special infected: grab/drag, struggle escape, shot interrupt, leap decision.
+			{
+				FActorSpawnParameters SParams;
+				SParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+				ANightmareDevCharacter* Victim = FlowPC ? Cast<ANightmareDevCharacter>(FlowPC->GetPawn()) : nullptr;
+				ANightmareEnemyActor* Special = World->SpawnActor<ANightmareEnemyActor>(
+					ANightmareEnemyActor::StaticClass(),
+					Victim ? Victim->GetActorLocation() + FVector(400,0,0) : FVector::ZeroVector,
+					FRotator::ZeroRotator, SParams);
+				bool bGrab=false,bStruggle=false,bInterrupt=false;
+				if (Special && Victim)
+				{
+					Special->SetArchetype(ENightmareEnemyArchetype::Special);
+					Special->ForceSpecialGrabForTest(Victim);
+					bGrab = Special->IsSpecialDragging();
+					for (int32 I=0;I<12;++I) { Special->RegisterStruggle(Victim); }
+					Special->Tick(0.1f);
+					bStruggle = !Special->IsSpecialDragging();
+					Special->ForceSpecialGrabForTest(Victim);
+					Special->TryTakeProjectileHit(10.0f);
+					bInterrupt = !Special->IsSpecialDragging();
+					// Possessed special: charge 0.6s (half) release
+					// launches ~1050cm; full 1.2s auto-launches;
+					// LMB-path grab drags.
+					Special->SetPossessedDrive(true);
+					for (int32 I=0;I<10;++I) { Special->Tick(0.1f); } // stagger clears
+					const FVector ChargeStart = Special->GetActorLocation();
+					bool bCharge = Special->BeginPossessedLeapCharge(0.0f);
+					Special->Tick(0.6f);
+					bCharge = bCharge && Special->GetPossessedLeapCharge01() > 0.4f
+						&& Special->ReleasePossessedLeapCharge(0.0f)
+						&& Special->IsSpecialLeaping();
+					for (int32 I=0;I<20;++I) { Special->Tick(0.1f); }
+					const float LeapDist = FVector::Dist2D(ChargeStart, Special->GetActorLocation());
+					bCharge = bCharge && LeapDist > 800.0f && LeapDist < 1300.0f;
+					// Move back near victim, grab via possessed path.
+					Special->SetActorLocation(Victim->GetActorLocation() + FVector(400,0,0));
+					for (int32 I=0;I<60;++I) { Special->Tick(0.1f); } // cooldowns
+					const bool bPossessedGrab = Special->TryPossessedSpecialGrab()
+						&& Special->IsSpecialDragging();
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("SPECIAL_POSSESSED charge=%d leapDist=%.0f grab=%d"),
+						bCharge?1:0, LeapDist, bPossessedGrab?1:0);
+					Report(bCharge && bPossessedGrab,
+						TEXT("possessed special charge leap + tentacle grab"));
+					// Drag separation (2027-01-01 anchored-collision
+					// rework): tentacle correction is swept movement
+					// only, never a teleport refresh -- closing to
+					// 60cm is pushed back toward the 320cm tentacle
+					// length but a prop/fence may stop it short, and
+					// that is fine (enemy retreat opens the gap).
+					// Mutual movement-ignore while dragging keeps
+					// either body from stepping onto the other's
+					// head; ignore is undone on release. The old
+					// teleport-overhead staging is gone: with Pawn
+					// blocking, that position is unreachable by
+					// movement, only by jumping on top like a prop.
+					const FVector VictimHome = Victim->GetActorLocation();
+					Victim->SetActorLocation(Special->GetActorLocation() + FVector(-60,0,0),
+						false, nullptr, ETeleportType::TeleportPhysics);
+					Special->Tick(0.1f);
+					const float NearDist = FVector::Dist2D(
+						Special->GetActorLocation(), Victim->GetActorLocation());
+					const bool bIgnoreWhileDragging = Victim->GetCapsuleComponent()
+						&& Victim->GetCapsuleComponent()->MoveIgnoreActors.Contains(Special);
+					Victim->SetActorLocation(VictimHome,
+						false, nullptr, ETeleportType::TeleportPhysics);
+					for (int32 I=0;I<12;++I) { Special->RegisterStruggle(Victim); }
+					Special->Tick(0.1f);
+					const bool bIgnoreUndone = !Special->IsSpecialDragging()
+						&& Victim->GetCapsuleComponent()
+						&& !Victim->GetCapsuleComponent()->MoveIgnoreActors.Contains(Special);
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("SPECIAL_DRAGSEP near=%.0f ignore=%d undone=%d"),
+						NearDist, bIgnoreWhileDragging?1:0, bIgnoreUndone?1:0);
+					Report(NearDist >= 200.0f
+						&& bIgnoreWhileDragging && bIgnoreUndone,
+						TEXT("special drag swept separation toward 320, no teleport refresh"));
+					// Anchored contact (PIE 2027-01-01: the old 320cm
+					// min-distance refresh pushed the special out
+					// through the fence when walked at; user: treat
+					// it like the anchored outhouse, collision only).
+					// After a drag release the special chases back and
+					// must stop at capsule contact (~74cm, not 320),
+					// never stack on the head, not be pushed when the
+					// victim walks into it, and re-grab from contact
+					// once the cooldown expires.
+					Special->SetPossessedDrive(false);
+					Special->SetActorLocation(Victim->GetActorLocation() + FVector(300,0,0),
+						false, nullptr, ETeleportType::TeleportPhysics);
+					for (int32 I=0;I<30;++I) { Special->Tick(0.1f); }
+					const float ContactDist = FVector::Dist2D(
+						Special->GetActorLocation(), Victim->GetActorLocation());
+					const float ContactDz = FMath::Abs(
+						Special->GetActorLocation().Z - Victim->GetActorLocation().Z);
+					const FVector SpecialHome = Special->GetActorLocation();
+					// Victim walks straight into the special: swept
+					// capsule movement must block, enemy must not move.
+					FVector ToSpecial = SpecialHome - Victim->GetActorLocation();
+					ToSpecial.Z = 0.0f; ToSpecial = ToSpecial.GetSafeNormal();
+					Victim->AddActorWorldOffset(ToSpecial * 300.0f, true);
+					const float PushDist = FVector::Dist2D(
+						SpecialHome, Special->GetActorLocation());
+					const float AfterPushDist = FVector::Dist2D(
+						Special->GetActorLocation(), Victim->GetActorLocation());
+					float RegrabDist = -1.0f;
+					for (int32 I=0;I<80 && !Special->IsSpecialDragging();++I)
+					{
+						Special->Tick(0.1f);
+					}
+					if (Special->IsSpecialDragging())
+					{
+						RegrabDist = FVector::Dist2D(
+							Special->GetActorLocation(), Victim->GetActorLocation());
+						for (int32 I=0;I<12;++I) { Special->RegisterStruggle(Victim); }
+						Special->Tick(0.1f);
+					}
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("SPECIAL_CONTACT contact=%.0f dz=%.0f pushed=%.0f afterPush=%.0f regrab=%.0f leapDmgMult=%.1f"),
+						ContactDist, ContactDz, PushDist, AfterPushDist, RegrabDist,
+						ANightmareEnemyActor::SpecialLeapDamageMultiplier);
+					Report(ContactDist >= 60.0f && ContactDist <= 140.0f
+						&& ContactDz <= 40.0f
+						&& PushDist <= 1.0f && AfterPushDist >= 60.0f
+						&& RegrabDist >= 60.0f && RegrabDist <= 200.0f
+						&& ANightmareEnemyActor::ComputeSpecialLeapDamage(20.0f) == 30.0f,
+						TEXT("special anchored contact, no 320 refresh, regrab from contact, leap 1.5x"));
+					// Tanky/fast + landing sanitize + stuck recovery.
+					const bool bTanky = Special->GetEnemyHealth()
+						&& Special->GetEnemyHealth()->GetMaxHealth() >= 350.0f
+						&& Special->GetStats().MoveSpeed >= 480.0f;
+					const FVector Preview = Special->GetLeapLandingPreview(0.0f);
+					const bool bLandingInside = Preview.X <= 2380.0f
+						&& Preview.Y <= 2180.0f && Preview.Y >= -1580.0f;
+					Special->SetActorLocation(FVector(2900.0f, 2900.0f, 220.0f));
+					Special->SetPossessedDrive(false);
+					Special->TickMovement(0.1f);
+					const FVector After = Special->GetActorLocation();
+					const bool bRecovered = After.X <= 2700.0f && After.Y <= 2500.0f
+						&& Special->GetStuckRecoveries() >= 1;
+					UE_LOG(LogNightmareAcceptance, Display,
+						TEXT("SPECIAL_FIX tanky=%d hp=%.0f speed=%.0f landing=(%.0f,%.0f) recovered=%d to=(%.0f,%.0f)"),
+						bTanky?1:0,
+						Special->GetEnemyHealth() ? Special->GetEnemyHealth()->GetMaxHealth() : 0.0f,
+						Special->GetStats().MoveSpeed,
+						Preview.X, Preview.Y, bRecovered?1:0, After.X, After.Y);
+					Report(bTanky && bLandingInside && bRecovered,
+						TEXT("special tanky/fast, landing inside, stuck recovery"));
+					Special->Destroy();
+				}
+				using SA = ANightmareEnemyActor::ESpecialAction;
+				const bool bLeap = ANightmareEnemyActor::ChooseSpecialAction(1200.f,true,true)==SA::Leap;
+				UE_LOG(LogNightmareAcceptance, Display,
+					TEXT("SPECIAL_ACCEPT grab=%d struggle=%d interrupt=%d leap=%d"),
+					bGrab?1:0,bStruggle?1:0,bInterrupt?1:0,bLeap?1:0);
+				Report(bGrab && bStruggle && bInterrupt && bLeap,
+					TEXT("special infected grab/struggle/interrupt/leap"));
+			}
 			Advance(EStep::EnemyDebuff);
 		}
 		break;

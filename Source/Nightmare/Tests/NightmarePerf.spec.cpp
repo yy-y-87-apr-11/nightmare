@@ -115,6 +115,64 @@ void FNightmarePerfSpec::Define()
 		});
 	});
 
+	Describe("UNightmarePerfSubsystem settlement downscale", [this]()
+	{
+		It("caps fps/render scale/fog grid/view distance/shadows", [this]()
+		{
+			const auto Values =
+				UNightmarePerfSubsystem::GetSettlementValues();
+			TestEqual(TEXT("settlement fps cap"),
+				FindValue(Values, TEXT("t.MaxFPS")), FString(TEXT("30")));
+			TestEqual(TEXT("settlement screen percentage"),
+				FindValue(Values, TEXT("r.ScreenPercentage")),
+				FString(TEXT("30")));
+			TestEqual(TEXT("settlement fog grid pixel size"),
+				FindValue(Values, TEXT("r.VolumetricFog.GridPixelSize")),
+				FString(TEXT("128")));
+			TestEqual(TEXT("settlement fog grid z"),
+				FindValue(Values, TEXT("r.VolumetricFog.GridSizeZ")),
+				FString(TEXT("8")));
+			TestEqual(TEXT("settlement view distance"),
+				FindValue(Values, TEXT("r.ViewDistanceScale")),
+				FString(TEXT("0.35")));
+			TestEqual(TEXT("settlement shadow resolution"),
+				FindValue(Values, TEXT("r.Shadow.MaxResolution")),
+				FString(TEXT("256")));
+			// Fog density/extinction stay art direction, as preset.
+			TestTrue(TEXT("settlement never touches fog density"),
+				FindValue(Values, TEXT("r.VolumetricFog")).IsEmpty());
+		});
+
+		It("clamps cheaper-only, never raises a player value", [this]()
+		{
+			using F = UNightmarePerfSubsystem;
+			// Uncapped High -> 30; Low 60 -> 30; player 24 stays.
+			TestEqual(TEXT("uncapped fps"), F::ClampSettlementValue(
+				TEXT("t.MaxFPS"), 0.0f, 30.0f), 30.0f);
+			TestEqual(TEXT("low fps"), F::ClampSettlementValue(
+				TEXT("t.MaxFPS"), 60.0f, 30.0f), 30.0f);
+			TestEqual(TEXT("player fps cap kept"),
+				F::ClampSettlementValue(TEXT("t.MaxFPS"), 24.0f, 30.0f),
+				24.0f);
+			// Render scale: Low 60 -> 30, player 25 stays.
+			TestEqual(TEXT("low screen pct"), F::ClampSettlementValue(
+				TEXT("r.ScreenPercentage"), 60.0f, 30.0f), 30.0f);
+			TestEqual(TEXT("player screen pct kept"),
+				F::ClampSettlementValue(
+					TEXT("r.ScreenPercentage"), 25.0f, 30.0f),
+				25.0f);
+			// Fog grid pixels: larger is cheaper; Low 64 -> 128,
+			// already-coarser 256 stays.
+			TestEqual(TEXT("low fog grid"), F::ClampSettlementValue(
+				TEXT("r.VolumetricFog.GridPixelSize"), 64.0f, 128.0f),
+				128.0f);
+			TestEqual(TEXT("coarser fog grid kept"),
+				F::ClampSettlementValue(
+					TEXT("r.VolumetricFog.GridPixelSize"), 256.0f, 128.0f),
+				256.0f);
+		});
+	});
+
 	Describe("UNightmarePerfSubsystem auto heuristic", [this]()
 	{
 		It("sends low-end class GPUs to Low", [this]()

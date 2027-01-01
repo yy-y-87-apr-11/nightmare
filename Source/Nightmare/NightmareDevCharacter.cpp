@@ -3,6 +3,7 @@
 #include "NightmareDevCharacter.h"
 #include "EngineUtils.h"
 #include "NightmareSpectatorPawn.h"
+#include "NightmareEnemyActor.h"
 #include "Net/UnrealNetwork.h"
 
 #include "Blueprint/UserWidget.h"
@@ -2326,5 +2327,10 @@ void ANightmareDevCharacter::ServerStruggle_Implementation()
 	for (TActorIterator<ANightmareSpectatorPawn> It(GetWorld()); It; ++It)
 	{
 		It->ServerStruggleInput();
+	}
+	// Special tentacle drag: same directional presses escape it.
+	for (TActorIterator<ANightmareEnemyActor> It(GetWorld()); It; ++It)
+	{
+		It->RegisterStruggle(this);
 	}
 }

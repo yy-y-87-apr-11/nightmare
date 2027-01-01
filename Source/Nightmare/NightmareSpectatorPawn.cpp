@@ -54,6 +54,10 @@ void ANightmareSpectatorPawn::GetLifetimeReplicatedProps(TArray<FLifetimePropert
 	DOREPLIFETIME(ANightmareSpectatorPawn, PossessedMaxHealthRep);
 	DOREPLIFETIME(ANightmareSpectatorPawn, PossessedStacksRep);
 	DOREPLIFETIME(ANightmareSpectatorPawn, bPossessedHoverRep);
+	DOREPLIFETIME(ANightmareSpectatorPawn, bPossessedSpecialRep);
+	DOREPLIFETIME(ANightmareSpectatorPawn, LeapChargeRep);
+	DOREPLIFETIME(ANightmareSpectatorPawn, LeapCooldownRep);
+	DOREPLIFETIME(ANightmareSpectatorPawn, LeapPreviewCmRep);
 	DOREPLIFETIME(ANightmareSpectatorPawn, bGrabbingRep);
 	DOREPLIFETIME(ANightmareSpectatorPawn, PossessChannel01Rep);
 	DOREPLIFETIME(ANightmareSpectatorPawn, HoldRemaining01Rep);
@@ -126,6 +130,9 @@ void ANightmareSpectatorPawn::EnsureInputAssets()
 	PossessAction->ValueType = EInputActionValueType::Boolean;
 	MappingContext->MapKey(GrabAction, EKeys::LeftMouseButton);
 	MappingContext->MapKey(PossessAction, EKeys::RightMouseButton);
+	ChargeAction = NewObject<UInputAction>(this, TEXT("IA_SpectatorCharge"), RF_Transient);
+	ChargeAction->ValueType = EInputActionValueType::Boolean;
+	MappingContext->MapKey(ChargeAction, EKeys::SpaceBar);
 	// No ascend/descend keys anywhere (PIE 2026-12-30): observer
 	// flight and a possessed Hover body both fly toward the
 	// mouse, pitch included.
@@ -190,6 +197,8 @@ void ANightmareSpectatorPawn::SetupPlayerInputComponent(UInputComponent* PlayerI
 		EIC->BindAction(GrabAction, ETriggerEvent::Completed, this, &ANightmareSpectatorPawn::GrabCompleted);
 		EIC->BindAction(PossessAction, ETriggerEvent::Started, this, &ANightmareSpectatorPawn::PossessStarted);
 		EIC->BindAction(PossessAction, ETriggerEvent::Completed, this, &ANightmareSpectatorPawn::PossessCompleted);
+		EIC->BindAction(ChargeAction, ETriggerEvent::Started, this, &ANightmareSpectatorPawn::ChargeStarted);
+		EIC->BindAction(ChargeAction, ETriggerEvent::Completed, this, &ANightmareSpectatorPawn::ChargeCompleted);
 	}
 }
 void ANightmareSpectatorPawn::Move(const FInputActionValue& Value)
@@ -229,6 +238,23 @@ void ANightmareSpectatorPawn::PossessStarted() { ServerSetPossessHeld(true); }
 void ANightmareSpectatorPawn::PossessCompleted() { ServerSetPossessHeld(false); }
 void ANightmareSpectatorPawn::ServerSetGrabHeld_Implementation(bool bHeld) { bGrabHeld = bHeld; }
 void ANightmareSpectatorPawn::ServerSetPossessHeld_Implementation(bool bHeld) { bPossessHeld = bHeld; }
+void ANightmareSpectatorPawn::ChargeStarted()
+{
+	ServerSetChargeHeld(true, Controller ? (float)Controller->GetControlRotation().Yaw : 0.0f);
+}
+void ANightmareSpectatorPawn::ChargeCompleted()
+{
+	ServerSetChargeHeld(false, Controller ? (float)Controller->GetControlRotation().Yaw : 0.0f);
+}
+void ANightmareSpectatorPawn::ServerSetChargeHeld_Implementation(bool bHeld, float ViewYawDegrees)
+{
+	// Only a possessed special charges; Space does nothing for the
+	// observer or other bodies (no ascend key anywhere).
+	ANightmareEnemyActor* E = Cast<ANightmareEnemyActor>(PossessedTarget.Get());
+	if (!E || !E->IsSpecial()) { return; }
+	if (bHeld) { E->BeginPossessedLeapCharge(ViewYawDegrees); }
+	else { E->ReleasePossessedLeapCharge(ViewYawDegrees); }
+}
 void ANightmareSpectatorPawn::ServerStruggleInput_Implementation() { StruggleInputs += 1.0f; }
 void ANightmareSpectatorPawn::ServerSetMoveAxis_Implementation(FVector2D Axis) { LastMoveAxis = Axis; }
 
@@ -634,6 +660,7 @@ void ANightmareSpectatorPawn::EndPossession()
 	{
 		if (ANightmareEnemyActor* E = Cast<ANightmareEnemyActor>(PossessedTarget.Get()))
 		{
+			E->CancelPossessedLeapCharge();
 			E->SetPossessedDrive(false);
 		}
 		if (ANightmareCompanionActor* C = Cast<ANightmareCompanionActor>(PossessedTarget.Get()))
@@ -644,6 +671,10 @@ void ANightmareSpectatorPawn::EndPossession()
 	}
 	bPossessingRep = false;
 	bPossessedHoverRep = false;
+	bPossessedSpecialRep = false;
+	LeapChargeRep = 0.0f;
+	LeapCooldownRep = 0.0f;
+	LeapPreviewCmRep = 0.0f;
 	PossessedStacksRep = 0;
 	PossessedHealthRep = 0.0f;
 	PossessedMaxHealthRep = 0.0f;
@@ -686,7 +717,9 @@ void ANightmareSpectatorPawn::TickPossession(float DeltaSeconds)
 		// 2026-12-29); frozen AI seeking never eats on its own.
 		E->TryEatDebuffPickupAtFeet();
 	}
-	const bool bMoving = !Dir.IsNearlyZero();
+	ANightmareEnemyActor* PossessedEnemy = Cast<ANightmareEnemyActor>(Target);
+	const bool bSpecialBusy = PossessedEnemy && PossessedEnemy->IsSpecialBusy();
+	const bool bMoving = !Dir.IsNearlyZero() && !bSpecialBusy;
 	if (bMoving)
 	{
 		const FVector2D Horizontal(Dir.X, Dir.Y);
@@ -718,6 +751,11 @@ void ANightmareSpectatorPawn::TickPossession(float DeltaSeconds)
 			PossessedHealthRep = H->GetCurrentHealth();
 			PossessedMaxHealthRep = H->GetMaxHealth();
 		}
+		bPossessedSpecialRep = E->IsSpecial();
+		LeapChargeRep = E->GetPossessedLeapCharge01();
+		LeapCooldownRep = E->GetLeapCooldown01();
+		LeapPreviewCmRep = E->IsLeapCharging()
+			? E->GetLeapPreviewDistanceCm(ViewRot.Yaw) : 0.0f;
 	}
 	if (ANightmareCompanionActor* C = Cast<ANightmareCompanionActor>(Target))
 	{
@@ -749,6 +787,7 @@ void ANightmareSpectatorPawn::TickPossession(float DeltaSeconds)
 	// possessed enemy lands its normal one-shot attack -- damage,
 	// enemy despawns, observer returns. No click needed.
 	if (Cast<ANightmareEnemyActor>(Target)
+		&& !Cast<ANightmareEnemyActor>(Target)->IsSpecialDragging()
 		&& TryPossessedEnemyAttack(NightmareObserver::PossessedContactRangeCm))
 	{
 		return;
@@ -809,9 +848,17 @@ void ANightmareSpectatorPawn::PossessedAttack()
 {
 	AActor* Target = PossessedTarget.Get();
 	if (!Target) { return; }
-	if (Cast<ANightmareEnemyActor>(Target))
+	if (ANightmareEnemyActor* E = Cast<ANightmareEnemyActor>(Target))
 	{
-		TryPossessedEnemyAttack(300.0f);
+		// Possessed special LMB = tentacle grab-drag; other enemies
+		// keep the one-shot attack. Grab whiff falls back to attack
+		// only inside contact range so a missed grab at 400cm does
+		// not suicide the body.
+		if (!(E->IsSpecial() && E->TryPossessedSpecialGrab()))
+		{
+			TryPossessedEnemyAttack(E->IsSpecial()
+				? NightmareObserver::PossessedContactRangeCm : 300.0f);
+		}
 	}
 	else if (Cast<ANightmareCompanionActor>(Target))
 	{

@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "NightmareEnemySpawner.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 
 #include "NightmareEdgeSpawnLocator.h"
 #include "NightmareEnemyActor.h"
@@ -23,7 +25,7 @@ ANightmareEnemySpawner::ANightmareEnemySpawner()
 	SpawnHeight = 100.0f;
 	MinSpawnInterval = 12.0f;
 	MaxSpawnInterval = 20.0f;
-	MaxAliveEnemies = 4;
+	MaxAliveEnemies = 6;
 	InitialSpawnCount = 3;
 	bSpawningEnabled = true;
 }
@@ -94,6 +96,7 @@ void ANightmareEnemySpawner::ResetSpawnerSession()
 		}
 	}
 	AliveEnemies.Empty();
+	TotalSpawned = 0;
 	EnsureHelpers();
 	if (Scheduler)
 	{
@@ -158,6 +161,23 @@ ANightmareEnemyActor* ANightmareEnemySpawner::SpawnOneEnemyAt(const FVector& Wor
 	Enemy->ApplyStats(Rolled);
 	Enemy->ApplyRolledHealth(EnemyRoller->RollHealth());
 	Enemy->SetLocomotionType(EnemyRoller->RollLocomotionType());
+	// Special infected guarantee (2027-01-01): at least one special
+	// alive at all times -- if none is alive, this spawn IS the
+	// special (no waiting for every 6th); while one lives, spawns
+	// stay normal, so exactly one special at a time. Acceptance
+	// harness stays exempt for deterministic scenarios (it spawns
+	// its own special explicitly).
+	++TotalSpawned;
+	int32 SpecialAliveCount = 0;
+	for (const TObjectPtr<ANightmareEnemyActor>& E : AliveEnemies)
+	{
+		if (E && IsValid(E) && !E->IsDespawned() && E->IsSpecial()) { ++SpecialAliveCount; }
+	}
+	if (ShouldSpawnSpecial(SpecialAliveCount) && !FParse::Param(FCommandLine::Get(), TEXT("NightmareAcceptance")))
+	{
+		Enemy->SetArchetype(ENightmareEnemyArchetype::Special);
+		UE_LOG(LogTemp, Display, TEXT("SPECIAL spawn guaranteed total=%d"), TotalSpawned);
+	}
 	Enemy->SetBehaviorRoller(EnemyRoller);
 	Enemy->RetargetFromRoller(EnemyRoller);
 	AliveEnemies.Add(Enemy);

@@ -67,6 +67,13 @@ public:
 	int32 GetHandPoseForHud(bool bRightHand) const
 	{ return bRightHand ? RightHandPose : LeftHandPose; }
 	float GetChannel01Shown() const { return Channel01Shown; }
+	/** Possessed-special leap HUD (PIE 2027-01-01): charge bar +
+	 * predicted distance while holding Space, cooldown sweep after
+	 * landing -- neither was readable before. */
+	void SetLeapFeedback(bool bSpecial, float Charge01,
+		float Cooldown01, float PreviewDistanceCm);
+	bool IsLeapHudShown() const { return bLeapHudShown; }
+	float GetLeapChargeShown() const { return LeapChargeShown; }
 
 	/** Clamp a projected marker into the viewport edge (pure). */
 	static FVector2D ClampMarkerToEdge(FVector2D Pos, FVector2D Size, float Margin, bool& bOutClamped);
@@ -104,6 +111,14 @@ private:
 	int32 LeftHandPose = 0;
 	int32 RightHandPose = 0;
 	void RefreshSigns();
+	void RefreshLeapHud();
+	UPROPERTY() TObjectPtr<UTextBlock> LeapLabel;
+	UPROPERTY() TObjectPtr<UBorder> LeapBarBack;
+	UPROPERTY() TObjectPtr<UBorder> LeapBarFill;
+	bool bLeapHudShown = false;
+	float LeapChargeShown = 0.0f;
+	float LeapCooldownShown = 0.0f;
+	float LeapPreviewCmShown = 0.0f;
 	bool bGrabAvailableShown = false;
 	bool bPunchAvailableShown = false;
 	bool bPunchActiveShown = false;

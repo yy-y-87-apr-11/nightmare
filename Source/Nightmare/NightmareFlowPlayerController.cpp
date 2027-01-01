@@ -23,6 +23,7 @@
 #include "EngineUtils.h"
 #include "NightmareGameState.h"
 #include "NightmareOnlineSessionSubsystem.h"
+#include "NightmarePerfSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "NightmareMatchComponent.h"
 #include "NightmareStaminaComponent.h"
@@ -310,6 +311,13 @@ void ANightmareFlowPlayerController::ShowFailPopup()
 		}
 		FailPopupWidget->SetTitleText(FText::FromString(Title));
 	}
+	// PERFCAP settlement sample must outlive the 10s auto-return
+	// or the second sample phase measures the main menu instead.
+	if (FPlatformMisc::GetEnvironmentVariable(
+			TEXT("NIGHTMARE_CAPTURE_PERF_SETTLEMENT")) == TEXT("1"))
+	{
+		FailPopupState->SetCountdownDurationSeconds(3600.0f);
+	}
 	FailPopupState->Open();
 	FailPopupWidget->RefreshCountdown(FailPopupState->GetDisplayCountdownSeconds());
 
@@ -320,6 +328,22 @@ void ANightmareFlowPlayerController::ShowFailPopup()
 	FailPopupWidget->SetVisibility(ESlateVisibility::Visible);
 	bFailPopupVisible = true;
 	SetUiInputMode(true);
+
+	// Settlement downscale (local client only): the dimmed
+	// late-phase world behind the panel no longer renders at full
+	// rate. HideFailPopup restores exact values on every exit path
+	// (continue / return to menu / phase sync).
+	if (IsLocalController())
+	{
+		if (UGameInstance* GI = GetGameInstance())
+		{
+			if (UNightmarePerfSubsystem* Perf =
+				GI->GetSubsystem<UNightmarePerfSubsystem>())
+			{
+				Perf->SetSettlementDownscale(true, GetWorld());
+			}
+		}
+	}
 
 	if (APawn* ControlledPawn = GetPawn())
 	{
@@ -339,6 +363,19 @@ void ANightmareFlowPlayerController::ShowWonPopup()
 
 void ANightmareFlowPlayerController::HideFailPopup()
 {
+	// Idempotent: restores settlement-downscale values/components
+	// on every exit path, no-op when settlement was never shown.
+	if (IsLocalController())
+	{
+		if (UGameInstance* GI = GetGameInstance())
+		{
+			if (UNightmarePerfSubsystem* Perf =
+				GI->GetSubsystem<UNightmarePerfSubsystem>())
+			{
+				Perf->SetSettlementDownscale(false, GetWorld());
+			}
+		}
+	}
 	if (FailPopupWidget)
 	{
 		FailPopupWidget->SetVisibility(ESlateVisibility::Collapsed);
@@ -727,6 +764,14 @@ void ANightmareFlowPlayerController::ApplyObserverSignCaptureState(const FString
 		SpectatorHudWidget->SetGrabFeedback(false, 0.0f, 0.0f, false);
 		SpectatorHudWidget->SetPunchFeedback(2, true);
 	}
+	else if (State == TEXT("leap"))
+	{
+		SpectatorHudWidget->SetPossessionState(true,
+			TEXT("敵人 | 體力 350/350 | x0"), true);
+		SpectatorHudWidget->SetLeapFeedback(true, 0.65f, 0.0f, 1275.0f);
+		SpectatorHudWidget->SetGrabFeedback(false, 0.0f, 0.0f, false);
+		SpectatorHudWidget->SetPunchFeedback(0, false);
+	}
 	else if (State == TEXT("active"))
 	{
 		SpectatorHudWidget->SetSignAvailability(false, false);
@@ -793,7 +838,11 @@ void ANightmareFlowPlayerController::RefreshSpectatorHud()
 	// removed as redundant with clock + teammate list (PIE 2026-12-31).
 	SpectatorHudWidget->SetStatusText(FString());
 	// Possession HUD swap (PIE 2026-12-29).
-	if (const ANightmareSpectatorPawn* Spec = Cast<ANightmareSpectatorPawn>(GetPawn()))
+	if (SignCaptureState == TEXT("leap"))
+	{
+		// Capture staging owns the possession banner + leap bar.
+	}
+	else if (const ANightmareSpectatorPawn* Spec = Cast<ANightmareSpectatorPawn>(GetPawn()))
 	{
 		if (Spec->IsPossessingForHud())
 		{
@@ -825,6 +874,9 @@ void ANightmareFlowPlayerController::RefreshSpectatorHud()
 				Spec->GetPunchHitsForHud(), Spec->IsPunchFeedbackActiveForHud());
 			SpectatorHudWidget->SetSignAvailability(
 				Spec->IsGrabAvailableForHud(), Spec->IsPunchAvailableForHud());
+			SpectatorHudWidget->SetLeapFeedback(
+				Spec->IsPossessedSpecialForHud(), Spec->GetLeapChargeForHud(),
+				Spec->GetLeapCooldownForHud(), Spec->GetLeapPreviewCmForHud());
 		}
 	}
 	else if (SpectatorHudWidget->IsPossessionHudShown())

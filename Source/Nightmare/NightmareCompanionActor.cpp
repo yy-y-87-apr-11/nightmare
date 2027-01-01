@@ -166,6 +166,9 @@ void ANightmareCompanionActor::BeginPlay()
 		}
 	}
 	StuckCheckLocation = GetActorLocation();
+	WatchdogAnchor = GetActorLocation();
+	WatchdogTime = 0.0f;
+	WatchdogIntendedTime = 0.0f;
 	UE_LOG(LogTemp, Display,
 		TEXT("COMPANION_AI slot=%d beginPlay loc=%s authority=%d stamina=%.0f/%.0f"),
 		SlotIndex, *GetActorLocation().ToCompactString(), HasAuthority() ? 1 : 0,
@@ -705,17 +708,52 @@ bool ANightmareCompanionActor::ShouldStuckRecover(int32 ConsecutiveStuck, float 
 	return ConsecutiveStuck >= 3;
 }
 
+bool ANightmareCompanionActor::ShouldWatchdogRecover(float NetDisplacement,
+	float IntendedTravelSeconds, float WindowSeconds)
+{
+	// Must have meant to travel for most of the window: a companion
+	// legitimately holding a formation point / arrived target has a
+	// near target and never accumulates intended time.
+	if (IntendedTravelSeconds < 4.0f)
+	{
+		return false;
+	}
+	// 6s ending within 200cm of the anchor is wedged/oscillating
+	// (travel speed is 500-620cm/s). A slower slide that still ends
+	// within 350cm after a full 12s is the same wedge escaping the
+	// 6s endpoint check by detouring out and back.
+	if (WindowSeconds >= 12.0f)
+	{
+		return NetDisplacement < 350.0f;
+	}
+	return WindowSeconds >= 6.0f && NetDisplacement < 200.0f;
+}
+
+bool ANightmareCompanionActor::IsPickupHeightReachable(float CompanionZ, float PickupZ)
+{
+	// Capsule centre sits ~88cm over the floor and pickups rest on
+	// it, so same-floor delta is ~90cm; one storey is ~460cm.
+	return FMath::Abs(PickupZ - CompanionZ) <= 220.0f;
+}
+
 void ANightmareCompanionActor::RecoverToTeam(const TCHAR* Reason)
 {
 	namespace Layout = NightmareSceneLayout;
 	const FVector From = GetActorLocation();
-	FVector Destination = Layout::PlayerSpawn;
+	// Anchor on the team, then try formation + ring candidates and
+	// take the first with a free capsule. The old single formation
+	// point could itself be inside a House wall/table (leader
+	// indoors), so recovery teleported the companion back into the
+	// wedge and the watchdog looped on the same spot.
+	FVector Anchor = Layout::PlayerSpawn;
+	float AnchorYaw = 0.0f;
+	AActor* AnchorActor = nullptr;
 	if (APawn* LeaderPawn = ResolveLeader();
 		LeaderPawn && !IsOutsidePlayBounds(LeaderPawn->GetActorLocation()))
 	{
-		Destination = LeaderPawn->GetActorLocation()
-			+ FRotator(0.0f, LeaderPawn->GetActorRotation().Yaw, 0.0f)
-				.RotateVector(FormationOffsetForSlot(SlotIndex));
+		Anchor = LeaderPawn->GetActorLocation();
+		AnchorYaw = LeaderPawn->GetActorRotation().Yaw;
+		AnchorActor = LeaderPawn;
 	}
 	else if (GetWorld())
 	{
@@ -726,29 +764,75 @@ void ANightmareCompanionActor::RecoverToTeam(const TCHAR* Reason)
 			if (*It != this && !It->IsGameplayFrozen()
 				&& It->GetActorLocation().Z < Layout::GroundZ + 350.0f)
 			{
-				Destination = It->GetActorLocation()
-					+ FormationOffsetForSlot(SlotIndex);
+				Anchor = It->GetActorLocation();
+				AnchorActor = *It;
 				break;
 			}
 		}
 	}
-	Destination = ClampToPlayBounds(Destination, 180.0f);
-	if (UWorld* World = GetWorld())
+	TArray<FVector> Candidates;
+	Candidates.Add(Anchor + FRotator(0.0f, AnchorYaw, 0.0f)
+		.RotateVector(FormationOffsetForSlot(SlotIndex)));
+	for (float RingRadius : {220.0f, 380.0f})
 	{
-		FHitResult Hit;
-		FCollisionQueryParams Params(SCENE_QUERY_STAT(NightmareCompanionStuckRecovery), false, this);
-		if (World->LineTraceSingleByChannel(Hit,
-			Destination + FVector(0, 0, 600.0f),
-			Destination - FVector(0, 0, 1200.0f), ECC_WorldStatic, Params))
+		for (int32 Step = 0; Step < 8; ++Step)
 		{
-			const float HalfHeight = GetCapsuleComponent()
-				? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
-			Destination.Z = Hit.ImpactPoint.Z + HalfHeight + 2.0f;
+			const float Angle = Step * PI / 4.0f;
+			Candidates.Add(Anchor + FVector(
+				FMath::Cos(Angle) * RingRadius,
+				FMath::Sin(Angle) * RingRadius, 0.0f));
 		}
-		else
+	}
+	Candidates.Add(Anchor);
+	Candidates.Add(Layout::PlayerSpawn);
+
+	const float HalfHeight = GetCapsuleComponent()
+		? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.0f;
+	const float Radius = GetCapsuleComponent()
+		? GetCapsuleComponent()->GetScaledCapsuleRadius() : 34.0f;
+	FVector Destination = Layout::PlayerSpawn;
+	bool bFoundFree = false;
+	for (FVector Candidate : Candidates)
+	{
+		Candidate = ClampToPlayBounds(Candidate, 180.0f);
+		// Ground-snap from near the anchor's own height, not +600:
+		// with the leader indoors the old trace hit the House roof
+		// and dropped the companion on top of the building.
+		Candidate.Z = Anchor.Z;
+		if (UWorld* World = GetWorld())
 		{
-			Destination.Z = Layout::GroundZ + 90.0f;
+			FHitResult Hit;
+			FCollisionQueryParams Params(
+				SCENE_QUERY_STAT(NightmareCompanionStuckRecovery), false, this);
+			if (AnchorActor)
+			{
+				Params.AddIgnoredActor(AnchorActor);
+			}
+			if (World->LineTraceSingleByChannel(Hit,
+				Candidate + FVector(0, 0, 250.0f),
+				Candidate - FVector(0, 0, 700.0f), ECC_WorldStatic, Params))
+			{
+				Candidate.Z = Hit.ImpactPoint.Z + HalfHeight + 2.0f;
+			}
+			else
+			{
+				Candidate.Z = Layout::GroundZ + HalfHeight + 2.0f;
+			}
+			if (World->OverlapBlockingTestByChannel(Candidate,
+				FQuat::Identity, ECC_Pawn,
+				FCollisionShape::MakeCapsule(Radius, HalfHeight), Params))
+			{
+				continue; // wall / table / another body in the capsule
+			}
 		}
+		Destination = Candidate;
+		bFoundFree = true;
+		break;
+	}
+	if (!bFoundFree)
+	{
+		Destination = ClampToPlayBounds(Anchor, 180.0f);
+		Destination.Z = Anchor.Z;
 	}
 	if (UCharacterMovementComponent* Move = GetCharacterMovement())
 	{
@@ -760,9 +844,15 @@ void ANightmareCompanionActor::RecoverToTeam(const TCHAR* Reason)
 	ConsecutiveStuckCount = 0;
 	SeekStuckCount = 0;
 	bHasWanderTarget = false;
+	StuckCheckLocation = Destination;
+	StuckCheckTime = 0.0f;
+	WatchdogAnchor = Destination;
+	WatchdogTime = 0.0f;
+	WatchdogIntendedTime = 0.0f;
 	UE_LOG(LogTemp, Warning,
-		TEXT("COMPANION_RECOVERY slot=%d stuck-escalation reason=%s from=%s to=%s"),
-		SlotIndex, Reason, *From.ToCompactString(), *Destination.ToCompactString());
+		TEXT("COMPANION_RECOVERY slot=%d stuck-escalation reason=%s from=%s to=%s free=%d"),
+		SlotIndex, Reason, *From.ToCompactString(), *Destination.ToCompactString(),
+		bFoundFree ? 1 : 0);
 }
 
 ENightmareCompanionBehavior ANightmareCompanionActor::DecideBehavior(
@@ -909,6 +999,10 @@ void ANightmareCompanionActor::TryCollectNearbyPickups()
 		{
 			continue;
 		}
+		if (!IsPickupHeightReachable(GetActorLocation().Z, Pickup->GetActorLocation().Z))
+		{
+			continue; // through-floor collect from the storey below
+		}
 		const float Dist2D = FVector::Dist2D(GetActorLocation(), Pickup->GetActorLocation());
 		const ENightmareItemEffectType Type = Pickup->GetItemDef().EffectType;
 		if (Pickup->GetItemDef().InteractMode == ENightmareItemInteractMode::TouchInstant)
@@ -978,6 +1072,10 @@ ANightmarePickupActor* ANightmareCompanionActor::FindSeekPickup(
 		if (BlacklistedPickup.Get() == Pickup && Now < BlacklistUntilTime)
 		{
 			continue; // proved unreachable (stuck twice); try another
+		}
+		if (!IsPickupHeightReachable(GetActorLocation().Z, Pickup->GetActorLocation().Z))
+		{
+			continue; // a floor above/below: no stairs route, wedges indoors
 		}
 		const float Dist = FVector::Dist2D(GetActorLocation(), Pickup->GetActorLocation());
 		// No living leader (observer phase): no leader penalty applied
@@ -1153,6 +1251,12 @@ void ANightmareCompanionActor::Tick(float DeltaSeconds)
 				SlotIndex, bGameplayFrozen ? 1 : 0, bHumanControlled ? 1 : 0,
 				HasAuthority() ? 1 : 0);
 		}
+		// Frozen/possessed/human time is not AI wedging: keep the
+		// watchdog anchor fresh so release does not instantly
+		// recover a companion that was held in place on purpose.
+		WatchdogAnchor = GetActorLocation();
+		WatchdogTime = 0.0f;
+		WatchdogIntendedTime = 0.0f;
 		return; // Host simulates companion AI; clients replicate movement/anim.
 	}
 	bLoggedInactive = false;
@@ -1302,6 +1406,12 @@ void ANightmareCompanionActor::Tick(float DeltaSeconds)
 	// barely displaced, sidestep on a detour; a seek pickup that
 	// blocks us twice is blacklisted so another item is chosen.
 	const float DistToTarget = FVector::Dist2D(GetActorLocation(), MoveTarget);
+	WatchdogTime += DeltaSeconds;
+	if (DistToTarget > 150.0f
+		|| FMath::Abs(MoveTarget.Z - GetActorLocation().Z) > 180.0f)
+	{
+		WatchdogIntendedTime += DeltaSeconds;
+	}
 	StuckCheckTime += DeltaSeconds;
 	if (StuckCheckTime >= 0.75f)
 	{
@@ -1363,24 +1473,36 @@ void ANightmareCompanionActor::Tick(float DeltaSeconds)
 		}
 		StuckCheckLocation = GetActorLocation();
 		StuckCheckTime = 0.0f;
-		// Watchdog: 6s with <150cm net displacement while the
-		// leader is far away = wedged indoors (oscillating detours
-		// defeat the per-window moved check). Escalate to team.
-		WatchdogTime += 0.75f;
+		// Watchdog: intended travel with ~no net displacement =
+		// wedged indoors (oscillating detours defeat the per-window
+		// moved check). No leader-distance / Attack gates: those
+		// excluded exactly the House case (player indoors nearby,
+		// companion in Attack kite, or player dead so LeaderDist=0).
 		if (WatchdogTime >= 6.0f)
 		{
 			const float Net = FVector::Dist2D(GetActorLocation(), WatchdogAnchor);
-			if (Net < 150.0f && LeaderDist > 600.0f
-				&& Behavior != ENightmareCompanionBehavior::Attack)
+			if (ShouldWatchdogRecover(Net, WatchdogIntendedTime, WatchdogTime))
 			{
 				UE_LOG(LogTemp, Warning,
-					TEXT("COMPANION_AI slot=%d WATCHDOG net=%.0f leaderDist=%.0f loc=%s"),
-					SlotIndex, Net, LeaderDist, *GetActorLocation().ToCompactString());
+					TEXT("COMPANION_AI slot=%d WATCHDOG behavior=%s net=%.0f intended=%.1fs window=%.1fs targetDist=%.0f leaderDist=%.0f loc=%s"),
+					SlotIndex, BehaviorName(Behavior), Net,
+					WatchdogIntendedTime, WatchdogTime, DistToTarget,
+					LeaderDist, *GetActorLocation().ToCompactString());
 				RecoverToTeam(TEXT("watchdog-indoor"));
 				return;
 			}
-			WatchdogAnchor = GetActorLocation();
-			WatchdogTime = 0.0f;
+			if (WatchdogTime < 12.0f && Net < 350.0f
+				&& WatchdogIntendedTime >= 4.0f)
+			{
+				// Slow slide / out-and-back detour: keep the anchor
+				// and let the 12s endpoint check decide.
+			}
+			else
+			{
+				WatchdogAnchor = GetActorLocation();
+				WatchdogTime = 0.0f;
+				WatchdogIntendedTime = 0.0f;
+			}
 		}
 	}
 	const bool bOnDetour = DetourTimeRemaining > 0.0f;

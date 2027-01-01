@@ -57,6 +57,15 @@ $VariantArgs = @{
     "low116nopost"   = @("-NightmarePerf=low", "-ExecCmds=r.PostProcessing.DisableMaterials 1, r.BloomQuality 0")
     "low116notrans"  = @("-NightmarePerf=low", "-ExecCmds=ShowFlag.Translucency 0")
     "low116alloff"   = @("-NightmarePerf=low", "-ExecCmds=r.VolumetricFog 0, sg.ShadowQuality 0, r.PostProcessing.DisableMaterials 1, r.BloomQuality 0, ShowFlag.Translucency 0")
+    # 2027-01-01 settlement downscale A/B (run with -PerfElapsed 292
+    # -ScreenPct 116): real settlement popup over the late world.
+    # settlementoff = panel shown, downscale disabled (baseline,
+    # uncapped); settlementuncap = downscale on, MaxFPS re-uncapped
+    # (raw frame cost); settlement = downscale on as shipped
+    # (t.MaxFPS 30 pacing, avgMs floors at ~33.3 by design).
+    "settlementoff"   = @("-NightmarePerf=low")
+    "settlementuncap" = @("-NightmarePerf=low")
+    "settlement"      = @("-NightmarePerf=low")
 }
 
 foreach ($Variant in $Variants) {
@@ -70,6 +79,9 @@ foreach ($Variant in $Variants) {
     $env:NIGHTMARE_CAPTURE_PERF_ELAPSED = "$PerfElapsed"
     $env:NIGHTMARE_CAPTURE_SCREEN_PCT = "$ScreenPct"
     $env:NIGHTMARE_CAPTURE_PERF_PAN = if ($PerfPan) { "1" } else { "0" }
+    $env:NIGHTMARE_CAPTURE_PERF_SETTLEMENT = if ($Variant -like "settlement*") { "1" } else { "0" }
+    $env:NIGHTMARE_DISABLE_SETTLEMENT_DOWNSCALE = if ($Variant -eq "settlementoff") { "1" } else { "0" }
+    $env:NIGHTMARE_CAPTURE_PERF_SETTLEMENT_UNCAP = if ($Variant -eq "settlementuncap") { "1" } else { "0" }
     $env:NIGHTMARE_CAPTURE_DELAY = "$Delay"
     $env:NIGHTMARE_CAPTURE_PATH = $ShotPath
     $env:NIGHTMARE_CAPTURE_LOC = "0,-950,190"
@@ -91,7 +103,7 @@ foreach ($Variant in $Variants) {
         continue
     }
     if (Test-Path $LogPath) {
-        Select-String -Path $LogPath -Pattern "PERFCAP|PERFPRESET|LOADINGGATE" |
+        Select-String -Path $LogPath -Pattern "PERFCAP|PERFPRESET|LOADINGGATE|SETTLEMENTPERF" |
             ForEach-Object { Write-Host "PERFAB[$Variant] $($_.Line)" }
     } else {
         Write-Host "PERFAB variant=$Variant NO LOG"

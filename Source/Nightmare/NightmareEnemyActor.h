@@ -34,6 +34,7 @@ public:
 	ANightmareEnemyActor();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -79,7 +80,8 @@ public:
 	 * Returns false if already despawned or Stamina is null (enemy stays).
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
-	bool TryAttackPlayer(UNightmareStaminaComponent* Stamina, ACharacter* KnockbackCharacter);
+	bool TryAttackPlayer(UNightmareStaminaComponent* Stamina, ACharacter* KnockbackCharacter,
+		float DamageMultiplier = 1.0f);
 
 	/** P19: projectile overlap entry — ApplyDamage then Despawn when health <= 0. */
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
@@ -113,6 +115,72 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Nightmare|Enemy")
 	void SetLocomotionType(ENightmareEnemyLocomotionType InType);
+	void SetArchetype(ENightmareEnemyArchetype InType);
+	ENightmareEnemyArchetype GetArchetype() const { return Archetype; }
+	bool IsSpecial() const { return Archetype == ENightmareEnemyArchetype::Special; }
+	// Special infected (2027-01-01): far leap-suicide, near tentacle drag.
+	enum class ESpecialAction : uint8 { Chase, Leap, Grab };
+	static ESpecialAction ChooseSpecialAction(float DistanceCm, bool bLeapReady, bool bGrabReady);
+	static float SpecialDragRemaining(float Elapsed, float StruggleInputs);
+	// Tentacle length is a two-sided constraint: pull in beyond it,
+	// push back inside it. One-sided pulling let a victim who walked
+	// toward the special reach its capsule, where character step-up /
+	// depenetration stacked them on its head (PIE 2027-01-01).
+	static constexpr float SpecialDragDistanceCm = 320.0f;
+	static FVector ComputeSpecialDragVictimTarget(const FVector& EnemyLocation,
+		const FVector& VictimLocation, const FVector& FallbackDragDirection);
+	// Chase/contact have NO min-distance floor and no position
+	// refresh: the special is an anchored solid body (blocks
+	// Pawn, never simulates, like the outhouse), so contact is
+	// ordinary collision. The old 320cm floor refreshed the
+	// enemy backwards through the fence when walked at
+	// (PIE 2027-01-01). 320cm remains only as tentacle length
+	// during the drag itself.
+	// Leap-suicide hits harder than a plain touch: no melee means
+	// the landing is the special's one committed strike, so it
+	// pays 1.5x for the feedback (user 2027-01-01).
+	static constexpr float SpecialLeapDamageMultiplier = 1.5f;
+	static float ComputeSpecialLeapDamage(float BaseAttack)
+	{ return BaseAttack * SpecialLeapDamageMultiplier; }
+	bool IsSpecialDragging() const { return SpecialState == ESpecialState::Dragging; }
+	AActor* GetDragVictim() const { return DragVictim; }
+	bool IsSpecialLeaping() const { return SpecialState == ESpecialState::Leaping || SpecialState == ESpecialState::LeapWindup; }
+	void RegisterStruggle(AActor* Victim);
+	// Acceptance/capture staging.
+	void ForceSpecialGrabForTest(AActor* Victim);
+	void ForceSpecialLeapForTest(const FVector& TargetLocation);
+	// Possessed special (2027-01-01): hold Space to charge a leap
+	// (1.2s full = auto-launch, release early = shorter), LMB
+	// tentacle-grabs and drags. Distance is charge-scaled.
+	static constexpr float PossessedLeapChargeMaxSeconds = 1.2f;
+	static constexpr float PossessedLeapMinDistanceCm = 300.0f;
+	static constexpr float PossessedLeapMaxDistanceCm = 1800.0f;
+	static float PossessedLeapDistanceForCharge(float Charge01);
+	bool BeginPossessedLeapCharge(float ViewYawDegrees);
+	bool ReleasePossessedLeapCharge(float ViewYawDegrees);
+	void CancelPossessedLeapCharge();
+	bool TryPossessedSpecialGrab();
+	bool IsSpecialBusy() const { return SpecialState != ESpecialState::None && SpecialState != ESpecialState::Dragging; }
+	float GetPossessedLeapCharge01() const;
+	// Special tuning (PIE 2027-01-01: 150hp/slow died before the
+	// observer ever got to possess-and-grab): 350hp = 7 single
+	// shots, speed floor near player 600 so it can actually hunt.
+	static constexpr float SpecialMaxHealth = 350.0f;
+	static constexpr float SpecialMinMoveSpeed = 480.0f;
+	static constexpr float SpecialLeapCooldownSeconds = 5.0f;
+	bool IsLeapCharging() const { return bPossessedLeapCharge; }
+	float GetLeapCooldownRemaining() const { return LeapCooldown; }
+	float GetLeapCooldown01() const
+	{ return FMath::Clamp(LeapCooldown / SpecialLeapCooldownSeconds, 0.0f, 1.0f); }
+	/** Predicted (sanitized) landing for current charge + yaw. */
+	FVector GetLeapLandingPreview(float ViewYawDegrees) const;
+	float GetLeapPreviewDistanceCm(float ViewYawDegrees) const;
+	/** Clamp a landing inside the play rect with fence margin (pure). */
+	static FVector ClampLeapLandingToPlayArea(const FVector& Landing);
+	/** Stuck escalation (pure): intended travel, ~no net movement. */
+	static bool ShouldRecoverFromStuck(float NetDisplacementCm,
+		float IntendedSeconds, float WindowSeconds);
+	int32 GetStuckRecoveries() const { return StuckRecoveries; }
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Enemy")
 	ENightmareEnemyLocomotionType GetLocomotionType() const { return LocomotionType; }
@@ -263,6 +331,7 @@ protected:
 	// and touch never do.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<UCapsuleComponent> HoverHitCapsule;
+	TObjectPtr<UStaticMeshComponent> TentacleMesh;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components")
 	TObjectPtr<UNightmareEnemyHealthComponent> EnemyHealth;
@@ -294,6 +363,45 @@ protected:
 	// joining players. OnRep re-runs the visual refresh.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_LocomotionType, Category = "Nightmare|Enemy")
 	ENightmareEnemyLocomotionType LocomotionType;
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_Archetype, Category = "Nightmare|Enemy")
+	ENightmareEnemyArchetype Archetype = ENightmareEnemyArchetype::Basic;
+	enum class ESpecialState : uint8 { None, LeapWindup, Leaping, LeapRecovery, Dragging, Staggered };
+	ESpecialState SpecialState = ESpecialState::None;
+	float SpecialStateTime = 0.0f;
+	float LeapCooldown = 0.0f;
+	float GrabCooldown = 0.0f;
+	float DragElapsed = 0.0f;
+	float DragStruggleInputs = 0.0f;
+	FVector LeapStart = FVector::ZeroVector;
+	FVector LeapTarget = FVector::ZeroVector;
+	FVector DragDirection = FVector::ForwardVector;
+	float LeapWindupDuration = 0.6f;
+	float LeapDuration = 0.7f;
+	bool bPossessedLeapCharge = false;
+	float PossessedLeapYaw = 0.0f;
+	void LaunchSpecialLeap();
+	UPROPERTY(ReplicatedUsing = OnRep_DragVictim)
+	TObjectPtr<AActor> DragVictim;
+	// Victim whose capsule currently ignores this enemy (and vice
+	// versa) for movement. Tracked separately from DragVictim so the
+	// ignore can be undone on release / despawn / replication change
+	// even after DragVictim itself has been cleared.
+	TWeakObjectPtr<AActor> DragCollisionVictim;
+	UFUNCTION()
+	void OnRep_DragVictim();
+	void SetDragCollisionIgnore(AActor* Victim, bool bIgnore);
+	void RefreshDragCollisionIgnore();
+	void EnforceSpecialDragSeparation();
+	void RefreshBodyCollisionForArchetype();
+	bool IsSpecialHeldByContact() const;
+	void TickSpecial(float DeltaSeconds);
+	bool IsLandingFree(const FVector& Candidate) const;
+	FVector SanitizeLeapLanding(const FVector& Desired) const;
+	void UpdateLandingMarker();
+	bool RecoverFromStuck(const TCHAR* Reason);
+	void ReleaseDrag(bool bInterrupted);
+	void UpdateTentacleVisual();
+	AActor* FindNearestSurvivor(float& OutDistance) const;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Nightmare|Enemy")
 	FVector ChaseTargetLocation;
@@ -362,6 +470,15 @@ protected:
 
 	// Walk unstuck state (host only, not replicated; movement replicates).
 	float StuckAccumSeconds = 0.0f;
+	// Net-displacement watchdog: sidestep bursts alone left piles
+	// wedged on fences/boundary (PIE 2027-01-01); escalate to a
+	// teleport back inside the play area.
+	FVector StuckWatchAnchor = FVector::ZeroVector;
+	float StuckWatchTime = 0.0f;
+	float StuckWatchIntended = 0.0f;
+	bool bStuckWatchInit = false;
+	int32 StuckRecoveries = 0;
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> LandingMarkerMesh;
 	float UnstuckBurstRemaining = 0.0f;
 	float UnstuckCooldownRemaining = 0.0f;
 	float UnstuckSideSign = 1.0f;
@@ -378,6 +495,8 @@ protected:
 
 	UFUNCTION()
 	void OnRep_LocomotionType();
+	UFUNCTION()
+	void OnRep_Archetype();
 	UFUNCTION()
 	void OnRep_Stats();
 	UFUNCTION()

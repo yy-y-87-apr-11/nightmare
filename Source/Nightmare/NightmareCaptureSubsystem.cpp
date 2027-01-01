@@ -9,6 +9,7 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Kismet/KismetRenderingLibrary.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Components/StaticMeshComponent.h"
@@ -35,6 +36,7 @@
 #include "Misc/FileHelper.h"
 #include "NightmareFlowGameMode.h"
 #include "NightmareFlowPlayerController.h"
+#include "NightmarePerfSubsystem.h"
 #include "NightmareFailPopupWidget.h"
 #include "NightmareMultiplayerMenuWidget.h"
 #include "NightmarePauseMenuWidget.h"
@@ -253,6 +255,7 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	bPunchFeedbackShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PUNCH_FEEDBACK")) == TEXT("1");
 	bDeathFallShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_DEATHFALL")) == TEXT("1");
 	bGrenadeShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_GRENADE")) == TEXT("1");
+	bSpecialShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_SPECIAL")) == TEXT("1");
 	if (bPunchFeedbackShot) { bSpectatorShot = true; }
 	if (bPossessShot) { bSpectatorShot = true; }
 	if (bSpectatorShot) { bHudShot = true; }
@@ -265,6 +268,7 @@ void UNightmareCaptureSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	bDispersed = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_DISPERSED")) == TEXT("1");
 	bStrafeShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_STRAFE")) == TEXT("1");
 	bPerfShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PERF")) == TEXT("1");
+	bPerfSettlement = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_PERF_SETTLEMENT")) == TEXT("1");
 	bCrateShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_CRATES")) == TEXT("1");
 	bCoffinBreakShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_COFFIN_BREAK")) == TEXT("1");
 	bFurnitureBreakShot = FPlatformMisc::GetEnvironmentVariable(TEXT("NIGHTMARE_CAPTURE_FURNITURE_BREAK")) == TEXT("1");
@@ -499,6 +503,77 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 			Hover && Hover->IsHoverHitCapsuleEnabled() ? 1 : 0,
 			ANightmareEnemyActor::IsPickupEatHeightCompatible(260.0f, 190.0f) ? 1 : 0,
 			ANightmareEnemyActor::IsPickupEatHeightCompatible(210.0f, 190.0f) ? 1 : 0);
+	}
+
+	if (bSpecialShot && GetWorld())
+	{
+		UWorld* World = GetWorld();
+		ANightmareFlowGameMode* FlowGM = Cast<ANightmareFlowGameMode>(World->GetAuthGameMode());
+		APlayerController* PC = World->GetFirstPlayerController();
+		auto ShotPath = [this](const TCHAR* Suffix)
+		{
+			FString Path = CapturePath;
+			if (Path.EndsWith(TEXT(".png"))) { Path.LeftChopInline(4); }
+			return Path + Suffix + TEXT(".png");
+		};
+		if (SpecialStage == 0 && Elapsed >= 1.0f && FlowGM && PC)
+		{
+			FlowGM->SetCompanionCount(0);
+			FlowGM->StartGameplay(PC);
+			SpecialStage = 1; SpecialStageAt = Elapsed; return;
+		}
+		if (SpecialStage == 1 && Elapsed >= SpecialStageAt + 5.2f)
+		{
+			ANightmareDevCharacter* Player = PC ? Cast<ANightmareDevCharacter>(PC->GetPawn()) : nullptr;
+			if (Player) { Player->SetActorLocation(FVector(0.0f, -1500.0f, 220.0f)); }
+			for (TActorIterator<ANightmareEnemyActor> It(World); It; ++It) { It->SetGameplayFrozen(true); It->SetActorHiddenInGame(true); }
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			ANightmareEnemyActor* Basic = World->SpawnActor<ANightmareEnemyActor>(
+				ANightmareEnemyActor::StaticClass(), FVector(-350.0f,-1050.0f,220.0f), FRotator(0,-90,0), Params);
+			if (Basic) { Basic->SetArchetype(ENightmareEnemyArchetype::Basic); Basic->SetLocomotionType(ENightmareEnemyLocomotionType::Walk); Basic->SetGameplayFrozen(true); }
+			ANightmareEnemyActor* Special = World->SpawnActor<ANightmareEnemyActor>(
+				ANightmareEnemyActor::StaticClass(), FVector(300.0f,-1180.0f,220.0f), FRotator(0,-90,0), Params);
+			if (Special && Player)
+			{
+				Special->SetArchetype(ENightmareEnemyArchetype::Special);
+				Special->ForceSpecialGrabForTest(Player);
+				Special->Tick(0.1f);
+			}
+			if (PC) { PC->SetControlRotation(FRotator(-8.0f, 90.0f, 0.0f)); }
+			UE_LOG(LogNightmareCapture, Display, TEXT("SPECIALCAP drag basic=%d special=%d"),
+				Basic?1:0, Special && Special->IsSpecialDragging()?1:0);
+			SpecialStage = 2; SpecialStageAt = Elapsed; return;
+		}
+		if (SpecialStage == 2 && Elapsed >= SpecialStageAt + 1.2f)
+		{
+			FScreenshotRequest::RequestScreenshot(ShotPath(TEXT("_1_drag")), true, false);
+			SpecialStage = 3; SpecialStageAt = Elapsed; return;
+		}
+		if (SpecialStage == 3 && Elapsed >= SpecialStageAt + 0.8f)
+		{
+			for (TActorIterator<ANightmareEnemyActor> It(World); It; ++It)
+			{
+				if (It->IsSpecial())
+				{
+					It->SetActorLocation(FVector(200.0f,-750.0f,400.0f));
+					It->SetActorRotation(FRotator(-25.0f,-90.0f,0.0f));
+				}
+			}
+			UE_LOG(LogNightmareCapture, Display, TEXT("SPECIALCAP leap pose"));
+			SpecialStage = 4; SpecialStageAt = Elapsed; return;
+		}
+		if (SpecialStage == 4 && Elapsed >= SpecialStageAt + 0.8f)
+		{
+			FScreenshotRequest::RequestScreenshot(ShotPath(TEXT("_2_leap")), true, false);
+			SpecialStage = 5; SpecialStageAt = Elapsed; return;
+		}
+		if (SpecialStage == 5 && Elapsed >= SpecialStageAt + 0.8f)
+		{
+			bCaptured = true;
+			UKismetSystemLibrary::QuitGame(World, nullptr, EQuitPreference::Quit, false);
+			return;
+		}
 	}
 	if (bGrenadeShot && GetWorld())
 	{
@@ -1931,6 +2006,14 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 			// is overwritten by the perf preset at startup.
 			// NIGHTMARE_CAPTURE_SCREEN_PCT applies after the
 			// preset (116 => ~1030x580, fullscreen pixel count).
+			// Preset render scale before the proxy override, for
+			// the settlement proxy ratio below.
+			float PresetScreenPct = 100.0f;
+			if (IConsoleVariable* SP = IConsoleManager::Get()
+					.FindConsoleVariable(TEXT("r.ScreenPercentage")))
+			{
+				PresetScreenPct = SP->GetFloat();
+			}
 			const float ScreenPct = FCString::Atof(
 				*FPlatformMisc::GetEnvironmentVariable(
 					TEXT("NIGHTMARE_CAPTURE_SCREEN_PCT")));
@@ -1946,6 +2029,66 @@ void UNightmareCaptureSubsystem::Tick(float DeltaTime)
 			if (GEngine)
 			{
 				GEngine->Exec(ShotWorld, TEXT("t.MaxFPS 0"));
+			}
+			if (bPerfSettlement)
+			{
+				// Real settlement popup over the late-phase world:
+				// ShowFailPopup applies the client downscale (or
+				// not, under the A/B baseline env). Countdown is
+				// extended by the PC under this env so sampling
+				// outlives the 10s auto-return.
+				if (ANightmareFlowPlayerController* FlowPC =
+						Cast<ANightmareFlowPlayerController>(PC))
+				{
+					FlowPC->ShowFailPopup();
+				}
+				const bool bDownscaleDisabled =
+					FPlatformMisc::GetEnvironmentVariable(
+						TEXT("NIGHTMARE_DISABLE_SETTLEMENT_DOWNSCALE"))
+					== TEXT("1");
+				// Proxy pixel correction: the downscale clamps
+				// r.ScreenPercentage to an absolute cap (30), but
+				// on the 888x500-capped viewport that is fewer
+				// pixels than real fullscreen 30% and would
+				// overstate the gain. Scale the fullscreen-
+				// equivalent proxy (116) by the same ratio the
+				// downscale applies to the preset (30/60 on Low).
+				if (!bDownscaleDisabled && ScreenPct > 0.0f
+					&& PresetScreenPct > 0.0f && GEngine)
+				{
+					float SettlementCap = 30.0f;
+					for (const TPair<FString, FString>& Pair :
+						UNightmarePerfSubsystem::GetSettlementValues())
+					{
+						if (Pair.Key == TEXT("r.ScreenPercentage"))
+						{
+							SettlementCap = FCString::Atof(*Pair.Value);
+						}
+					}
+					const float Ratio = FMath::Min(1.0f,
+						SettlementCap / PresetScreenPct);
+					GEngine->Exec(ShotWorld, *FString::Printf(
+						TEXT("r.ScreenPercentage %f"),
+						ScreenPct * Ratio));
+					UE_LOG(LogNightmareCapture, Display,
+						TEXT("PERFCAP settlementScreenPctProxy=%.1f "
+							"(fullscreen-equiv %.0f x ratio %.3f)"),
+						ScreenPct * Ratio, ScreenPct, Ratio);
+				}
+				// Raw-cost read: re-uncap after the downscale set
+				// t.MaxFPS 30, so avgMs is frame cost, not the
+				// 33.3ms pacing floor. Without this env the sample
+				// is the real capped pacing.
+				const bool bUncap = FPlatformMisc::GetEnvironmentVariable(
+					TEXT("NIGHTMARE_CAPTURE_PERF_SETTLEMENT_UNCAP"))
+					== TEXT("1");
+				if (bUncap && GEngine)
+				{
+					GEngine->Exec(ShotWorld, TEXT("t.MaxFPS 0"));
+				}
+				UE_LOG(LogNightmareCapture, Display,
+					TEXT("PERFCAP settlement=1 downscaleDisabled=%d uncap=%d"),
+					bDownscaleDisabled ? 1 : 0, bUncap ? 1 : 0);
 			}
 			bPerfPan = FPlatformMisc::GetEnvironmentVariable(
 				TEXT("NIGHTMARE_CAPTURE_PERF_PAN")) == TEXT("1");

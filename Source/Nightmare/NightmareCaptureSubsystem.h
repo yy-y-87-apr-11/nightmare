@@ -93,6 +93,9 @@ private:
 	// NIGHTMARE_CAPTURE_GRENADE=1: _1_hud (stock 2) then throw at an
 	// enemy cluster, _2_blast at fuse detonation (stock 1).
 	bool bGrenadeShot = false;
+	bool bSpecialShot = false;
+	int32 SpecialStage = 0;
+	float SpecialStageAt = 0.0f;
 	int32 GrenadeStage = 0;
 	float GrenadeStageAt = 0.0f;
 	int32 PunchCaptureStage = 0;
@@ -165,6 +168,13 @@ private:
 	float PerfPhaseStart = 0.0f;
 	float PerfPinElapsed = 0.0f; // >0: hold round clock (late sim)
 	bool bPerfPan = false; // NIGHTMARE_CAPTURE_PERF_PAN: moving camera
+	// NIGHTMARE_CAPTURE_PERF_SETTLEMENT: show the real settlement
+	// popup over the late-phase world before sampling, so PERFCAP
+	// measures settlement load (downscale on, or off via
+	// NIGHTMARE_DISABLE_SETTLEMENT_DOWNSCALE=1 baseline;
+	// NIGHTMARE_CAPTURE_PERF_SETTLEMENT_UNCAP=1 re-uncaps MaxFPS
+	// after the downscale to read raw frame cost under the 30 cap).
+	bool bPerfSettlement = false;
 	TArray<float> PerfSamplesMs;
 	float HudShotAt = 0.0f;
 	bool bAnimRowSpawned = false;

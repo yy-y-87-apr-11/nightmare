@@ -211,6 +211,19 @@ public:
 	/** Stuck escalation (pure): repeated stuck, or stuck high above
 	 * ground (roof / building interior), teleports back to the team. */
 	static bool ShouldStuckRecover(int32 ConsecutiveStuck, float HeightAboveGround);
+	/** Net-displacement watchdog (pure): intended to travel for most
+	 * of the window yet ended near the anchor. Deliberately takes no
+	 * leader-distance or behaviour input: the old gates (leader far,
+	 * not Attack) meant a companion wedged in the House while the
+	 * player was also indoors, shooting, or dead/spectating
+	 * (LeaderDist reads 0 with no living leader) never recovered. */
+	static bool ShouldWatchdogRecover(float NetDisplacement,
+		float IntendedTravelSeconds, float WindowSeconds);
+	/** Seek/collect height gate (pure): straight-line steering has
+	 * no stairs route, so a pickup a floor above (House 2F Z~650 vs
+	 * ground capsule Z~190, 2D dist 73 in the 2027-01-01 package
+	 * log) wedges the companion indoors forever. Same-floor only. */
+	static bool IsPickupHeightReachable(float CompanionZ, float PickupZ);
 
 	UFUNCTION(BlueprintPure, Category = "Nightmare|Companion")
 	FString GetCurrentBehaviorName() const { return BehaviorName(CurrentBehavior); }
@@ -297,6 +310,7 @@ private:
 	// (moved>=30 each window) yet go nowhere for a whole round.
 	FVector WatchdogAnchor = FVector::ZeroVector;
 	float WatchdogTime = 0.0f;
+	float WatchdogIntendedTime = 0.0f;
 	TWeakObjectPtr<ANightmarePickupActor> BlacklistedPickup;
 	float BlacklistUntilTime = 0.0f;
 

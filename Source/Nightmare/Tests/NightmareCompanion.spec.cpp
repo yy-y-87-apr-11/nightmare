@@ -223,6 +223,33 @@ void FNightmareCompanionSpec::Define()
 			TestTrue(TEXT("roof stuck twice recovers"), ANightmareCompanionActor::ShouldStuckRecover(2, 485.0f));
 			TestFalse(TEXT("roof once detours"), ANightmareCompanionActor::ShouldStuckRecover(1, 485.0f));
 		});
+		It("watchdog recovers wedged intended travel regardless of leader/attack", [this]()
+		{
+			// House wedge: meant to move 6s, ended 40cm from anchor.
+			TestTrue(TEXT("wedged 6s recovers"),
+				ANightmareCompanionActor::ShouldWatchdogRecover(40.0f, 6.0f, 6.0f));
+			// Legit hold: near target, no intended travel accumulated.
+			TestFalse(TEXT("holding formation does not recover"),
+				ANightmareCompanionActor::ShouldWatchdogRecover(40.0f, 0.5f, 6.0f));
+			// Genuinely travelling: large net displacement.
+			TestFalse(TEXT("travelling does not recover"),
+				ANightmareCompanionActor::ShouldWatchdogRecover(2400.0f, 6.0f, 6.0f));
+			// Out-and-back detour escapes the 6s endpoint, not the 12s.
+			TestFalse(TEXT("slow slide waits at 6s"),
+				ANightmareCompanionActor::ShouldWatchdogRecover(300.0f, 6.0f, 6.0f));
+			TestTrue(TEXT("slow slide recovers at 12s"),
+				ANightmareCompanionActor::ShouldWatchdogRecover(300.0f, 11.0f, 12.0f));
+			TestFalse(TEXT("window not elapsed"),
+				ANightmareCompanionActor::ShouldWatchdogRecover(0.0f, 5.0f, 5.0f));
+			// Package log 2027-01-01: House 2F pickup Z=650 sought
+			// from ground capsule Z=190 at 2D dist 73.
+			TestFalse(TEXT("upstairs pickup not seekable from ground"),
+				ANightmareCompanionActor::IsPickupHeightReachable(190.0f, 650.0f));
+			TestTrue(TEXT("same floor pickup seekable"),
+				ANightmareCompanionActor::IsPickupHeightReachable(190.0f, 100.0f));
+			TestTrue(TEXT("upstairs companion seeks upstairs pickup"),
+				ANightmareCompanionActor::IsPickupHeightReachable(650.0f, 560.0f));
+		});
 	});
 
 	Describe("follow speed", [this]()

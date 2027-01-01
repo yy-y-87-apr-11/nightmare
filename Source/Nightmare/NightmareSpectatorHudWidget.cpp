@@ -98,6 +98,9 @@ void UNightmareSpectatorHudWidget::ResetObserverState()
 	bPunchAvailableShown = false;
 	bPunchActiveShown = false;
 	PunchHitsShown = 0;
+	bLeapHudShown = false;
+	LeapChargeShown = 0.0f;
+	LeapCooldownShown = 0.0f;
 	if (TitleTextBlock)
 	{
 		TitleTextBlock->SetText(FText::FromString(TEXT("觀察者模式")));
@@ -329,10 +332,86 @@ TSharedRef<SWidget> UNightmareSpectatorHudWidget::RebuildWidget()
 		SignPanels.Add(Panel); SignBacks.Add(Back); SignIcons.Add(Icon);
 		SignWords.Add(Word); SignKeys.Add(Key);
 	}
+	// Leap charge/cooldown bar, bottom-centre above BREAK word.
+	LeapLabel = MakeLabel(WidgetTree, TEXT("LeapLabel"), 24,
+		FLinearColor(1.0f, 0.72f, 0.30f, 1.0f), 60);
+	LeapLabel->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* S = RootCanvas->AddChildToCanvas(LeapLabel))
+	{
+		S->SetAnchors(FAnchors(0.5f, 1.0f, 0.5f, 1.0f));
+		S->SetAlignment(FVector2D(0.5f, 1.0f));
+		S->SetPosition(FVector2D(0.0f, -196.0f));
+		S->SetSize(FVector2D(560.0f, 34.0f));
+		S->SetZOrder(5);
+	}
+	LeapBarBack = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("LeapBarBack"));
+	LeapBarBack->SetBrushColor(FLinearColor(0.02f, 0.02f, 0.02f, 0.65f));
+	LeapBarBack->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* S = RootCanvas->AddChildToCanvas(LeapBarBack))
+	{
+		S->SetAnchors(FAnchors(0.5f, 1.0f, 0.5f, 1.0f));
+		S->SetAlignment(FVector2D(0.5f, 1.0f));
+		S->SetPosition(FVector2D(0.0f, -158.0f));
+		S->SetSize(FVector2D(520.0f, 18.0f));
+		S->SetZOrder(5);
+	}
+	LeapBarFill = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("LeapBarFill"));
+	LeapBarFill->SetBrushColor(FLinearColor(1.0f, 0.72f, 0.30f, 0.95f));
+	LeapBarFill->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* S = RootCanvas->AddChildToCanvas(LeapBarFill))
+	{
+		S->SetAnchors(FAnchors(0.5f, 1.0f, 0.5f, 1.0f));
+		S->SetAlignment(FVector2D(0.0f, 1.0f));
+		S->SetPosition(FVector2D(-260.0f, -158.0f));
+		S->SetSize(FVector2D(0.0f, 18.0f));
+		S->SetZOrder(6);
+	}
 	RefreshSigns();
+	RefreshLeapHud();
 	return Super::RebuildWidget();
 }
 
+void UNightmareSpectatorHudWidget::SetLeapFeedback(bool bSpecial,
+	float Charge01, float Cooldown01, float PreviewDistanceCm)
+{
+	bLeapHudShown = bSpecial && bPossessionShown;
+	LeapChargeShown = FMath::Clamp(Charge01, 0.0f, 1.0f);
+	LeapCooldownShown = FMath::Clamp(Cooldown01, 0.0f, 1.0f);
+	LeapPreviewCmShown = FMath::Max(0.0f, PreviewDistanceCm);
+	RefreshLeapHud();
+}
+void UNightmareSpectatorHudWidget::RefreshLeapHud()
+{
+	const ESlateVisibility Vis = bLeapHudShown
+		? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+	if (LeapLabel)
+	{
+		LeapLabel->SetVisibility(Vis);
+		if (bLeapHudShown)
+		{
+			LeapLabel->SetText(FText::FromString(LeapChargeShown > 0.01f
+				? FString::Printf(TEXT("LEAP %.1fm"), LeapPreviewCmShown / 100.0f)
+				: (LeapCooldownShown > 0.01f
+					? FString::Printf(TEXT("LEAP CD %.1fs"), LeapCooldownShown * 5.0f)
+					: TEXT("LEAP READY [SPACE]"))));
+		}
+	}
+	if (LeapBarBack) { LeapBarBack->SetVisibility(Vis); }
+	if (LeapBarFill)
+	{
+		LeapBarFill->SetVisibility(Vis);
+		// Charging fills amber; cooldown drains as a dim sweep.
+		const float Fill01 = LeapChargeShown > 0.01f
+			? LeapChargeShown : (1.0f - LeapCooldownShown);
+		LeapBarFill->SetBrushColor(LeapChargeShown > 0.01f
+			? FLinearColor(1.0f, 0.72f, 0.30f, 0.95f)
+			: FLinearColor(0.55f, 0.50f, 0.40f, 0.80f));
+		if (UCanvasPanelSlot* S = Cast<UCanvasPanelSlot>(LeapBarFill->Slot))
+		{
+			S->SetSize(FVector2D(520.0f * Fill01, 18.0f));
+		}
+	}
+}
 void UNightmareSpectatorHudWidget::SetGrabFeedback(bool bGrabbing, float Channel01, float HoldRemaining01, bool bCanPossess)
 {
 	bGrabFeedbackShown = bGrabbing;
@@ -358,6 +437,8 @@ void UNightmareSpectatorHudWidget::SetSignAvailability(bool bGrabAvailable, bool
 
 void UNightmareSpectatorHudWidget::RefreshSigns()
 {
+	if (!bPossessionShown) { bLeapHudShown = false; }
+	RefreshLeapHud();
 	// State per sign: 0 dim (cannot interact), 1 lit (in range),
 	// 2 active (being used: glow pulse + shake in NativeTick).
 	GrabSignState = bGrabFeedbackShown ? 2 : (bGrabAvailableShown ? 1 : 0);
@@ -434,16 +515,14 @@ void UNightmareSpectatorHudWidget::RefreshSigns()
 				HandCol.A = 1.0f;
 			}
 			HandImages[i]->SetColorAndOpacity(HandCol);
-			// Size from viewport geometry (slate units), calibrated
-			// on steady-state captures (2026-12-31 merge check):
-			// slot/brush sizing renders at roughly half the
-			// requested height in this HUD, so request ~1.17x
-			// viewport height to land the visible open/curl hand
-			// at ~60% of screen height (>= half, user spec) and
-			// 0.85x for a ~43% fist. Earlier big-hand captures
-			// were a geometry-default timing artifact.
+			// Size from viewport geometry (slate units): open/curl
+			// hands 70% of screen height, fist 56% -- always at
+			// least half the screen tall on screen, any DPI scale.
+			// Restored to the fe9eb41 design the user approved
+			// (2027-01-01): the 4ee17dc capture calibration
+			// (1.17x / 0.85x) filled the whole PIE screen.
 			const float ViewH = LastGeomSize.Y > 10.0f ? LastGeomSize.Y : 1440.0f;
-			const float HandH = ViewH * (HandPoses[i] == 2 ? 0.85f : 1.17f);
+			const float HandH = ViewH * (HandPoses[i] == 2 ? 0.40f : 0.70f);
 			// Sprite aspects (side-profile palms-to-centre render):
 			// fist 236x184, curl 271x279, open 219x350.
 			const float Aspect = HandPoses[i] == 2 ? 1.28f

@@ -49,7 +49,7 @@ ANightmareGrenadeActor::ANightmareGrenadeActor()
 	BlinkMesh->SetRelativeScale3D(FVector(0.07f));
 	if (SphereMesh.Succeeded()) { BlinkMesh->SetStaticMesh(SphereMesh.Object); }
 	if (UMaterialInterface* Glow = LoadObject<UMaterialInterface>(
-			nullptr, TEXT("/Game/UI/M_BulletGlow.M_BulletGlow")))
+			nullptr, TEXT("/Game/Art/Materials/M_BulletGlow.M_BulletGlow")))
 	{
 		BlinkMesh->SetMaterial(0, Glow);
 	}
@@ -62,7 +62,7 @@ ANightmareGrenadeActor::ANightmareGrenadeActor()
 	FlashMesh->SetVisibility(false);
 	if (SphereMesh.Succeeded()) { FlashMesh->SetStaticMesh(SphereMesh.Object); }
 	if (UMaterialInterface* Glow = LoadObject<UMaterialInterface>(
-			nullptr, TEXT("/Game/UI/M_BulletGlow.M_BulletGlow")))
+			nullptr, TEXT("/Game/Art/Materials/M_BulletGlow.M_BulletGlow")))
 	{
 		FlashMesh->SetMaterial(0, Glow);
 	}

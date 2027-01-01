@@ -62,6 +62,7 @@ param(
     # Player death fall sequence: _1_before/_2_falling/_3_pullback/_4_observer.
     [switch]$DeathFall,
     [switch]$Grenade,
+    [switch]$Special,
     [switch]$FurnitureBreak,
     [int]$ResX = 0,
     [int]$ResY = 0,
@@ -246,6 +247,7 @@ if ($Props) { $env:NIGHTMARE_CAPTURE_PROPS = "1" } else { Remove-Item Env:NIGHTM
 if ($CoffinBreak) { $env:NIGHTMARE_CAPTURE_COFFIN_BREAK = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_COFFIN_BREAK -ErrorAction SilentlyContinue }
 if ($DeathFall) { $env:NIGHTMARE_CAPTURE_DEATHFALL = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_DEATHFALL -ErrorAction SilentlyContinue }
 if ($Grenade) { $env:NIGHTMARE_CAPTURE_GRENADE = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_GRENADE -ErrorAction SilentlyContinue }
+if ($Special) { $env:NIGHTMARE_CAPTURE_SPECIAL = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_SPECIAL -ErrorAction SilentlyContinue }
 if ($FurnitureBreak) { $env:NIGHTMARE_CAPTURE_FURNITURE_BREAK = "1" } else { Remove-Item Env:NIGHTMARE_CAPTURE_FURNITURE_BREAK -ErrorAction SilentlyContinue }
 $env:NIGHTMARE_CAPTURE_DELAY = "$Delay"
 $env:NIGHTMARE_CAPTURE_ROLL_OFFSET = "$RollOffset"

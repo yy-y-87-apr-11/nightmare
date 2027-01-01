@@ -16,7 +16,14 @@
 #include "ShaderPipelineCache.h"
 #include "ContentStreaming.h"
 
+#include "Components/PrimitiveComponent.h"
+#include "EngineUtils.h"
+
+#include "NightmareEnemyActor.h"
+#include "NightmareGrenadeActor.h"
 #include "NightmareLoadingGateWidget.h"
+#include "NightmarePickupActor.h"
+#include "NightmareProjectileActor.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNightmarePerf, Log, All);
 
@@ -248,6 +255,8 @@ void UNightmarePerfSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void UNightmarePerfSubsystem::Deinitialize()
 {
+	// Never leave settlement caps behind for the next session.
+	SetSettlementDownscale(false, nullptr);
 	if (PresetCommand)
 	{
 		IConsoleManager::Get().UnregisterConsoleObject(PresetCommand);
@@ -259,6 +268,14 @@ void UNightmarePerfSubsystem::Deinitialize()
 void UNightmarePerfSubsystem::ApplyPreset(ENightmarePerfPreset Preset,
 	const TCHAR* Source)
 {
+	// Toggling preset mid-settlement: restore first so the saved
+	// pre-settlement values cannot overwrite the new preset on
+	// exit, then re-apply the caps over the new preset.
+	const bool bWasSettlement = bSettlementDownscaleActive;
+	if (bWasSettlement)
+	{
+		SetSettlementDownscale(false, nullptr);
+	}
 	ResolvedPreset = (Preset == ENightmarePerfPreset::Auto)
 		? DecideAutoPreset(GRHIAdapterName)
 		: Preset;
@@ -284,6 +301,195 @@ void UNightmarePerfSubsystem::ApplyPreset(ENightmarePerfPreset Preset,
 				TEXT("PERFPRESET missing cvar %s (skipped)"), *Pair.Key);
 		}
 	}
+	if (bWasSettlement)
+	{
+		SetSettlementDownscale(true, GetWorld());
+	}
+}
+
+TArray<TPair<FString, FString>>
+UNightmarePerfSubsystem::GetSettlementValues()
+{
+	// The settlement panel is UMG at output resolution, so the
+	// world behind it can render far cheaper without the panel
+	// itself softening. Caps only: ClampSettlementValue keeps any
+	// player value that is already cheaper.
+	return {
+		{ TEXT("t.MaxFPS"), TEXT("30") },
+		{ TEXT("r.ScreenPercentage"), TEXT("30") },
+		{ TEXT("r.VolumetricFog.GridPixelSize"), TEXT("128") },
+		{ TEXT("r.VolumetricFog.GridSizeZ"), TEXT("8") },
+		{ TEXT("r.ViewDistanceScale"), TEXT("0.35") },
+		{ TEXT("r.Shadow.MaxResolution"), TEXT("256") },
+	};
+}
+
+float UNightmarePerfSubsystem::ClampSettlementValue(const FString& Name,
+	float Current, float Cap)
+{
+	if (Name == TEXT("t.MaxFPS"))
+	{
+		// 0 = uncapped (High preset); a lower player cap stays.
+		return (Current <= 0.0f || Current > Cap) ? Cap : Current;
+	}
+	if (Name == TEXT("r.VolumetricFog.GridPixelSize"))
+	{
+		// Larger pixels = coarser/cheaper froxel grid.
+		return FMath::Max(Current, Cap);
+	}
+	return FMath::Min(Current, Cap);
+}
+
+void UNightmarePerfSubsystem::SetSettlementDownscale(bool bEnable,
+	UWorld* World)
+{
+	if (bEnable == bSettlementDownscaleActive)
+	{
+		return;
+	}
+	if (!bEnable)
+	{
+		for (const TPair<FString, FString>& Pair : SavedSettlementValues)
+		{
+			if (IConsoleVariable* CVar =
+				IConsoleManager::Get().FindConsoleVariable(*Pair.Key))
+			{
+				CVar->Set(*Pair.Value, ECVF_SetByConsole);
+			}
+		}
+		int32 Restored = 0;
+		for (const TWeakObjectPtr<UPrimitiveComponent>& Weak :
+			HiddenSettlementComponents)
+		{
+			if (UPrimitiveComponent* Comp = Weak.Get())
+			{
+				Comp->SetVisibility(true);
+				++Restored;
+			}
+		}
+		int32 Unfrozen = 0;
+		for (const TWeakObjectPtr<AActor>& Weak : FrozenSettlementActors)
+		{
+			if (AActor* Actor = Weak.Get())
+			{
+				Actor->SetActorTickEnabled(true);
+				++Unfrozen;
+			}
+		}
+		for (const TWeakObjectPtr<UPrimitiveComponent>& Weak :
+			FrozenSettlementComponents)
+		{
+			if (UPrimitiveComponent* Comp = Weak.Get())
+			{
+				Comp->SetComponentTickEnabled(true);
+			}
+		}
+		UE_LOG(LogNightmarePerf, Display,
+			TEXT("SETTLEMENTPERF restore cvars=%d components=%d "
+				"unfrozenActors=%d"),
+			SavedSettlementValues.Num(), Restored, Unfrozen);
+		SavedSettlementValues.Reset();
+		HiddenSettlementComponents.Reset();
+		FrozenSettlementActors.Reset();
+		FrozenSettlementComponents.Reset();
+		bSettlementDownscaleActive = false;
+		return;
+	}
+
+	if (FPlatformMisc::GetEnvironmentVariable(
+			TEXT("NIGHTMARE_DISABLE_SETTLEMENT_DOWNSCALE")) == TEXT("1"))
+	{
+		// PERFCAP A/B baseline: same settlement panel, no downscale.
+		UE_LOG(LogNightmarePerf, Display,
+			TEXT("SETTLEMENTPERF skipped (env disable, A/B baseline)"));
+		return;
+	}
+
+	SavedSettlementValues.Reset();
+	for (const TPair<FString, FString>& Pair : GetSettlementValues())
+	{
+		IConsoleVariable* CVar =
+			IConsoleManager::Get().FindConsoleVariable(*Pair.Key);
+		if (!CVar)
+		{
+			UE_LOG(LogNightmarePerf, Warning,
+				TEXT("SETTLEMENTPERF missing cvar %s (skipped)"), *Pair.Key);
+			continue;
+		}
+		const FString Current = CVar->GetString();
+		SavedSettlementValues.Emplace(Pair.Key, Current);
+		const float Applied = ClampSettlementValue(Pair.Key,
+			FCString::Atof(*Current), FCString::Atof(*Pair.Value));
+		CVar->Set(*FString::SanitizeFloat(Applied), ECVF_SetByConsole);
+		UE_LOG(LogNightmarePerf, Display,
+			TEXT("SETTLEMENTPERF %s %s -> %s"), *Pair.Key, *Current,
+			*FString::SanitizeFloat(Applied));
+	}
+
+	// Hide late-phase draws locally: enemies, pickups (incl. their
+	// label widget components), projectiles and grenades, and
+	// freeze their tick. First PERFCAP A/B (2027-01-01, proxy):
+	// hiding alone left raw frame cost unchanged (13.2/14.4ms
+	// baseline vs 13.5/14.0ms hidden, noise) -- actor/component
+	// tick (AI, pickup bob/labels, anim pose) is the remaining
+	// cost, not the draws. The round is over, so freezing is
+	// safe; restore re-enables exactly what was ticking. On a
+	// listen-server host enemy positions simply stop replicating
+	// movement, the frozen backdrop all clients should see.
+	HiddenSettlementComponents.Reset();
+	FrozenSettlementActors.Reset();
+	FrozenSettlementComponents.Reset();
+	int32 HiddenActors = 0;
+	if (World)
+	{
+		for (TActorIterator<AActor> It(World); It; ++It)
+		{
+			AActor* Actor = *It;
+			if (!Actor->IsA<ANightmareEnemyActor>()
+				&& !Actor->IsA<ANightmarePickupActor>()
+				&& !Actor->IsA<ANightmareProjectileActor>()
+				&& !Actor->IsA<ANightmareGrenadeActor>())
+			{
+				continue;
+			}
+			TArray<UPrimitiveComponent*> Comps;
+			Actor->GetComponents<UPrimitiveComponent>(Comps);
+			bool bHidAny = false;
+			for (UPrimitiveComponent* Comp : Comps)
+			{
+				if (!Comp)
+				{
+					continue;
+				}
+				if (Comp->IsVisible())
+				{
+					Comp->SetVisibility(false);
+					HiddenSettlementComponents.Add(Comp);
+					bHidAny = true;
+				}
+				if (Comp->IsComponentTickEnabled())
+				{
+					Comp->SetComponentTickEnabled(false);
+					FrozenSettlementComponents.Add(Comp);
+				}
+			}
+			if (Actor->IsActorTickEnabled())
+			{
+				Actor->SetActorTickEnabled(false);
+				FrozenSettlementActors.Add(Actor);
+			}
+			if (bHidAny)
+			{
+				++HiddenActors;
+			}
+		}
+	}
+	bSettlementDownscaleActive = true;
+	UE_LOG(LogNightmarePerf, Display,
+		TEXT("SETTLEMENTPERF apply hiddenActors=%d hiddenComponents=%d "
+			"frozenActors=%d frozenComponents=%d"),
+		HiddenActors, HiddenSettlementComponents.Num(),
+		FrozenSettlementActors.Num(), FrozenSettlementComponents.Num());
 }
 
 void UNightmarePerfSubsystem::HandlePresetCommand(

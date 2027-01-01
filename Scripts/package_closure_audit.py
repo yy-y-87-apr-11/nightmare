@@ -40,6 +40,11 @@ def excluded(pkg):
 
 
 registry = unreal.AssetRegistryHelpers.get_asset_registry()
+# 2027-01-01: without a synchronous scan the registry is empty in
+# this commandlet, every seed reports missing, keep_list shrinks to
+# prefix keeps only, and the label step aborts (or worse, would
+# truncate PAL). Same guard as package_cap_and_label.py.
+registry.scan_paths_synchronous(["/Game"], True)
 options = unreal.AssetRegistryDependencyOptions(
     include_soft_package_references=True,
     include_hard_package_references=True,
